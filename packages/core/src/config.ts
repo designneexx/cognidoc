@@ -1,0 +1,151 @@
+import 'dotenv/config';
+
+/**
+ * Роли авторов. Каждая роль — отдельный AuthorModel со своим промптом,
+ * своей схемой ответа и своей моделью.
+ */
+export enum AuthorRole {
+  Architect = 'architect',
+  Engineer = 'engineer',
+  Epistemologist = 'epistemologist',
+  Classifier = 'classifier',
+  Synthesist = 'synthesist',
+  Methodologist = 'methodologist',
+  Resolver = 'resolver',
+  Critic = 'critic',
+  Writer = 'writer',
+}
+
+/**
+ * Два класса моделей. Fast — извлечение по одному файлу, высокий объём вызовов.
+ * Heavy — абстракция и синтез верхних уровней, где nano систематически проваливается.
+ */
+export type ModelTier = 'fast' | 'heavy';
+
+const TIER_BY_ROLE: Record<AuthorRole, ModelTier> = {
+  [AuthorRole.Engineer]: 'heavy',
+  [AuthorRole.Epistemologist]: 'heavy',
+  [AuthorRole.Classifier]: 'heavy',
+  [AuthorRole.Methodologist]: 'heavy',
+  // Разрешитель работает по файлу, как Инженер, поэтому вызовов много и тир быстрый.
+  // Против выдумки его держит не размер модели, а обязательная ссылка на строки,
+  // которую проверяет код. Нужно качественнее — поменяйте эту строку на 'heavy'.
+  [AuthorRole.Resolver]: 'heavy',
+  [AuthorRole.Synthesist]: 'heavy',
+  [AuthorRole.Architect]: 'heavy',
+  [AuthorRole.Critic]: 'heavy',
+  [AuthorRole.Writer]: 'heavy',
+};
+
+const FALLBACK_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+
+function env(name: string): string | undefined {
+  const value = process.env[name];
+  return value && value.trim() ? value.trim() : undefined;
+}
+
+function intEnv(name: string, fallback: number): number {
+  const raw = env(name);
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+export type Config = {
+  apiKey: string;
+  baseURL: string;
+  models: Record<ModelTier, string>;
+
+  /** Максимум одновременных запросов к LLM. */
+  concurrency: number;
+  /** Таймаут одного запроса, мс. */
+  requestTimeoutMs: number;
+  /** Сколько раз повторять запрос при сетевой ошибке или битом JSON. */
+  maxRetries: number;
+
+  /** Файл крупнее — режется на чанки. Символы, не токены: считаем дёшево. */
+  maxFileChars: number;
+  /** Размер одного чанка в символах. */
+  chunkChars: number;
+  /** Файл крупнее этого не читается вовсе (минифицированные бандлы, дампы). */
+  hardFileCharLimit: number;
+
+  /** Жёсткий потолок объёма ответа Синтетика. Проверяется кодом, не промптом. */
+  synthesisCharBudget: number;
+  /**
+   * Допуск сверх потолка, при котором ответ принимается без переспроса.
+   * Без него почти каждая пара уходит на второй вызов: модель стабильно
+   * промахивается на 10-40%, а рост всё равно остаётся ограниченным.
+   */
+  synthesisTolerance: number;
+  /** Ниже этого порога уверенности Инженера зовём Методолога. */
+  methodologistThreshold: number;
+
+  /** Сколько вопросов на файл отдавать Разрешителю: остальные — за границей разбора. */
+  resolveQuestionLimit: number;
+  /** Сколько строк показывать вокруг найденного объявления. */
+  inquiryExcerptLines: number;
+  /** Сколько мест использования показывать на идентификатор. */
+  inquiryUsageLimit: number;
+
+  /** Сколько утверждений отдавать Критику на смысловую проверку. */
+  verifyClaimLimit: number;
+  /** Квота на компоненту, чтобы один файл не занял всю выборку. */
+  maxClaimsPerComponent: number;
+
+  /** Потолок токенов на прогон. 0 — без ограничения. */
+  tokenBudget: number;
+
+  dryRun: boolean;
+  useCache: boolean;
+  verbose: boolean;
+};
+
+export type ConfigOverrides = Partial<
+  Pick<Config, 'dryRun' | 'useCache' | 'verbose' | 'tokenBudget' | 'concurrency'>
+>;
+
+export function loadConfig(overrides: ConfigOverrides = {}): Config {
+  const fast = env('LLM_MODEL_FAST') ?? env('OPENAI_MODEL') ?? FALLBACK_MODEL;
+  const heavy = env('LLM_MODEL_HEAVY') ?? fast;
+
+  return {
+    apiKey: env('OPEN_AI_API_KEY') ?? env('OPENAI_API_KEY') ?? '',
+    baseURL: env('OPEN_AI_BASE_URL') ?? env('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1',
+    models: { fast, heavy },
+
+    concurrency: intEnv('COGNIDOC_CONCURRENCY', 4),
+    requestTimeoutMs: intEnv('COGNIDOC_TIMEOUT_MS', 120_000),
+    maxRetries: intEnv('COGNIDOC_MAX_RETRIES', 3),
+
+    maxFileChars: intEnv('COGNIDOC_MAX_FILE_CHARS', 24_000),
+    chunkChars: intEnv('COGNIDOC_CHUNK_CHARS', 12_000),
+    hardFileCharLimit: intEnv('COGNIDOC_HARD_FILE_LIMIT', 400_000),
+
+    synthesisCharBudget: intEnv('COGNIDOC_SYNTHESIS_BUDGET', 1_800),
+    synthesisTolerance: 1.25,
+    methodologistThreshold: 0.4,
+
+    resolveQuestionLimit: intEnv('COGNIDOC_RESOLVE_LIMIT', 5),
+    inquiryExcerptLines: intEnv('COGNIDOC_INQUIRY_EXCERPT_LINES', 40),
+    inquiryUsageLimit: intEnv('COGNIDOC_INQUIRY_USAGE_LIMIT', 6),
+
+    verifyClaimLimit: intEnv('COGNIDOC_VERIFY_LIMIT', 40),
+    maxClaimsPerComponent: intEnv('COGNIDOC_MAX_CLAIMS_PER_COMPONENT', 2),
+
+    tokenBudget: intEnv('COGNIDOC_TOKEN_BUDGET', 0),
+
+    dryRun: false,
+    useCache: true,
+    verbose: false,
+    ...overrides,
+  };
+}
+
+export function modelFor(config: Config, role: AuthorRole): string {
+  return config.models[TIER_BY_ROLE[role]];
+}
+
+export function tierFor(role: AuthorRole): ModelTier {
+  return TIER_BY_ROLE[role];
+}

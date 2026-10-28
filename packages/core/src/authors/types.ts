@@ -1,0 +1,275 @@
+import type { AuthorRole, Config } from '../config';
+import type { CompletionResult, Provider } from '../llm/provider';
+import type { Budget } from '../system/io/budget';
+import { Cache, RunArtifacts } from '../system/io/cache';
+import {
+  JsonExtractionError,
+  describeShape,
+  extractJson,
+  validate,
+  type Shape,
+} from '../system/io/json';
+import { step, warn } from '../system/io/logger';
+
+/**
+ * AuthorModels. Всё, что здесь, обращается к LLM; всё, что в system/, — нет.
+ *
+ * Автор описывается декларативно: роль, версия промпта, схема ответа,
+ * системная установка и построитель запроса. Вызовом, разбором, проверкой,
+ * кэшированием и повторами занимается consult — одинаково для всех восьми ролей.
+ */
+
+export type AuthorContext = {
+  config: Config;
+  provider: Provider;
+  budget: Budget;
+  cache: Cache;
+  artifacts: RunArtifacts;
+};
+
+export type AuthorSpec<In, Out> = {
+  role: AuthorRole;
+  /** Меняется вместе с промптом: старый кэш обесценивается автоматически. */
+  promptVersion: string;
+  shape: Shape;
+  system: string;
+  buildPrompt(input: In): string;
+  /** Доводка после валидации: то, что должен решать код, а не модель. */
+  finalize?(raw: unknown, input: In): Out;
+  /**
+   * Над чем идёт работа, человеческими словами: путь файла, имя группы.
+   * Без этого сообщение о сбое не привязано ни к чему и бесполезно.
+   */
+  describe?(input: In): string;
+};
+
+const JSON_CONTRACT = [
+  '',
+  'ФОРМАТ ОТВЕТА.',
+  'Верни только JSON. Без пояснений до или после, без markdown-ограждений.',
+  'Строго по этой схеме (комментарии /* */ — подсказки, в ответ их не включай):',
+].join('\n');
+
+function systemPrompt(spec: AuthorSpec<unknown, unknown>): string {
+  return `${spec.system}\n${JSON_CONTRACT}\n${describeShape(spec.shape)}`;
+}
+
+/**
+ * Один заход к автору: кэш → вызов → разбор → проверка формы → доводка.
+ *
+ * Битую форму чиним повторным запросом с перечислением ошибок. Это дешевле,
+ * чем ронять прогон на девятой фазе, и честнее, чем угадывать за модель.
+ */
+export async function consult<In, Out>(
+  ctx: AuthorContext,
+  spec: AuthorSpec<In, Out>,
+  input: In,
+): Promise<Out> {
+  const system = systemPrompt(spec as AuthorSpec<unknown, unknown>);
+  const user = spec.buildPrompt(input);
+  const label = spec.describe?.(input);
+  const who = label ? `${spec.role} · ${label}` : spec.role;
+
+  // Ключ считаем по готовому промпту: он полностью определяет запрос,
+  // поэтому совпадение ключа гарантирует совпадение смысла.
+  const cacheKey = Cache.key(spec.role, spec.promptVersion, { system, user });
+  const cached = ctx.cache.get<Out>(cacheKey);
+  if (cached !== undefined) {
+    ctx.budget.recordCacheHit();
+    step(`${who}: из кэша`);
+    return cached;
+  }
+
+  let request = user;
+  let lastErrors: string[] = [];
+
+  for (let attempt = 1; attempt <= ctx.config.maxRetries; attempt++) {
+    const completion = await ctx.provider.complete({
+      role: spec.role,
+      system,
+      user: request,
+      shape: spec.shape,
+      ...(label ? { label } : {}),
+    });
+
+    const attemptsLeft = ctx.config.maxRetries - attempt;
+
+    let parsed: unknown;
+    try {
+      parsed = extractJson(completion.text);
+    } catch (error) {
+      lastErrors = [describeExtractionFailure(error)];
+      request = repairPrompt(user, lastErrors);
+      warn(
+        `${who}: ${explainExtractionFailure(error, completion, ctx, spec, attempt)} ` +
+          nextStep(attemptsLeft, attempt, ctx.config.maxRetries),
+      );
+      continue;
+    }
+
+    const result = validate<unknown>(parsed, spec.shape);
+    if (!result.ok) {
+      lastErrors = result.errors;
+      request = repairPrompt(user, lastErrors);
+      warn(
+        `${who}: JSON разобран, но форма не та — ${result.errors.slice(0, 3).join('; ')}. ` +
+          `Это значит, модель ответила структурой другого вида, чем требует схема роли. ` +
+          nextStep(attemptsLeft, attempt, ctx.config.maxRetries),
+      );
+      continue;
+    }
+
+    const value = (spec.finalize?.(result.value, input) ?? result.value) as Out;
+    ctx.cache.set(cacheKey, spec.role, value);
+    return value;
+  }
+
+  throw new Error(
+    `${who}: ответ нужной формы не получен за ${ctx.config.maxRetries} попыток. ` +
+      `Последнее, что мешало: ${lastErrors.join('; ')}`,
+  );
+}
+
+/** Короткая формулировка для промпта починки: модели нужен диагноз, не рассказ. */
+function describeExtractionFailure(error: unknown): string {
+  if (error instanceof JsonExtractionError) {
+    switch (error.reason) {
+      case 'empty':
+        return 'ответ был пустым';
+      case 'no-json':
+        return 'в ответе не было JSON — только проза';
+      case 'unterminated':
+        return 'JSON оборвался, не дойдя до закрывающей скобки';
+      case 'unparsable':
+        return 'JSON найден, но с синтаксической ошибкой';
+    }
+  }
+  return 'ответ не удалось разобрать';
+}
+
+/**
+ * Сообщение человеку: что случилось, что это значит, где полный текст.
+ * Полный ответ уходит в артефакты прогона — по одной строке в консоли
+ * причину такого ответа не понять никогда.
+ */
+function explainExtractionFailure<In, Out>(
+  error: unknown,
+  completion: CompletionResult,
+  ctx: AuthorContext,
+  spec: AuthorSpec<In, Out>,
+  attempt: number,
+): string {
+  if (!(error instanceof JsonExtractionError)) {
+    return `ответ не разобран (${error instanceof Error ? error.message : String(error)}).`;
+  }
+
+  const parts: string[] = [`${error.message}.`];
+
+  // Обрыв по длине — это не «модель не умеет JSON», и лечится он другим.
+  if (completion.finishReason === 'length') {
+    parts.push(
+      'Провайдер сообщает finish_reason=length: ответ упёрся в предел длины, ' +
+        'а не был испорчен. Помогает уменьшение объёма запроса, а не уговоры.',
+    );
+  }
+  if (completion.jsonModeRefused) {
+    parts.push('Режим JSON этим эндпоинтом не поддерживается, форму держит только промпт.');
+  }
+  if (error.reason === 'no-json' && error.excerpt) {
+    parts.push(`Ответ начинается так: «${error.excerpt.slice(0, 80)}».`);
+  }
+
+  const dump = ctx.artifacts.writeText(`${spec.role}-${spec.promptVersion}-${attempt}`, error.raw);
+  if (dump) parts.push(`Полный ответ: ${dump}`);
+
+  return parts.join(' ');
+}
+
+function nextStep(attemptsLeft: number, attempt: number, maxRetries: number): string {
+  if (attemptsLeft <= 0) return 'Попытки исчерпаны.';
+  return `Переспрашиваю с перечислением ошибок (попытка ${attempt + 1} из ${maxRetries}).`;
+}
+
+function repairPrompt(original: string, errors: string[]): string {
+  return [
+    original,
+    '',
+    'ПРЕДЫДУЩИЙ ОТВЕТ НЕ ПРИНЯТ.',
+    'Ошибки формы:',
+    ...errors.slice(0, 10).map((error) => `- ${error}`),
+    '',
+    'Повтори ответ, строго соблюдая схему. Только JSON.',
+  ].join('\n');
+}
+
+/**
+ * Автор, пишущий прозу, а не структуру. Ровно один такой — Писатель:
+ * загонять готовый markdown в строковое поле JSON значит ломать его на экранировании.
+ */
+export type ProseSpec<In> = {
+  role: AuthorRole;
+  promptVersion: string;
+  system: string;
+  buildPrompt(input: In): string;
+};
+
+export async function consultProse<In>(
+  ctx: AuthorContext,
+  spec: ProseSpec<In>,
+  input: In,
+): Promise<string> {
+  const user = spec.buildPrompt(input);
+  const cacheKey = Cache.key(spec.role, spec.promptVersion, { system: spec.system, user });
+
+  const cached = ctx.cache.get<string>(cacheKey);
+  if (cached !== undefined) {
+    ctx.budget.recordCacheHit();
+    step(`${spec.role}: из кэша`);
+    return cached;
+  }
+
+  const completion = await ctx.provider.complete({
+    role: spec.role,
+    system: spec.system,
+    user,
+    shape: { kind: 'string', hint: 'markdown-документ' },
+  });
+
+  if (completion.finishReason === 'length') {
+    warn(
+      `${spec.role}: документ обрезан по пределу длины ответа модели (finish_reason=length) — ` +
+        `конец текста потерян. Уменьшите объём материала или возьмите модель с большим ответом.`,
+    );
+  }
+
+  const text = completion.text
+    .replace(/^```(?:markdown|md)?\n?/, '')
+    .replace(/\n?```$/, '')
+    .trim();
+  ctx.cache.set(cacheKey, spec.role, text);
+  return text;
+}
+
+/**
+ * Мягкий вариант: при провале возвращает запасное значение вместо исключения.
+ * Нужен там, где мнение одного автора об одном файле не должно останавливать
+ * разбор всего проекта.
+ */
+export async function consultOrFallback<In, Out>(
+  ctx: AuthorContext,
+  spec: AuthorSpec<In, Out>,
+  input: In,
+  fallback: Out,
+): Promise<Out> {
+  try {
+    return await consult(ctx, spec, input);
+  } catch (error) {
+    const label = spec.describe?.(input);
+    warn(
+      `${label ? `${spec.role} · ${label}` : spec.role}: ` +
+        `${error instanceof Error ? error.message : String(error)} — ` +
+        `беру запасное значение, эта работа останется несделанной.`,
+    );
+    return fallback;
+  }
+}

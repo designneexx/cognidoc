@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__plugin_token-optimizer_token-optimizer__smart_read",
+      "mcp__plugin_token-optimizer_token-optimizer__smart_grep",
+      "mcp__plugin_token-optimizer_token-optimizer__smart_write",
+      "mcp__plugin_token-optimizer_token-optimizer__smart_edit",
+      "PowerShell(cd C:\\\\Users\\\\designexx\\\\Desktop\\\\first_project\\\\packages\\\\web-docs; Start-Process -FilePath \"npx\" -ArgumentList \"vite --port 4321 --strictPort\" -NoNewWindow -RedirectStandardOutput vite.log -RedirectStandardError vite.err; Start-Sleep -Seconds 8; try { $r = Invoke-WebRequest \"http://localhost:4321/main.md\" -UseBasicParsing -TimeoutSec 10; \"STATUS: $\\($r.StatusCode\\)\"; if \\($r.Content -match 'id=\"root\"'\\) { \"HTML OK\" } } catch { \"FAIL: $_\" }; Get-Content vite.log -ErrorAction SilentlyContinue | Select-Object -First 6)"
+    ]
+  }
+}

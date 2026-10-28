@@ -1,0 +1,49 @@
+{
+  "name": "cognidoc",
+  "version": "0.1.0",
+  "description": "Генератор технической документации: команда авторских моделей над детерминированным разбором проекта",
+  "scripts": {
+    "lint:check": "eslint packages \"packages/**/*.{ts,tsx}\"",
+    "lint:write": "eslint packages \"packages/**/*.{ts,tsx}\" --fix",
+    "lerna:pack": "lerna run pack",
+    "lerna:build": "lerna run build",
+    "publish": "lerna publish --no-private",
+    "yalc:publish": "yalc publish",
+    "yalc:link": "yalc link @cognidoc/core",
+    "yalc:remove": "yalc remove @cognidoc/core",
+    "yalc:push": "yalc push packages/core",
+    "generate:jsdoc": "auto-js-doc-gen generate --dir C:\\Users\\designexx\\Desktop\\first_project",
+    "postgenerate:jsdoc": "npm run docs:serve",
+    "docs:serve": "concurrently -n вики,фронт -c magenta,cyan \"npm:docs:api\" \"npm:docs:web\"",
+    "docs:api": "npm run serve --workspace @cognidoc/rag",
+    "docs:web": "npm run dev --workspace @cognidoc/web-docs",
+    "docs:build": "npm run build --workspace @cognidoc/web-docs",
+    "ask": "npm run ask --workspace @cognidoc/rag --"
+  },
+  "workspaces": [
+    "packages/core",
+    "packages/cli",
+    "packages/web-docs",
+    "packages/rag"
+  ],
+  "devDependencies": {
+    "@eslint/js": "^9.20.0",
+    "@types/node": "^22.13.0",
+    "concurrently": "^9.1.2",
+    "dotenv": "^17.4.2",
+    "esbuild": "^0.25.0",
+    "eslint": "^9.20.0",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-import": "^2.32.0",
+    "eslint-plugin-prettier": "^5.5.6",
+    "eslint-plugin-unused-imports": "^4.4.1",
+    "prettier": "^3.9.6",
+    "typescript": "^5.7.0",
+    "typescript-eslint": "^8.24.0",
+    "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "@cognidoc/cli": "^0.1.0",
+    "@cognidoc/core": "^0.1.0"
+  }
+}

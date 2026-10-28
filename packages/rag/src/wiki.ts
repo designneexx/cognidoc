@@ -1,0 +1,48 @@
+import { answerQuestion, type Answer } from './answer';
+import { loadRagConfig, type RagConfig } from './config';
+import { loadCorpus, type CorpusPage } from './corpus';
+import { createLlm, type ChatMessage, type Llm } from './llm';
+import { selectPages } from './retrieve/router';
+
+/**
+ * «Спроси Вики» целиком: корпус в памяти, два шага на вопрос.
+ *
+ * Корпус читается один раз при старте. Перечитать его после новой генерации
+ * можно через reload() — перезапускать сервис ради этого не нужно.
+ */
+
+export type Wiki = {
+  ask(question: string, history?: ChatMessage[]): Promise<Answer>;
+  reload(): Promise<number>;
+  size(): number;
+};
+
+export async function createWiki(projectDir: string, config?: RagConfig): Promise<Wiki> {
+  const resolved = config ?? loadRagConfig();
+  const llm: Llm = createLlm(resolved);
+
+  let pages: CorpusPage[] = await loadCorpus(projectDir);
+
+  return {
+    async ask(question: string, history?: ChatMessage[]): Promise<Answer> {
+      if (pages.length === 0) {
+        return {
+          answer: 'Представление ещё не сгенерировано: отвечать не по чему. Запустите `npm run generate:jsdoc`.',
+          sources: [],
+        };
+      }
+
+      const selected = await selectPages(question, pages, llm, resolved);
+
+      return answerQuestion({ question, pages: selected, history, llm, config: resolved });
+    },
+
+    async reload(): Promise<number> {
+      pages = await loadCorpus(projectDir);
+
+      return pages.length;
+    },
+
+    size: (): number => pages.length,
+  };
+}

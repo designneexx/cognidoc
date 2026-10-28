@@ -1,0 +1,9 @@
+{
+  "version": "v1",
+  "packages": {
+    "@cognidoc/core": {
+      "signature": "3d1652f34260029afeff9d8ea19e96a2",
+      "pure": true
+    }
+  }
+}

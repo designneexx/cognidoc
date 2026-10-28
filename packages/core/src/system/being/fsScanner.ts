@@ -1,0 +1,348 @@
+import { readdirSync, statSync, readFileSync, existsSync } from 'node:fs';
+import { resolve, relative, extname, join, sep } from 'node:path';
+import { createHash } from 'node:crypto';
+import type { Being, FileNode } from '../../types';
+import { REPRESENTATION_DIR } from '../emit/paths';
+
+/**
+ * SystemModel. Бытие — то, что порождает мир о проекте.
+ *
+ * Здесь один принцип: сканер не читает содержимое. Он отвечает на вопрос
+ * «что вообще есть», и ни на какой другой. Прежняя версия считала строки,
+ * а значит читала каждый файл целиком ещё до того, как кто-то решил, нужен ли он.
+ */
+
+const ALWAYS_IGNORED = new Set([
+  'node_modules',
+  '.git',
+  '.svn',
+  '.hg',
+  'dist',
+  'build',
+  'out',
+  'target',
+  'bin',
+  'obj',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  '.venv',
+  'venv',
+  '__pycache__',
+  'vendor',
+  'coverage',
+  '.cache',
+  '.idea',
+  '.vscode',
+  '.cognidoc',
+  'jsons',
+  /**
+   * Собственный вывод. Без этого каждый прогон разбирает документацию,
+   * написанную предыдущим: на этом проекте 40 исходных файлов превращались
+   * в 134 компоненты, а утверждения о сгенерированном markdown попадали
+   * в статистику наравне с утверждениями о коде. Система, изучающая свои
+   * же выводы, подтверждает сама себя — и тем охотнее, чем больше прогонов
+   * уже было.
+   */
+  REPRESENTATION_DIR,
+]);
+
+/** Читать бессмысленно: содержимое либо не текст, либо машинно сгенерировано. */
+const BINARY_EXTENSIONS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.svg', '.avif',
+  '.pdf', '.zip', '.gz', '.tar', '.rar', '.7z', '.jar', '.war',
+  '.exe', '.dll', '.so', '.dylib', '.class', '.pyc', '.wasm',
+  '.mp3', '.mp4', '.avi', '.mov', '.webm', '.woff', '.woff2', '.ttf', '.eot', '.otf',
+  '.db', '.sqlite', '.bin', '.dat',
+  // Документы офисных форматов — те же zip-контейнеры. Без них .docx проходил
+  // сканер как текст, а падал уже на чтении по нулевым байтам: в отчёте прогона
+  // это выглядело провалом разбора, хотя разбирать там нечего по определению.
+  '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.odt', '.ods', '.rtf',
+]);
+
+const LOCK_FILES = new Set([
+  'package-lock.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'bun.lockb',
+  'composer.lock',
+  'Gemfile.lock',
+  'poetry.lock',
+  'Cargo.lock',
+  'go.sum',
+]);
+
+/**
+ * Временный файл редактора: живёт ровно пока документ открыт, содержит имя
+ * пользователя и путь, и к содержанию проекта отношения не имеет. Пропускается
+ * отдельно от lock-файлов пакетных менеджеров: те тоже не читаются, но по другой
+ * причине — они машинные, а не транзиентные, и в репозитории лежат постоянно.
+ */
+function looksEditorArtifact(name: string): boolean {
+  if (name.startsWith('.~lock.') && name.endsWith('#')) return true; // LibreOffice
+  if (name.startsWith('~$')) return true; // Word, Excel
+  if (name.startsWith('.#')) return true; // Emacs
+  return name.endsWith('.swp') || name.endsWith('~');
+}
+
+/**
+ * Секреты не попадают в LLM ни при каких условиях.
+ *
+ * Проверка по началу имени пропускала `.example.env` и `env.example`: имя
+ * начинается не с `.env`, а файл при этом env-овый. По соглашению образцы
+ * секретов не содержат, но полагаться на соглашение здесь нельзя —
+ * цена ошибки несимметрична. Отсекаем любое имя env-овой формы.
+ */
+function looksSecret(name: string): boolean {
+  const lower = name.toLowerCase();
+
+  const isEnvFile =
+    lower === '.env' ||
+    lower.startsWith('.env.') ||
+    lower.endsWith('.env') ||
+    /(^|[.\-_])env([.\-_]|$)/.test(lower);
+
+  return (
+    isEnvFile ||
+    lower.endsWith('.pem') ||
+    lower.endsWith('.key') ||
+    lower.endsWith('.p12') ||
+    lower.endsWith('.pfx') ||
+    lower.endsWith('.secret') ||
+    lower.endsWith('.keystore') ||
+    lower === 'id_rsa' ||
+    lower === 'id_ed25519' ||
+    lower === 'credentials' ||
+    lower === 'secrets.json'
+  );
+}
+
+// ───────────────────────────────────────────────────────────────  gitignore ──
+
+type IgnoreRule = { regex: RegExp; negated: boolean; dirOnly: boolean };
+
+/**
+ * Шаблон в тело регулярного выражения, за один проход.
+ *
+ * Через промежуточные плейсхолдеры это писать нельзя: подстрока-заменитель
+ * может встретиться в самом шаблоне, и тогда преобразование испортит его молча.
+ */
+function globToRegexBody(pattern: string): string {
+  let body = '';
+
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        // `**/` — ноль или больше каталогов; `**` — что угодно, включая слэши.
+        if (pattern[i + 2] === '/') {
+          body += '(?:.*/)?';
+          i += 2;
+        } else {
+          body += '.*';
+          i += 1;
+        }
+      } else {
+        body += '[^/]*';
+      }
+      continue;
+    }
+
+    if (ch === '?') {
+      body += '[^/]';
+      continue;
+    }
+
+    body += /[a-zA-Z0-9_/-]/.test(ch) ? ch : `\\${ch}`;
+  }
+
+  return body;
+}
+
+/**
+ * Минимальный разбор .gitignore: якорь, отрицание, каталог, * и **.
+ * Полную семантику git не воспроизводим — достаточно отсечь то, что автор
+ * проекта сам объявил неинтересным.
+ */
+export function parseGitignore(content: string): IgnoreRule[] {
+  const rules: IgnoreRule[] = [];
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+
+    let pattern = line;
+    const negated = pattern.startsWith('!');
+    if (negated) pattern = pattern.slice(1);
+
+    const dirOnly = pattern.endsWith('/');
+    if (dirOnly) pattern = pattern.slice(0, -1);
+
+    const anchored = pattern.startsWith('/');
+    if (anchored) pattern = pattern.slice(1);
+
+    const body = globToRegexBody(pattern);
+
+    // Неякорный шаблон срабатывает на любом уровне вложенности.
+    const prefix = anchored ? '^' : '^(?:.*/)?';
+    rules.push({
+      regex: new RegExp(`${prefix}${body}(?:/.*)?$`),
+      negated,
+      dirOnly,
+    });
+  }
+
+  return rules;
+}
+
+function isIgnored(rules: IgnoreRule[], relPath: string, isDir: boolean): boolean {
+  let ignored = false;
+  for (const rule of rules) {
+    if (rule.dirOnly && !isDir) continue;
+    if (rule.regex.test(relPath)) ignored = !rule.negated;
+  }
+  return ignored;
+}
+
+// ───────────────────────────────────────────────────────────────────  скан ──
+
+function toPosix(path: string): string {
+  return path.split(sep).join('/');
+}
+
+function fileId(relPath: string): string {
+  return createHash('sha1').update(relPath).digest('hex').slice(0, 10);
+}
+
+export type ScanOptions = {
+  /** Файл крупнее не читается — но в дереве остаётся: его существование само по себе факт. */
+  hardFileCharLimit: number;
+};
+
+export function scanBeing(rootDir: string, options: ScanOptions): Being {
+  const root = resolve(rootDir);
+  const files: FileNode[] = [];
+  const skipped: { relPath: string; reason: string }[] = [];
+
+  const gitignorePath = join(root, '.gitignore');
+  const rules = existsSync(gitignorePath)
+    ? parseGitignore(readFileSync(gitignorePath, 'utf-8'))
+    : [];
+
+  function walk(dir: string): void {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+
+    for (const name of entries.sort()) {
+      const absPath = join(dir, name);
+      const relPath = toPosix(relative(root, absPath));
+
+      if (ALWAYS_IGNORED.has(name)) continue;
+
+      let stats;
+      try {
+        stats = statSync(absPath);
+      } catch {
+        continue;
+      }
+
+      const isDir = stats.isDirectory();
+      if (isIgnored(rules, relPath, isDir)) continue;
+
+      if (isDir) {
+        walk(absPath);
+        continue;
+      }
+      if (!stats.isFile()) continue;
+
+      if (looksSecret(name)) {
+        skipped.push({ relPath, reason: 'возможный секрет' });
+        continue;
+      }
+      if (LOCK_FILES.has(name)) {
+        skipped.push({ relPath, reason: 'lock-файл' });
+        continue;
+      }
+      if (looksEditorArtifact(name)) {
+        skipped.push({ relPath, reason: 'временный файл редактора' });
+        continue;
+      }
+
+      const ext = extname(name).toLowerCase();
+      const isBinary = BINARY_EXTENSIONS.has(ext);
+      const tooLarge = stats.size > options.hardFileCharLimit;
+
+      if (tooLarge) {
+        skipped.push({ relPath, reason: `слишком большой (${stats.size} байт)` });
+      }
+
+      files.push({
+        id: fileId(relPath),
+        relPath,
+        absPath,
+        name,
+        ext,
+        sizeBytes: stats.size,
+        isBinary: isBinary || tooLarge,
+      });
+    }
+  }
+
+  walk(root);
+
+  return { rootDir: root, files, tree: renderTree(files), skipped };
+}
+
+/** Дерево строкой — вход Архитектора на первом шаге и больше ничей. */
+export function renderTree(files: FileNode[]): string {
+  type TreeNode = { children: Map<string, TreeNode>; file?: FileNode };
+  const root: TreeNode = { children: new Map() };
+
+  for (const file of files) {
+    let node = root;
+    const parts = file.relPath.split('/');
+    parts.forEach((part, index) => {
+      let child = node.children.get(part);
+      if (!child) {
+        child = { children: new Map() };
+        node.children.set(part, child);
+      }
+      if (index === parts.length - 1) child.file = file;
+      node = child;
+    });
+  }
+
+  const lines: string[] = [];
+  const render = (node: TreeNode, indent: string): void => {
+    const entries = [...node.children.entries()].sort(([a, na], [b, nb]) => {
+      const aDir = na.children.size > 0;
+      const bDir = nb.children.size > 0;
+      if (aDir !== bDir) return aDir ? -1 : 1;
+      return a.localeCompare(b);
+    });
+
+    for (const [name, child] of entries) {
+      if (child.children.size > 0) {
+        lines.push(`${indent}${name}/`);
+        render(child, indent + '  ');
+      } else {
+        const size = child.file ? ` (${formatSize(child.file.sizeBytes)})` : '';
+        lines.push(`${indent}${name}${size}`);
+      }
+    }
+  };
+
+  render(root, '');
+  return lines.join('\n');
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)}K`;
+  return `${(bytes / 1024 / 1024).toFixed(1)}M`;
+}

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.local
+*.log
+
+# артефакты и кэш прогонов cognidoc
+.cognidoc/
+
+# кэш плагина token-optimizer: машинные артефакты, разбирать их нечего
+.token-optimizer/
+philosophy-represenation/
+docs/
+jsons/

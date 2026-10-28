@@ -1,0 +1,29 @@
+{
+    "name": "@cognidoc/web-docs",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "description": "Веб-просмотр представления проекта, которое генерирует @cognidoc/core",
+    "scripts": {
+        "dev": "vite",
+        "build": "tsc --noEmit && vite build",
+        "preview": "vite preview",
+        "lint:check": "eslint src",
+        "lint:write": "eslint src --fix"
+    },
+    "dependencies": {
+        "pathe": "^2.0.3",
+        "react": "^19.0.0",
+        "react-dom": "^19.0.0",
+        "react-markdown": "^10.1.0",
+        "react-router-dom": "^7.1.0",
+        "rehype-slug": "^6.0.0",
+        "remark-gfm": "^4.0.0"
+    },
+    "devDependencies": {
+        "@types/react": "^19.0.0",
+        "@types/react-dom": "^19.0.0",
+        "@vitejs/plugin-react": "^4.3.4",
+        "vite": "^7.3.6"
+    }
+}
