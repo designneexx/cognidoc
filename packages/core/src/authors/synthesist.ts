@@ -1,7 +1,7 @@
 import { AuthorRole } from '../config';
 import { S } from '../system/io/json';
-import type { SynthesisNode } from '../types';
 import { info, step, warn } from '../system/io/logger';
+import type { SynthesisNode } from '../types';
 import { consult, type AuthorContext, type AuthorSpec } from './types';
 
 /**
@@ -166,7 +166,9 @@ async function synthesizePair(
     level,
     title: value.title,
     summary:
-      value.summary.length > acceptable ? `${value.summary.slice(0, acceptable - 1)}…` : value.summary,
+      value.summary.length > acceptable
+        ? `${value.summary.slice(0, acceptable - 1)}…`
+        : value.summary,
     keyPoints: value.keyPoints.slice(0, 12),
     coveredPaths,
   };
@@ -213,7 +215,9 @@ export async function synthesizeGroup(
   let level = 1;
 
   while (current.length > 1) {
-    step(`Синтетик: «${groupName}», уровень ${level}, ${current.length} → ${Math.ceil(current.length / 2)}`);
+    step(
+      `Синтетик: «${groupName}», уровень ${level}, ${current.length} → ${Math.ceil(current.length / 2)}`,
+    );
 
     const next: SynthesisPart[] = [];
 

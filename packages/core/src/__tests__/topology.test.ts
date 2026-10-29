@@ -32,10 +32,7 @@ function graphOf(edges: [string, string][]): DependencyGraph {
   };
 }
 
-function layerOf(
-  layers: { fileIds: string[] }[][],
-  fileId: string,
-): number {
+function layerOf(layers: { fileIds: string[] }[][], fileId: string): number {
   return layers.findIndex((layer) => layer.some((component) => component.fileIds.includes(fileId)));
 }
 
@@ -93,7 +90,10 @@ describe('computeTopology', () => {
     ]);
     const topology = computeTopology(['a', 'b', 'c', 'd', 'lonely'], graph);
 
-    const placed = topology.layers.flat().flatMap((component) => component.fileIds).sort();
+    const placed = topology.layers
+      .flat()
+      .flatMap((component) => component.fileIds)
+      .sort();
     expect(placed).toEqual(['a', 'b', 'c', 'd', 'lonely']);
   });
 

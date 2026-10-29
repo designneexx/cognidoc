@@ -1,44 +1,84 @@
 import { useMemo, useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { routeOf } from '../docs/links';
-import { detailPages, INDEX_PAGE, MAIN_PAGE, PAGES } from '../docs/source';
-import { buildTree } from '../docs/tree';
-import type { DocPage } from '../docs/types';
-import { TreeView } from './TreeView';
+import {
+  allPages,
+  categoryRoute,
+  childrenOf,
+  DOC,
+  routeOf,
+  type DocCategory,
+  type DocPage,
+} from '../docs/doc';
 
-const ENTRY_POINTS = [
-  { page: MAIN_PAGE, label: 'Порядок изучения' },
-  { page: INDEX_PAGE, label: 'Справочник по файлам' },
-];
+/**
+ * Навигация по частям системы.
+ *
+ * Дерево строится по вложенности категорий, а файлы в нём — листья последнего
+ * уровня, а не его основа. Ни одного названия раздела здесь не зашито:
+ * и состав, и вложенность приходят от Классификатора, то есть выводятся из
+ * содержимого проекта.
+ */
+
+const MAX_DEPTH = 6;
 
 function matches(page: DocPage, query: string): boolean {
   const needle = query.toLowerCase();
 
-  return page.path.toLowerCase().includes(needle) || page.title.toLowerCase().includes(needle);
+  return page.relPath.toLowerCase().includes(needle) || page.purpose.toLowerCase().includes(needle);
 }
 
-function SearchResults({ query }: { query: string }) {
-  const found = detailPages().filter((page) => matches(page, query));
+function PageLink({ page }: { page: DocPage }) {
+  return (
+    <li>
+      <NavLink to={routeOf(page.relPath)} className="group__page" title={page.purpose} end>
+        {page.name}
+        <span className="group__path">{page.relPath}</span>
+      </NavLink>
+    </li>
+  );
+}
 
-  if (found.length === 0) return <p className="sidebar__empty">Ничего не найдено</p>;
+/**
+ * Узел дерева. Глубина ограничена: ссылки на родителя приходят от модели,
+ * и защита от зацикливания здесь дешевле доверия.
+ */
+function CategoryNode({ category, depth }: { category: DocCategory; depth: number }) {
+  const children = depth < MAX_DEPTH ? childrenOf(category.name) : [];
+  const pages = category.parts
+    .map((relPath) => DOC?.pages[relPath])
+    .filter((page): page is DocPage => page !== undefined);
 
   return (
-    <ul className="tree tree--flat">
-      {found.slice(0, 50).map((page) => (
-        <li key={page.path} className="tree__item">
-          <NavLink to={routeOf(page.path)} className="tree__label">
-            {page.path.slice('details/'.length, -'.md'.length)}
-          </NavLink>
-        </li>
-      ))}
-    </ul>
+    <details className="group" open={depth === 0}>
+      <summary className="group__name">
+        <NavLink to={categoryRoute(category.name)} className="group__link">
+          {category.name}
+        </NavLink>
+        <span className="group__count">{category.coveredParts.length}</span>
+      </summary>
+
+      <div className="group__body">
+        {children.map((child) => (
+          <CategoryNode key={child.name} category={child} depth={depth + 1} />
+        ))}
+
+        {pages.length > 0 ? (
+          <ul className="group__pages">
+            {pages.map((page) => (
+              <PageLink key={page.relPath} page={page} />
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    </details>
   );
 }
 
 export function Sidebar() {
   const [query, setQuery] = useState('');
-  const tree = useMemo(buildTree, []);
-  const available = ENTRY_POINTS.filter((entry) => PAGES.has(entry.page));
+  const pages = useMemo(allPages, []);
+  const roots = useMemo(() => childrenOf(undefined), []);
+  const found = query ? pages.filter((page) => matches(page, query)) : [];
 
   return (
     <nav className="sidebar">
@@ -48,24 +88,30 @@ export function Sidebar() {
             ✦ Спроси Вики
           </NavLink>
         </li>
-        {available.map((entry) => (
-          <li key={entry.page}>
-            <NavLink to={routeOf(entry.page)} className="sidebar__entry" end>
-              {entry.label}
-            </NavLink>
-          </li>
-        ))}
+        <li>
+          <NavLink to="/" className="sidebar__entry" end>
+            Обзор проекта
+          </NavLink>
+        </li>
       </ul>
 
       <input
         className="sidebar__search"
         type="search"
-        placeholder="Поиск по файлам"
+        placeholder="Поиск по частям"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
 
-      {query ? <SearchResults query={query} /> : <TreeView nodes={tree} />}
+      {query ? (
+        <ul className="group__pages">
+          {found.slice(0, 60).map((page) => (
+            <PageLink key={page.relPath} page={page} />
+          ))}
+        </ul>
+      ) : (
+        roots.map((category) => <CategoryNode key={category.name} category={category} depth={0} />)
+      )}
     </nav>
   );
 }

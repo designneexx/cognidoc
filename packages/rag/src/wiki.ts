@@ -27,7 +27,8 @@ export async function createWiki(projectDir: string, config?: RagConfig): Promis
     async ask(question: string, history?: ChatMessage[]): Promise<Answer> {
       if (pages.length === 0) {
         return {
-          answer: 'Представление ещё не сгенерировано: отвечать не по чему. Запустите `npm run generate:jsdoc`.',
+          answer:
+            'Представление ещё не сгенерировано: отвечать не по чему. Запустите `npm run generate:jsdoc`.',
           sources: [],
         };
       }

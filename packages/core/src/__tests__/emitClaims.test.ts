@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { FileStore } from '../system/being/fileStore';
 import { scanBeing } from '../system/being/fsScanner';
 import { computeClaimMetrics } from '../system/claims';
+import type { Documentation } from '../system/emit/documentation';
 import { emitRepresentation } from '../system/emit/representation';
 import { buildDependencyGraph } from '../system/graph/importGraph';
 import { computeTopology } from '../system/graph/topology';
@@ -35,6 +35,7 @@ function claim(statement: string, status: ClaimStatus): Claim {
 
 describe('запись страниц: статус утверждения доходит до документа', () => {
   let project: { rootDir: string; cleanup: () => void };
+  let doc: Documentation;
   let page: string;
 
   beforeEach(() => {
@@ -77,48 +78,42 @@ describe('запись страниц: статус утверждения до�
         groups: [{ name: 'Ядро', rationale: 'единственная группа', componentIds: [component.id] }],
       },
       metrics: computeClaimMetrics(claims),
+      synthesis: [],
       mainDocument: '# проект\n\nтекст главного документа',
       projectName: 'проба',
       purpose: 'проверка записи',
     });
 
-    page = readFileSync(join(emitted.rootDir, 'details', 'src', 'store_ts.md'), 'utf-8');
+    doc = JSON.parse(readFileSync(emitted.documentPath, 'utf-8')) as Documentation;
+    page = JSON.stringify(doc);
   });
 
   afterEach(() => project.cleanup());
 
-  it('подтверждённое утверждение попадает в раздел утверждений о коде', () => {
-    expect(page).toContain('## Утверждения о коде');
-    expect(page).toContain('подтверждённое утверждение о загрузке');
+  it('подтверждённое утверждение попадает в документацию', () => {
+    const statements = doc.pages['src/store.ts']?.claims.map((item) => item.statement);
+
+    expect(statements).toEqual(['подтверждённое утверждение о загрузке']);
   });
 
-  it('непроверенные утверждения вынесены в отдельный раздел, а не смешаны с фактами', () => {
-    expect(page).toContain('## Непроверенные утверждения');
+  // Прежде непроверенные утверждения публиковались отдельным разделом с
+  // оговоркой. Теперь опубликованная страница — только результат, а рабочий
+  // материал остаётся в артефакте прогона. Проверки ниже закрепляют именно
+  // это: утечка непроверенного обратно в документацию тихо не пройдёт.
 
-    const facts = page.slice(
-      page.indexOf('## Утверждения о коде'),
-      page.indexOf('## Непроверенные утверждения'),
-    );
-
-    expect(facts).not.toContain('утверждение без свидетельств');
-    expect(facts).not.toContain('утверждение, проверка которого сорвалась');
-  });
-
-  it('недостаточность свидетельств названа на странице своим именем', () => {
-    expect(page).toContain('утверждение без свидетельств');
-    expect(page).toContain('недостаточно свидетельств');
-  });
-
-  it('сорвавшаяся проверка названа на странице своим именем', () => {
-    expect(page).toContain('утверждение, проверка которого сорвалась');
-    expect(page).toContain('проверка не состоялась');
+  it('непроверенное утверждение не публикуется ни в каком виде', () => {
+    expect(page).not.toContain('## Непроверенные утверждения');
+    expect(page).not.toContain('утверждение без свидетельств');
+    expect(page).not.toContain('утверждение, проверка которого сорвалась');
   });
 
   it('опровергнутое утверждение не попадает на страницу вовсе', () => {
     expect(page).not.toContain('утверждение, отвергнутое критиком');
   });
 
-  it('число отвергнутых утверждений показано в подвале страницы', () => {
-    expect(page).toContain('утверждений отвергнуто при проверке: 1');
+  it('служебные итоги разбора не публикуются', () => {
+    expect(page).not.toContain('утверждений отвергнуто при проверке');
+    expect(page).not.toContain('уверенность разбора');
+    expect(page).not.toContain('## Границы разбора');
   });
 });

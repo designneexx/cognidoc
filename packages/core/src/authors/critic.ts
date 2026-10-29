@@ -1,9 +1,9 @@
 import { AuthorRole } from '../config';
-import { S } from '../system/io/json';
-import type { Being, Claim, ClaimVerdict, CriticVerdict } from '../types';
 import { FileStore } from '../system/being/fileStore';
 import { STATUS_LABELS } from '../system/claims';
+import { S } from '../system/io/json';
 import { itemDone, itemFailed } from '../system/io/logger';
+import type { Being, Claim, ClaimVerdict, CriticVerdict } from '../types';
 import { consult, type AuthorContext, type AuthorSpec } from './types';
 
 /**
@@ -99,7 +99,9 @@ export function checkEvidence(claim: Claim, being: Being, store: FileStore): Mec
       };
     }
 
-    const lines = loaded.content.split('\n').slice(from - 1, Math.min(to, from + MAX_EXCERPT_LINES - 1));
+    const lines = loaded.content
+      .split('\n')
+      .slice(from - 1, Math.min(to, from + MAX_EXCERPT_LINES - 1));
     excerpts.push({
       relPath: evidence.relPath,
       fromLine: from,
@@ -150,7 +152,11 @@ export const criticSpec: AuthorSpec<CriticInput, { supported: boolean; reason: s
     const parts: string[] = ['УТВЕРЖДЕНИЕ:', input.statement, '', 'ПРОЦИТИРОВАННЫЕ СТРОКИ:'];
 
     for (const excerpt of input.excerpts) {
-      parts.push('', `${excerpt.relPath}, строки ${excerpt.fromLine}-${excerpt.toLine}:`, excerpt.text);
+      parts.push(
+        '',
+        `${excerpt.relPath}, строки ${excerpt.fromLine}-${excerpt.toLine}:`,
+        excerpt.text,
+      );
     }
 
     return parts.join('\n');

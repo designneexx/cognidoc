@@ -1,7 +1,7 @@
 import { AuthorRole } from '../config';
 import { S } from '../system/io/json';
-import type { ResolvedQuestion } from '../types';
 import type { InquiryMaterials } from '../system/orchestration/inquiry';
+import type { ResolvedQuestion } from '../types';
 import type { AuthorSpec } from './types';
 
 /**
@@ -231,18 +231,28 @@ export const resolverSpec: AuthorSpec<ResolverInput, { answers: ResolvedQuestion
 };
 
 function normalize(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, ' ').replace(/[«»"'`]/g, '').trim();
+  return text
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[«»"'`]/g, '')
+    .trim();
 }
 
 /** Модель охотно перефразирует вопрос. Сопоставляем по общим словам. */
 function closest(candidate: string, questions: string[]): string | undefined {
-  const words = new Set(normalize(candidate).split(' ').filter((word) => word.length > 3));
+  const words = new Set(
+    normalize(candidate)
+      .split(' ')
+      .filter((word) => word.length > 3),
+  );
   if (words.size === 0) return undefined;
 
   let best: { question: string; score: number } | undefined;
 
   for (const question of questions) {
-    const other = normalize(question).split(' ').filter((word) => word.length > 3);
+    const other = normalize(question)
+      .split(' ')
+      .filter((word) => word.length > 3);
     if (other.length === 0) continue;
 
     const common = other.filter((word) => words.has(word)).length;

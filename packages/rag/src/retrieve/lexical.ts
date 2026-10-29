@@ -37,11 +37,7 @@ function scorePage(page: CorpusPage, needles: string[]): number {
   );
 }
 
-export function lexicalSelect(
-  question: string,
-  pages: CorpusPage[],
-  limit: number,
-): CorpusPage[] {
+export function lexicalSelect(question: string, pages: CorpusPage[], limit: number): CorpusPage[] {
   const needles = wordsOf(question);
   if (needles.length === 0) return pages.slice(0, limit);
 

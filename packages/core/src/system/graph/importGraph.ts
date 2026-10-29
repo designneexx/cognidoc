@@ -12,9 +12,26 @@ import { extractImports, type RawImport } from './adapters';
  */
 
 const RESOLVE_EXTENSIONS = [
-  '.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts',
-  '.py', '.go', '.java', '.kt', '.rs', '.rb', '.php', '.cs',
-  '.json', '.vue', '.svelte',
+  '.ts',
+  '.tsx',
+  '.d.ts',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.mts',
+  '.cts',
+  '.py',
+  '.go',
+  '.java',
+  '.kt',
+  '.rs',
+  '.rb',
+  '.php',
+  '.cs',
+  '.json',
+  '.vue',
+  '.svelte',
 ];
 
 const INDEX_NAMES = ['index', 'mod', '__init__', 'main'];

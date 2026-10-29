@@ -52,10 +52,7 @@ describe('validate', () => {
   });
 
   it('пропускает корректную структуру', () => {
-    const result = validate(
-      { name: 'x', confidence: 0.5, tags: ['a'] },
-      shape,
-    );
+    const result = validate({ name: 'x', confidence: 0.5, tags: ['a'] }, shape);
     expect(result.ok).toBe(true);
   });
 
@@ -68,10 +65,7 @@ describe('validate', () => {
   });
 
   it('зажимает число в границы схемы', () => {
-    const result = validate<{ confidence: number }>(
-      { name: 'x', confidence: 42, tags: [] },
-      shape,
-    );
+    const result = validate<{ confidence: number }>({ name: 'x', confidence: 42, tags: [] }, shape);
     expect(result.ok && result.value.confidence).toBe(1);
   });
 

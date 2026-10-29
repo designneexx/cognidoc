@@ -1,8 +1,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { scanBeing } from '../system/being/fsScanner';
 import { FileStore } from '../system/being/fileStore';
-import { buildDependencyGraph } from '../system/graph/importGraph';
+import { scanBeing } from '../system/being/fsScanner';
 import { extractImports } from '../system/graph/adapters';
+import { buildDependencyGraph } from '../system/graph/importGraph';
 import type { Being, DependencyGraph, FileNode } from '../types';
 import { makeProject } from './fixture';
 

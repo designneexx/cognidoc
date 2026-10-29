@@ -1,6 +1,6 @@
 import { AuthorRole } from '../config';
 import { S } from '../system/io/json';
-import type { Classification } from '../types';
+import type { Classification, Group } from '../types';
 import type { AuthorSpec } from './types';
 
 /**
@@ -30,6 +30,35 @@ export type ClassifierInput = {
   targetGroups: number;
 };
 
+/**
+ * Разрывает циклы в ссылках на родителя.
+ *
+ * Модель может назвать A родителем B, а B — родителем A. Для неё это
+ * описка, для навигации — бесконечный спуск. Узел, чья цепочка родителей
+ * возвращается к нему самому, становится корневым: потерять вложенность
+ * не страшно, зациклить обход — страшно.
+ */
+function dropCycles(groups: Group[]): Group[] {
+  const parentOf = new Map(groups.map((group) => [group.name, group.parent]));
+
+  const reachesItself = (name: string): boolean => {
+    const seen = new Set<string>([name]);
+    let current = parentOf.get(name);
+
+    while (current) {
+      if (seen.has(current)) return true;
+      seen.add(current);
+      current = parentOf.get(current);
+    }
+
+    return false;
+  };
+
+  return groups.map((group) =>
+    group.parent && reachesItself(group.name) ? { ...group, parent: undefined } : group,
+  );
+}
+
 export const classifierSpec: AuthorSpec<ClassifierInput, Classification> = {
   role: AuthorRole.Classifier,
   promptVersion: 'classifier.v1',
@@ -43,8 +72,13 @@ export const classifierSpec: AuthorSpec<ClassifierInput, Classification> = {
     '- имя группы должно быть обобщением, а не перечислением. «Работа с файловой',
     '  системой» — имя. «scanner и fileStore» — не имя;',
     '- в rationale скажи, какой признак объединяет группу;',
-    '- каждый componentId попадает ровно в одну группу. Ни один не потеряй',
-    '  и ни один не продублируй;',
+    '- группы можно вкладывать: укажи в parent имя более общей группы из этого же',
+    '  ответа. Два-три уровня достаточно, глубже не надо. У верхнеуровневых',
+    '  групп parent не указывай;',
+    '- один componentId может входить в несколько групп, если он действительно',
+    '  служит нескольким назначениям. Не дроби ради этого, но и не замалчивай:',
+    '  принадлежность одному месту — утверждение, а не умолчание;',
+    '- ни один componentId не потеряй;',
     '- componentId копируй дословно из входных данных.',
     '',
     'Слишком мелкие группы бесполезны: группа из одного элемента оправдана,',
@@ -55,6 +89,7 @@ export const classifierSpec: AuthorSpec<ClassifierInput, Classification> = {
       S.object({
         name: S.string('обобщающее имя группы'),
         rationale: S.string('признак, по которому элементы объединены'),
+        parent: S.string('имя более общей группы из этого же ответа, или пустая строка'),
         componentIds: S.array(S.string('componentId из входных данных')),
       }),
     ),
@@ -82,28 +117,42 @@ export const classifierSpec: AuthorSpec<ClassifierInput, Classification> = {
     const known = new Set(input.items.map((item) => item.componentId));
     const assigned = new Set<string>();
 
-    // Модель почти наверняка что-нибудь потеряет или продублирует.
-    // Это ровно та работа, которую должен делать код, а не промпт.
+    // Несуществующие идентификаторы отбрасываются, повторы внутри одной группы
+    // схлопываются, но принадлежность нескольким группам сохраняется: это
+    // содержательное утверждение модели, а не её ошибка.
     const groups = value.groups
       .map((group) => ({
         ...group,
-        componentIds: group.componentIds.filter((id) => {
-          if (!known.has(id) || assigned.has(id)) return false;
+        componentIds: [...new Set(group.componentIds)].filter((id) => {
+          if (!known.has(id)) return false;
           assigned.add(id);
           return true;
         }),
       }))
       .filter((group) => group.componentIds.length > 0);
 
+    const names = new Set(groups.map((group) => group.name));
+
+    // Родитель должен существовать и не быть самим собой, иначе дерево
+    // навигации замкнётся или повиснет на несуществующем узле.
+    const linked = groups.map((group) => ({
+      ...group,
+      parent:
+        group.parent && group.parent !== group.name && names.has(group.parent)
+          ? group.parent
+          : undefined,
+    }));
+
     const orphans = [...known].filter((id) => !assigned.has(id));
     if (orphans.length > 0) {
-      groups.push({
+      linked.push({
         name: 'Прочее',
         rationale: 'Элементы, которых классификатор не отнёс ни к одной группе',
+        parent: undefined,
         componentIds: orphans,
       });
     }
 
-    return { groups };
+    return { groups: dropCycles(linked) };
   },
 };

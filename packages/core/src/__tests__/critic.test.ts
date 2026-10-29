@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { loadConfig, type Config } from '../config';
-import type { CompletionResult, Provider } from '../llm/provider';
 import { checkEvidence, notVerified, verifyOneClaim } from '../authors/critic';
 import type { AuthorContext } from '../authors/types';
-import { scanBeing } from '../system/being/fsScanner';
+import { loadConfig, type Config } from '../config';
+import type { CompletionResult, Provider } from '../llm/provider';
 import { FileStore } from '../system/being/fileStore';
+import { scanBeing } from '../system/being/fsScanner';
+import { computeClaimMetrics, statusOf } from '../system/claims';
 import { Budget } from '../system/io/budget';
 import { Cache, RunArtifacts } from '../system/io/cache';
-import { computeClaimMetrics, statusOf } from '../system/claims';
 import type { Being, Claim } from '../types';
 
 import { makeProject } from './fixture';

@@ -254,6 +254,184 @@ pre {
   margin: 2.4em 0;
 }
 
+/* ──────────────────────────────────────────── навигация по частям системы ── */
+
+.groups {
+  display: grid;
+  gap: 6px;
+}
+
+.group__name {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
+.group__name:hover {
+  background: var(--code-bg);
+  color: var(--text);
+}
+
+.group__count {
+  font-weight: 400;
+  opacity: 0.7;
+}
+
+.group__rationale {
+  margin: 0 8px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.group__pages {
+  list-style: none;
+  margin: 0 0 10px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+
+.group__page {
+  display: block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--text);
+  text-decoration: none;
+  word-break: break-word;
+}
+
+.group__page:hover {
+  background: var(--code-bg);
+}
+
+.group__page.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sidebar__files {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar__files > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 4px 8px;
+}
+
+/* ─────────────────────────────────────────────────────────── категории ── */
+
+.group__link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.group__link:hover {
+  color: var(--accent);
+}
+
+.group__name .group__link.active {
+  color: var(--accent);
+}
+
+.group__body {
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+
+.group__path {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.page__group {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.cat__parent {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.cat__parent a {
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.cat__parent a::before {
+  content: '← ';
+}
+
+.cat__size {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cat__hint {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 0;
+}
+
+.sec h2 {
+  font-size: 1.15rem;
+  margin: 1.8em 0 0.5em;
+  padding-top: 0.4em;
+  border-top: 1px solid var(--border);
+}
+
+.links {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+}
+
+.links__why {
+  color: var(--muted);
+}
+
+.claims {
+  padding-left: 18px;
+}
+
+.claims__where {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.conn__q {
+  font-weight: 600;
+  margin-bottom: 0.2em;
+}
+
+.externals {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.85em;
+  color: var(--muted);
+}
+
 /* ───────────────────────────────────────────────────────── спроси вики ── */
 
 .sidebar__entry--ask {

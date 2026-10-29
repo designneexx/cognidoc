@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest';
+import { loadConfig } from '../config';
 import {
   selectClaimsForVerification,
   shouldEscalate,
   targetGroupCount,
   type ClaimCandidate,
 } from '../system/orchestration/convergence';
-import { loadConfig } from '../config';
 import type { FileNode } from '../types';
 
 const config = loadConfig();

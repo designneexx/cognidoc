@@ -92,7 +92,12 @@ export function gatherMaterials(input: InquiryInput): InquiryMaterials {
       if (seenExcerpt.has(key)) continue;
       seenExcerpt.add(key);
 
-      const excerpt = readAround(input, declaration.relPath, declaration.line, `объявление ${name}`);
+      const excerpt = readAround(
+        input,
+        declaration.relPath,
+        declaration.line,
+        `объявление ${name}`,
+      );
       if (excerpt) excerpts.push(excerpt);
     }
 

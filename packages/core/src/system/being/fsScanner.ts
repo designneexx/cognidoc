@@ -1,6 +1,6 @@
+import { createHash } from 'node:crypto';
 import { readdirSync, statSync, readFileSync, existsSync } from 'node:fs';
 import { resolve, relative, extname, join, sep } from 'node:path';
-import { createHash } from 'node:crypto';
 import type { Being, FileNode } from '../../types';
 import { REPRESENTATION_DIR } from '../emit/paths';
 
@@ -49,15 +49,56 @@ const ALWAYS_IGNORED = new Set([
 
 /** Читать бессмысленно: содержимое либо не текст, либо машинно сгенерировано. */
 const BINARY_EXTENSIONS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.svg', '.avif',
-  '.pdf', '.zip', '.gz', '.tar', '.rar', '.7z', '.jar', '.war',
-  '.exe', '.dll', '.so', '.dylib', '.class', '.pyc', '.wasm',
-  '.mp3', '.mp4', '.avi', '.mov', '.webm', '.woff', '.woff2', '.ttf', '.eot', '.otf',
-  '.db', '.sqlite', '.bin', '.dat',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.ico',
+  '.bmp',
+  '.svg',
+  '.avif',
+  '.pdf',
+  '.zip',
+  '.gz',
+  '.tar',
+  '.rar',
+  '.7z',
+  '.jar',
+  '.war',
+  '.exe',
+  '.dll',
+  '.so',
+  '.dylib',
+  '.class',
+  '.pyc',
+  '.wasm',
+  '.mp3',
+  '.mp4',
+  '.avi',
+  '.mov',
+  '.webm',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.eot',
+  '.otf',
+  '.db',
+  '.sqlite',
+  '.bin',
+  '.dat',
   // Документы офисных форматов — те же zip-контейнеры. Без них .docx проходил
   // сканер как текст, а падал уже на чтении по нулевым байтам: в отчёте прогона
   // это выглядело провалом разбора, хотя разбирать там нечего по определению.
-  '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.odt', '.ods', '.rtf',
+  '.docx',
+  '.doc',
+  '.xlsx',
+  '.xls',
+  '.pptx',
+  '.ppt',
+  '.odt',
+  '.ods',
+  '.rtf',
 ]);
 
 const LOCK_FILES = new Set([

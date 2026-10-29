@@ -1,44 +1,174 @@
-import { useEffect } from 'react';
-import { useLocation, useParams } from 'react-router-dom';
-import { findPage, MAIN_PAGE, PAGES } from '../docs/source';
-import { MarkdownView } from './MarkdownView';
+import { Link, useParams } from 'react-router-dom';
+import {
+  categoryRoute,
+  findPage,
+  kindLabel,
+  routeOf,
+  type DocClaim,
+  type DocNeighbour,
+  type DocPage,
+} from '../docs/doc';
 
-function NotFound({ pagePath }: { pagePath: string }) {
+/**
+ * Единственный шаблон страницы.
+ *
+ * Все части системы описаны одинаково не по договорённости, а потому что
+ * показывает их один компонент над одним типом данных. Чтобы одна страница
+ * отличалась от другой по структуре, пришлось бы править это место — а не
+ * просто сгенерировать текст иначе.
+ */
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <article className="page page--empty">
-      <h1>Страницы нет</h1>
-      <p>
-        В представлении не найдено <code>{pagePath}</code>. Сейчас загружено страниц:{' '}
-        {PAGES.size}. Если их ноль — представление ещё не сгенерировано.
-      </p>
-    </article>
+    <section className="sec">
+      <h2>{title}</h2>
+      {children}
+    </section>
   );
 }
 
-/** Переход по ссылке должен вести к началу страницы или к нужному заголовку. */
-function useScrollToTarget(pagePath: string, hash: string): void {
-  useEffect(() => {
-    const target = hash ? document.getElementById(decodeURIComponent(hash.slice(1))) : null;
+function Bullets({ items }: { items: string[] }) {
+  return (
+    <ul>
+      {items.map((item) => (
+        <li key={item}>{item}</li>
+      ))}
+    </ul>
+  );
+}
 
-    if (target) target.scrollIntoView();
-    else window.scrollTo(0, 0);
-  }, [pagePath, hash]);
+/** Соседи по графу: назначение рядом со ссылкой, чтобы связь читалась сразу. */
+function Neighbours({ items }: { items: DocNeighbour[] }) {
+  return (
+    <ul className="links">
+      {items.map((item) => (
+        <li key={item.relPath}>
+          <Link to={routeOf(item.relPath)}>
+            <code>{item.relPath}</code>
+          </Link>
+          {item.purpose ? <span className="links__why"> — {item.purpose}</span> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Claims({ items }: { items: DocClaim[] }) {
+  return (
+    <ul className="claims">
+      {items.map((claim) => (
+        <li key={claim.statement}>
+          {claim.statement}
+          <span className="claims__where">
+            {claim.evidence
+              .map((item) => `${item.relPath}:${item.fromLine}–${item.toLine}`)
+              .join(', ')}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Header({ page }: { page: DocPage }) {
+  return (
+    <header className="page__head">
+      <h1>{page.relPath}</h1>
+      <p className="page__facts">
+        {page.groups.map((group) => (
+          <Link key={group} to={categoryRoute(group)} className="page__group">
+            {group}
+          </Link>
+        ))}
+        <span>{kindLabel(page.kind)}</span>
+        <span>слой {page.layer}</span>
+      </p>
+      <p className="page__purpose">{page.purpose}</p>
+    </header>
+  );
 }
 
 export function PageView() {
-  const params = useParams();
-  const { hash } = useLocation();
-  const pagePath = params['*'] || MAIN_PAGE;
-  const page = findPage(pagePath);
+  const relPath = decodeURIComponent(useParams().relPath ?? '');
+  const page = findPage(relPath);
 
-  useScrollToTarget(pagePath, hash);
-
-  if (!page) return <NotFound pagePath={pagePath} />;
+  if (!page) {
+    return (
+      <article className="page">
+        <h1>Части нет</h1>
+        <p>
+          В документации нет <code>{relPath}</code>.
+        </p>
+      </article>
+    );
+  }
 
   return (
     <article className="page">
-      <p className="page__path">{page.path}</p>
-      <MarkdownView markdown={page.markdown} fromPage={page.path} />
+      <Header page={page} />
+
+      {page.cycleWith.length > 0 ? (
+        <p className="page__cycle">
+          Цикл зависимостей с {page.cycleWith.join(', ')}: эти части разбирались вместе, порознь они
+          не объяснимы.
+        </p>
+      ) : null}
+
+      {page.responsibilities.length > 0 ? (
+        <Section title="Что делает">
+          <Bullets items={page.responsibilities} />
+        </Section>
+      ) : null}
+
+      {page.entities.length > 0 ? (
+        <Section title="Из чего состоит">
+          <Bullets items={page.entities} />
+        </Section>
+      ) : null}
+
+      {page.dependsOn.length > 0 ? (
+        <Section title="Опирается на">
+          <Neighbours items={page.dependsOn} />
+        </Section>
+      ) : null}
+
+      {page.usedBy.length > 0 ? (
+        <Section title="Чему служит">
+          <Neighbours items={page.usedBy} />
+        </Section>
+      ) : null}
+
+      {page.externals.length > 0 ? (
+        <Section title="Внешние зависимости">
+          <p className="externals">{page.externals.join(', ')}</p>
+        </Section>
+      ) : null}
+
+      {page.claims.length > 0 ? (
+        <Section title="Проверено против кода">
+          <Claims items={page.claims} />
+        </Section>
+      ) : null}
+
+      {page.connections.length > 0 ? (
+        <Section title="Как это работает в связке">
+          {page.connections.map((item) => (
+            <div key={item.question} className="conn">
+              <p className="conn__q">{item.question}</p>
+              <p>{item.answer}</p>
+            </div>
+          ))}
+        </Section>
+      ) : null}
+
+      {page.placement ? (
+        <Section title="Место в порядке изучения">
+          <p>{page.placement}</p>
+          {page.presupposes.length > 0 ? (
+            <p className="page__pre">Предполагает понимание: {page.presupposes.join(', ')}</p>
+          ) : null}
+        </Section>
+      ) : null}
     </article>
   );
 }

@@ -64,7 +64,10 @@ export type EngineerInput = {
   guidingQuestions: string[];
 };
 
-export const engineerSpec: AuthorSpec<EngineerInput, Omit<FileRepresentation, 'componentId' | 'relPaths'>> = {
+export const engineerSpec: AuthorSpec<
+  EngineerInput,
+  Omit<FileRepresentation, 'componentId' | 'relPaths'>
+> = {
   role: AuthorRole.Engineer,
   promptVersion: 'engineer.v1',
   system: SYSTEM,

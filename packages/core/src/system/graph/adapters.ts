@@ -183,14 +183,13 @@ const python: LanguageAdapter = {
   fidelity: 'high',
   extract(content) {
     const source = stripHashComments(content);
-    return collect(source, [
-      /^\s*from\s+([.\w]+)\s+import\s+/m,
-      /^\s*import\s+([.\w]+)/m,
-    ]).map((item) => ({
-      specifier: item.specifier,
-      // В питоне точка в начале — относительный импорт, а не расширение.
-      kind: item.specifier.startsWith('.') ? ('relative' as const) : ('external' as const),
-    }));
+    return collect(source, [/^\s*from\s+([.\w]+)\s+import\s+/m, /^\s*import\s+([.\w]+)/m]).map(
+      (item) => ({
+        specifier: item.specifier,
+        // В питоне точка в начале — относительный импорт, а не расширение.
+        kind: item.specifier.startsWith('.') ? ('relative' as const) : ('external' as const),
+      }),
+    );
   },
 };
 
@@ -271,10 +270,15 @@ const ruby: LanguageAdapter = {
   fidelity: 'medium',
   extract(content) {
     const source = stripHashComments(content);
-    return collect(source, [/^\s*(?:require|require_relative)\s+['"]([^'"]+)['"]/m]).map((item) => ({
-      specifier: item.specifier,
-      kind: item.specifier.includes('/') || item.specifier.startsWith('.') ? 'relative' as const : 'external' as const,
-    }));
+    return collect(source, [/^\s*(?:require|require_relative)\s+['"]([^'"]+)['"]/m]).map(
+      (item) => ({
+        specifier: item.specifier,
+        kind:
+          item.specifier.includes('/') || item.specifier.startsWith('.')
+            ? ('relative' as const)
+            : ('external' as const),
+      }),
+    );
   },
 };
 

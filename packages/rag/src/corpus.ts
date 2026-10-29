@@ -1,97 +1,188 @@
-import { readdir, readFile } from 'node:fs/promises';
-import { join, relative } from 'pathe';
+import { readFile } from 'node:fs/promises';
+import { join } from 'pathe';
 
 /**
- * Корпус — это вывод core, прочитанный с диска как есть.
+ * Корпус — это опубликованная документация, прочитанная из одного файла.
  *
- * Отдельного индекса нет намеренно: любой индекс пришлось бы перестраивать
- * после каждой генерации, а протухший индекс отвечает уверенно и неправильно.
- * Чтение шестидесяти markdown-файлов занимает миллисекунды, и этого достаточно.
+ * Прежде он собирался из дерева markdown-страниц, и у этого было следствие,
+ * заметное по ответам: в выдачу попадал `index.md` — конкатенация всего
+ * разом, — вытеснял остальное и обрезался на середине. Файла больше нет, и
+ * исключать его больше не нужно: каждая часть системы существует ровно в
+ * одном экземпляре.
+ *
+ * Непроверенные утверждения сюда не попадают по построению: их нет в
+ * источнике. Вики физически не может процитировать то, что не прошло проверку.
  */
 
 export const REPRESENTATION_DIR = 'philosophy-represenation';
+const DOCUMENTATION_FILE = 'documentation.json';
+
+type Neighbour = { relPath: string; purpose: string };
+
+type RawPage = {
+  relPath: string;
+  name: string;
+  groups: string[];
+  kind: string;
+  layer: number;
+  purpose: string;
+  responsibilities: string[];
+  entities: string[];
+  placement?: string;
+  dependsOn: Neighbour[];
+  usedBy: Neighbour[];
+  externals: string[];
+  claims: {
+    statement: string;
+    evidence: { relPath: string; fromLine: number; toLine: number }[];
+  }[];
+  connections: { question: string; answer: string }[];
+};
+
+type RawCategory = {
+  name: string;
+  rationale: string;
+  parent?: string;
+  children: string[];
+  summary: string;
+  keyPoints: string[];
+  parts: string[];
+  coveredParts: string[];
+};
+
+type RawDocumentation = {
+  project: string;
+  purpose: string;
+  overview: string;
+  categories: RawCategory[];
+  pages: Record<string, RawPage>;
+};
 
 export type CorpusPage = {
-  /** Путь относительно корня представления: `details/packages/core/src/index_ts.md`. */
+  /** Путь исходника: он же идентификатор части и адрес страницы во фронте. */
   readonly path: string;
   readonly title: string;
-  /** Первый содержательный абзац: из него собирается оглавление для маршрутизатора. */
+  /** Строка для оглавления маршрутизатора. */
   readonly summary: string;
+  /** Полный текст части для контекста ответчика. */
   readonly text: string;
 };
 
-const SUMMARY_LIMIT = 220;
+const OVERVIEW_PATH = 'Обзор проекта';
+
+function list(title: string, items: string[]): string {
+  return items.length > 0 ? `${title}:\n${items.map((item) => `- ${item}`).join('\n')}\n` : '';
+}
+
+/** Часть системы в виде текста: то же, что видит человек на странице. */
+function renderPage(page: RawPage): string {
+  return [
+    `# ${page.relPath}`,
+    page.groups.length > 0
+      ? `Категории: ${page.groups.join(', ')}. Роль: ${page.kind}. Слой: ${page.layer}.`
+      : `Роль: ${page.kind}. Слой: ${page.layer}.`,
+    `Назначение: ${page.purpose}`,
+    list('Что делает', page.responsibilities),
+    list('Из чего состоит', page.entities),
+    list(
+      'Опирается на',
+      page.dependsOn.map((item) => `${item.relPath} — ${item.purpose}`),
+    ),
+    list(
+      'Чему служит',
+      page.usedBy.map((item) => `${item.relPath} — ${item.purpose}`),
+    ),
+    list('Внешние зависимости', page.externals),
+    list(
+      'Проверено против кода',
+      page.claims.map(
+        (claim) =>
+          `${claim.statement} [${claim.evidence
+            .map((item) => `${item.relPath}:${item.fromLine}–${item.toLine}`)
+            .join(', ')}]`,
+      ),
+    ),
+    list(
+      'Как это работает в связке',
+      page.connections.map((item) => `${item.question} — ${item.answer}`),
+    ),
+    page.placement ? `Место в порядке изучения: ${page.placement}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
 
 /**
- * Страницы, исключённые из поиска.
+ * Категория как отдельная запись корпуса.
  *
- * `index.md` — конкатенация всех детальных страниц разом, сотни килобайт.
- * Содержательно он не добавляет ничего: то же самое лежит в `details/`,
- * только адресуемое по файлам. В выдаче же он вытесняет всё остальное и
- * обрезается на середине, превращая точный ответ в обрывок. Для чтения
- * глазами он остаётся — фронт берёт страницы отдельно от поиска.
+ * Без неё на вопрос «что у нас отвечает за X» Вики отвечала бы перечислением
+ * файлов, хотя готовый ответ про X уже написан Синтетиком. Категории идут
+ * в корпус первыми: вопросы чаще про назначение, чем про конкретный файл.
  */
-const EXCLUDED = new Set(['index.md']);
+function categoryEntry(category: RawCategory): CorpusPage {
+  const text = [
+    `# Категория: ${category.name}`,
+    category.parent ? `Входит в: ${category.parent}` : '',
+    category.rationale ? `Признак объединения: ${category.rationale}` : '',
+    category.summary,
+    category.keyPoints.length > 0
+      ? `Существенное:\n${category.keyPoints.map((p) => `- ${p}`).join('\n')}`
+      : '',
+    category.children.length > 0 ? `Подкатегории: ${category.children.join(', ')}` : '',
+    `Составлена из: ${category.coveredParts.join(', ')}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
-async function collectMarkdown(dir: string, root: string): Promise<string[]> {
-  const entries = await readdir(dir, { withFileTypes: true });
-
-  const nested = await Promise.all(
-    entries.map(async (entry) => {
-      const full = join(dir, entry.name);
-
-      if (entry.isDirectory()) return collectMarkdown(full, root);
-
-      return entry.name.endsWith('.md') ? [relative(root, full)] : [];
-    }),
-  );
-
-  return nested.flat();
+  return {
+    path: `категория: ${category.name}`,
+    title: category.name,
+    summary: category.rationale || category.summary.slice(0, 160),
+    text,
+  };
 }
 
-function titleOf(markdown: string, path: string): string {
-  const heading = markdown.split('\n').find((line) => line.startsWith('# '));
+function toCorpus(doc: RawDocumentation): CorpusPage[] {
+  const overview: CorpusPage = {
+    path: OVERVIEW_PATH,
+    title: doc.project,
+    summary: doc.purpose,
+    text: doc.overview,
+  };
 
-  return heading ? heading.slice(2).trim() : path;
+  const pages = Object.values(doc.pages).map((page) => ({
+    path: page.relPath,
+    title: page.relPath,
+    summary: `${page.groups.length > 0 ? `[${page.groups.join(', ')}] ` : ''}${page.purpose}`,
+    text: renderPage(page),
+  }));
+
+  const categories = (doc.categories ?? []).map(categoryEntry);
+
+  return [overview, ...categories, ...pages];
 }
 
-/** Первый абзац, который не заголовок, не ссылка и не служебная строка. */
-function summaryOf(markdown: string): string {
-  const line = markdown
-    .split('\n')
-    .map((item) => item.trim())
-    .find((item) => item.length > 40 && !item.startsWith('#') && !item.startsWith('['));
-
-  if (!line) return '';
-
-  return line.length > SUMMARY_LIMIT ? `${line.slice(0, SUMMARY_LIMIT)}…` : line;
-}
-
-async function readPage(root: string, path: string): Promise<CorpusPage> {
-  const text = await readFile(join(root, path), 'utf8');
-
-  return { path, title: titleOf(text, path), summary: summaryOf(text), text };
-}
-
-/** Читает представление целиком. `projectDir` — корень проекта, не представления. */
+/** Читает документацию. `projectDir` — корень проекта, не представления. */
 export async function loadCorpus(projectDir: string): Promise<CorpusPage[]> {
-  const root = join(projectDir, REPRESENTATION_DIR);
-  const paths = await collectMarkdown(root, root);
-  const wanted = paths.filter((path) => !EXCLUDED.has(path));
-  const pages = await Promise.all(wanted.map((path) => readPage(root, path)));
+  const path = join(projectDir, REPRESENTATION_DIR, DOCUMENTATION_FILE);
 
-  return pages.sort((left, right) => left.path.localeCompare(right.path));
+  try {
+    const raw = await readFile(path, 'utf8');
+
+    return toCorpus(JSON.parse(raw) as RawDocumentation);
+  } catch {
+    // Документации нет или она повреждена: пустой корпус честнее исключения —
+    // сервис поднимется и скажет об этом в ответе на первый же вопрос.
+    return [];
+  }
 }
 
 /**
- * Оглавление для маршрутизатора: по строке на страницу.
+ * Оглавление для маршрутизатора: по строке на часть системы.
  *
- * Это единственное, что модель видит на первом шаге. Саммари здесь важнее
- * пути: по `details/packages/core/src/claims_ts.md` нельзя понять, что файл
- * отвечает за проверяемость утверждений, а по первой строке страницы — можно.
+ * Категория в начале строки существенна: по ней модель отбирает части,
+ * относящиеся к спрошенной области, не угадывая её по техническому имени файла.
  */
 export function renderCatalog(pages: CorpusPage[]): string {
-  return pages
-    .map((page) => `- ${page.path} — ${page.title}${page.summary ? `. ${page.summary}` : ''}`)
-    .join('\n');
+  return pages.map((page) => `- ${page.path} — ${page.summary}`).join('\n');
 }

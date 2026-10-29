@@ -16,8 +16,7 @@ import type { Budget } from '../io/budget';
 const KNOWN_EXTENSIONS = new Set(knownExtensions());
 
 export type EscalationDecision =
-  | { escalate: false }
-  | { escalate: true; reason: 'низкая уверенность' | 'незнакомый язык' };
+  { escalate: false } | { escalate: true; reason: 'низкая уверенность' | 'незнакомый язык' };
 
 /**
  * Звать ли Методолога. Роль дорогая, поэтому условий ровно два, и оба
@@ -49,7 +48,11 @@ export function shouldEscalate(
  * пессимистичная: остановиться перед фазой честнее, чем оборваться внутри неё,
  * оставив половину результата.
  */
-export function canAfford(budget: Budget, expectedCalls: number, avgTokensPerCall = 3_000): boolean {
+export function canAfford(
+  budget: Budget,
+  expectedCalls: number,
+  avgTokensPerCall = 3_000,
+): boolean {
   if (budget.remaining === Infinity) return true;
   return budget.remaining > expectedCalls * avgTokensPerCall;
 }

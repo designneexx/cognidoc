@@ -1,11 +1,11 @@
-import { resolve } from 'node:path';
 import { existsSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 import { loadConfig, type ConfigOverrides } from './config';
-import { conduct } from './system/orchestration/conductor';
-import { configureLogger, endPhases, info, warn } from './system/io/logger';
-import { BudgetExceededError } from './system/io/budget';
 import { REPRESENTATION_DIR } from './system/emit/paths';
+import { BudgetExceededError } from './system/io/budget';
+import { configureLogger, endPhases, info, warn } from './system/io/logger';
+import { conduct } from './system/orchestration/conductor';
 
 const USAGE = `
 philosophy-doc-gen — представление о проекте, составленное командой авторских моделей
@@ -25,9 +25,10 @@ philosophy-doc-gen — представление о проекте, соста�
   -h, --help         эта справка
 
 Результат в корне разбираемого проекта:
-  ${REPRESENTATION_DIR}/main.md    полное представление, выстроенное как порядок изучения
-  ${REPRESENTATION_DIR}/index.md   справочник: каждый файл, его роль и чему он служит
-  ${REPRESENTATION_DIR}/details/   страница на каждый файл, структура повторяет проект
+  ${REPRESENTATION_DIR}/documentation.json
+      опубликованная документация: части системы по смысловым категориям,
+      их связи и утверждения, прошедшие проверку. Показывается пакетом
+      @cognidoc/web-docs — отдельных markdown-страниц больше не создаётся.
 
 Окружение (.env):
   OPEN_AI_API_KEY    ключ
@@ -126,8 +127,7 @@ async function main(params: ParsedArgs): Promise<void> {
       '',
       `Готово за ${elapsed}s`,
       `Представление: ${result.representationDir}`,
-      `Главный файл:  ${result.documentPath}`,
-      `Справочник:    ${result.indexPath}`,
+      `Документация:  ${result.documentPath}`,
       `Артефакты:     ${result.artifactsPath}`,
       `Вызовов:       ${usage.calls}, из кэша ${usage.cacheHits}`,
       `Токенов:       ${usage.totalTokens} (промпт ${usage.promptTokens}, ответ ${usage.completionTokens})`,
@@ -141,6 +141,12 @@ export async function run(params: ParsedArgs): Promise<void> {
     await main(params);
   } catch (error: unknown) {
     endPhases();
+
+    // Ненулевой код обязателен. Без него npm считает прогон успешным и
+    // запускает postgenerate:jsdoc, который поднимает фронт поверх
+    // несуществующей документации: пользователь видит пустое приложение
+    // и ни одной причины, почему оно пустое.
+    process.exitCode = 1;
 
     if (error instanceof BudgetExceededError) {
       warn(error.message);

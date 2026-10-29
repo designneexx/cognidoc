@@ -53,10 +53,7 @@ function renderContext(fragments: Fragment[]): string {
     .join('\n\n---\n\n');
 }
 
-function historyMessages(
-  history: ChatMessage[] | undefined,
-  turns: number,
-): ChatMessage[] {
+function historyMessages(history: ChatMessage[] | undefined, turns: number): ChatMessage[] {
   return (history ?? []).slice(-turns);
 }
 

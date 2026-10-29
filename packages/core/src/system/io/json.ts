@@ -163,9 +163,7 @@ export function extractJson(raw: string): unknown {
 
 // ─────────────────────────────────────────────────────────────── валидация ──
 
-export type ValidationResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; errors: string[] };
+export type ValidationResult<T> = { ok: true; value: T } | { ok: false; errors: string[] };
 
 /**
  * Приведение типов намеренно мягкое: nano-модели регулярно отдают число строкой

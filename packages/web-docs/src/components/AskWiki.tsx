@@ -1,8 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { askWiki, type ChatMessage } from '../ask/api';
-import { routeOf } from '../docs/links';
-import { findPage } from '../docs/source';
+import { findPage, routeOf } from '../docs/doc';
 import { MarkdownView } from './MarkdownView';
 
 const EXAMPLES = [
@@ -19,7 +18,7 @@ function Sources({ paths }: { paths: readonly string[] }) {
     <p className="ask__sources">
       {paths.map((path) => (
         <Link key={path} to={routeOf(path)} className="ask__source" title={path}>
-          {findPage(path)?.title ?? path}
+          {findPage(path)?.name ?? path}
         </Link>
       ))}
     </p>
@@ -29,7 +28,7 @@ function Sources({ paths }: { paths: readonly string[] }) {
 function Bubble({ message }: { message: ChatMessage }) {
   return (
     <div className={`ask__turn ask__turn--${message.role}`}>
-      <MarkdownView markdown={message.content} fromPage="index.md" />
+      <MarkdownView markdown={message.content} />
       <Sources paths={message.sources ?? []} />
     </div>
   );
@@ -66,7 +65,10 @@ export function AskWiki() {
 
     try {
       const result = await askWiki(question, messages);
-      setMessages([...asked, { role: 'assistant', content: result.answer, sources: result.sources }]);
+      setMessages([
+        ...asked,
+        { role: 'assistant', content: result.answer, sources: result.sources },
+      ]);
     } catch (error) {
       const text = error instanceof Error ? error.message : 'Неизвестная ошибка';
       setMessages([...asked, { role: 'assistant', content: `⚠️ ${text}` }]);

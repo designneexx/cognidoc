@@ -37,7 +37,17 @@ const TIER_BY_ROLE: Record<AuthorRole, ModelTier> = {
   [AuthorRole.Writer]: 'heavy',
 };
 
-const FALLBACK_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+/**
+ * Модель по умолчанию согласована с эндпоинтом по умолчанию.
+ *
+ * Связка жёсткая: идентификатор вида `vendor/model` обслуживает только
+ * OpenRouter-совместимый путь, а простое имя — только OpenAI-совместимый.
+ * Менять модель здесь, не меняя OPEN_AI_BASE_URL, значит получить отказ
+ * на каждом вызове. Правильное место для выбора модели — .env
+ * (LLM_MODEL_FAST / LLM_MODEL_HEAVY): оттуда её видят и ядро, и Вики,
+ * а константы в двух пакетах неизбежно разъезжаются.
+ */
+const FALLBACK_MODEL = 'claude-haiku-5-5';
 
 function env(name: string): string | undefined {
   const value = process.env[name];

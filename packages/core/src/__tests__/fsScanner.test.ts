@@ -1,5 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { describe, it, expect, afterEach } from 'vitest';
 import { scanBeing, parseGitignore } from '../system/being/fsScanner';
 import { makeProject } from './fixture';
 
@@ -142,7 +142,7 @@ describe('scanBeing', () => {
       'server.pem': 'x',
       'signing.key': 'x',
       'app.keystore': 'x',
-      'id_ed25519': 'x',
+      id_ed25519: 'x',
       'secrets.json': 'x',
     });
 
@@ -200,7 +200,9 @@ describe('scanBeing', () => {
 
 describe('parseGitignore', () => {
   it('разбирает якорь, каталог и отрицание', () => {
-    const rules = parseGitignore(['# комментарий', '', '/root-only.txt', 'build/', '!build/keep'].join('\n'));
+    const rules = parseGitignore(
+      ['# комментарий', '', '/root-only.txt', 'build/', '!build/keep'].join('\n'),
+    );
     expect(rules).toHaveLength(3);
     expect(rules[1]!.dirOnly).toBe(true);
     expect(rules[2]!.negated).toBe(true);

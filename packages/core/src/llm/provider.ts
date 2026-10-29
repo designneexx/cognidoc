@@ -54,6 +54,43 @@ function isJsonModeRefusal(error: unknown): boolean {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Достаёт человеческий текст из чужого формата ошибки. */
+function extractMessage(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as { error?: { message?: string }; detail?: unknown };
+
+    if (typeof parsed.error?.message === 'string') return parsed.error.message;
+    if (typeof parsed.detail === 'string') return parsed.detail;
+  } catch {
+    // Не JSON — вернём как есть, это всё равно информативнее пустоты.
+  }
+
+  return body.slice(0, 300) || 'провайдер не объяснил отказ';
+}
+
+/**
+ * Приводит ошибку провайдера к формату, который понимает SDK.
+ *
+ * Совместимые с OpenAI шлюзы отвечают по-своему: proxyapi присылает
+ * `{"detail":"Model not supported"}`, а SDK ищет `{"error":{"message":…}}` и,
+ * не найдя, сообщает «400 status code (no body)». Причина отказа при этом
+ * пришла и лежит в теле — теряется она ровно здесь. Разница существенная:
+ * «модель не обслуживается этим эндпоинтом» лечится одной строкой в .env,
+ * а «400 без тела» выглядит как неисправность и уводит искать её не там.
+ */
+const explainingFetch: typeof fetch = async (input, init) => {
+  const response = await fetch(input, init);
+  if (response.ok) return response;
+
+  const message = extractMessage(await response.text());
+
+  return new Response(JSON.stringify({ error: { message } }), {
+    status: response.status,
+    statusText: response.statusText,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+
 export function createProvider(config: Config, budget: Budget): Provider {
   if (!config.apiKey) {
     throw new Error(
@@ -66,6 +103,7 @@ export function createProvider(config: Config, budget: Budget): Provider {
     baseURL: config.baseURL,
     timeout: config.requestTimeoutMs,
     maxRetries: 0, // повторы ведём сами, чтобы учитывать бюджет и логировать
+    fetch: explainingFetch,
   });
 
   /**
@@ -101,8 +139,7 @@ export function createProvider(config: Config, budget: Budget): Provider {
 
         budget.record({
           promptTokens:
-            completion.usage?.prompt_tokens ??
-            estimateTokens(request.system + request.user),
+            completion.usage?.prompt_tokens ?? estimateTokens(request.system + request.user),
           completionTokens: completion.usage?.completion_tokens ?? estimateTokens(content ?? ''),
         });
 

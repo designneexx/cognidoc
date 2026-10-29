@@ -1,3 +1,20 @@
+import { architectFinalSpec, architectSketchSpec } from '../../authors/architect';
+import { classifierSpec } from '../../authors/classifier';
+import {
+  checkEvidence,
+  describeOutcomes,
+  notVerified,
+  verifyOneClaim,
+  type ClaimOutcome,
+} from '../../authors/critic';
+import { curriculumSpec } from '../../authors/curriculum';
+import { engineerMergeSpec, engineerSpec } from '../../authors/engineer';
+import { epistemologistSpec, type EpistemologistItem } from '../../authors/epistemologist';
+import { methodologistSpec } from '../../authors/methodologist';
+import { resolverSpec } from '../../authors/resolver';
+import { synthesizeGroup, type SynthesisPart } from '../../authors/synthesist';
+import { consult, consultOrFallback, consultProse, type AuthorContext } from '../../authors/types';
+import { mainDocumentSpec } from '../../authors/writer';
 import type { Config } from '../../config';
 import { createDryProvider, createProvider } from '../../llm/provider';
 import type {
@@ -14,9 +31,12 @@ import type {
   Topology,
 } from '../../types';
 
-import { scanBeing } from '../being/fsScanner';
 import { FileStore } from '../being/fileStore';
+import { scanBeing } from '../being/fsScanner';
 import { buildSymbolIndex } from '../being/symbolIndex';
+import { computeClaimMetrics, describeMetrics, isEstablished } from '../claims';
+import { DOCUMENTATION_FILE, pageRoute } from '../emit/documentation';
+import { emitRepresentation } from '../emit/representation';
 import { buildDependencyGraph } from '../graph/importGraph';
 import { computeTopology, indexComponentsByFile } from '../graph/topology';
 import { Budget } from '../io/budget';
@@ -33,30 +53,6 @@ import {
   step,
   warn,
 } from '../io/logger';
-import { gatherMaterials } from './inquiry';
-
-import { architectFinalSpec, architectSketchSpec } from '../../authors/architect';
-import { resolverSpec } from '../../authors/resolver';
-import { engineerMergeSpec, engineerSpec } from '../../authors/engineer';
-import { epistemologistSpec, type EpistemologistItem } from '../../authors/epistemologist';
-import { classifierSpec } from '../../authors/classifier';
-import { methodologistSpec } from '../../authors/methodologist';
-import { synthesizeGroup, type SynthesisPart } from '../../authors/synthesist';
-import {
-  checkEvidence,
-  describeOutcomes,
-  notVerified,
-  verifyOneClaim,
-  type ClaimOutcome,
-} from '../../authors/critic';
-import { computeClaimMetrics, describeMetrics, isEstablished } from '../claims';
-import { curriculumSpec } from '../../authors/curriculum';
-import { mainDocumentSpec } from '../../authors/writer';
-import { emitRepresentation } from '../emit/representation';
-import { MAIN_FILE, detailPageForFile, linkBetween } from '../emit/paths';
-import { consult, consultOrFallback, consultProse, type AuthorContext } from '../../authors/types';
-
-import { runPool, successes } from './scheduler';
 import {
   canAfford,
   selectClaimsForVerification,
@@ -64,6 +60,9 @@ import {
   targetGroupCount,
   type ClaimCandidate,
 } from './convergence';
+import { gatherMaterials } from './inquiry';
+
+import { runPool, successes } from './scheduler';
 
 /**
  * Дирижёр.
@@ -88,7 +87,6 @@ const PHASE_WEIGHTS = [1, 2, 1, 40, 12, 4, 2, 18, 3, 10, 2, 4, 1];
 
 export type ConductorResult = {
   documentPath: string;
-  indexPath: string;
   representationDir: string;
   view: ArchitectView;
   artifactsPath: string;
@@ -158,7 +156,9 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
     stats,
     layers: topology.layers.map((layer, index) => ({
       layer: index,
-      components: layer.map((component) => component.fileIds.map((id) => fileById.get(id)?.relPath)),
+      components: layer.map((component) =>
+        component.fileIds.map((id) => fileById.get(id)?.relPath),
+      ),
     })),
     cycles: cycles.map((component) => component.fileIds.map((id) => fileById.get(id)?.relPath)),
   });
@@ -167,11 +167,7 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   const readable = (component: Component): boolean =>
     component.fileIds.some((id) => !fileById.get(id)?.isBinary);
 
-  phase(
-    3,
-    'Программист-инженер: разбор по слоям',
-    topology.components.filter(readable).length,
-  );
+  phase(3, 'Программист-инженер: разбор по слоям', topology.components.filter(readable).length);
   const representations = new Map<string, FileRepresentation>();
 
   for (const [layerIndex, layer] of topology.layers.entries()) {
@@ -322,7 +318,9 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   });
   info(
     `групп: ${classification.groups.length} — ` +
-      classification.groups.map((group) => `${group.name} (${group.componentIds.length})`).join(', '),
+      classification.groups
+        .map((group) => `${group.name} (${group.componentIds.length})`)
+        .join(', '),
   );
   artifacts.write('06-classification', classification);
 
@@ -331,7 +329,9 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   const rootResults = await runPool(classification.groups, config.concurrency, (group) => {
     const leaves: SynthesisPart[] = group.componentIds
       .map((id) => representations.get(id))
-      .filter((representation): representation is FileRepresentation => representation !== undefined)
+      .filter(
+        (representation): representation is FileRepresentation => representation !== undefined,
+      )
       .sort(
         (a, b) =>
           (verdicts.get(b.componentId)?.primacy ?? 0) - (verdicts.get(a.componentId)?.primacy ?? 0),
@@ -450,9 +450,11 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
     roots,
     verifiedClaims: verifiedView.claims,
     metrics,
+    // Ссылки ведут не на соседние файлы, а на маршруты веб-приложения:
+    // документация больше не лежит страницами на диске.
     detailLinks: documentedPaths.sort().map((relPath) => ({
       relPath,
-      link: linkBetween(MAIN_FILE, detailPageForFile(relPath)),
+      link: pageRoute(relPath),
     })),
     tree: being.tree,
     stats: {
@@ -474,28 +476,21 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
     verdicts,
     classification,
     metrics,
+    synthesis: roots,
     mainDocument,
     projectName: view.projectName,
     purpose: view.purpose,
   });
 
   info(
-    `${emitted.filePages} страниц файлов, ${emitted.directoryPages} страниц каталогов, ` +
-      `справочник index.md (создано ${emitted.created}, обновлено ${emitted.updated})`,
+    `${emitted.pages} частей в ${emitted.groups} категориях — ` +
+      `${emitted.updated ? 'обновлено' : 'создано'} ${DOCUMENTATION_FILE}`,
   );
-  if (emitted.stale.length > 0) {
-    warn(
-      `страниц без соответствующего файла в проекте: ${emitted.stale.length} — ` +
-        `остались от прошлых прогонов, удалите вручную если не нужны`,
-    );
-    for (const page of emitted.stale.slice(0, 10)) step(`  ${page}`);
-  }
 
   endPhases();
 
   return {
-    documentPath: emitted.mainPath,
-    indexPath: emitted.indexPath,
+    documentPath: emitted.documentPath,
     representationDir: emitted.rootDir,
     view: verifiedView,
     artifactsPath: artifacts.path,
@@ -552,9 +547,7 @@ async function analyseComponent(
     }
   }
 
-  const externals = [
-    ...new Set(nodes.flatMap((node) => deps.graph.externals.get(node.id) ?? [])),
-  ];
+  const externals = [...new Set(nodes.flatMap((node) => deps.graph.externals.get(node.id) ?? []))];
 
   // Куски: один файл целиком — один кусок, что и происходит в большинстве случаев.
   const pieces: { label: string; text: string }[] = [];
@@ -707,7 +700,11 @@ async function resolveQuestions(
 
   if (!component) {
     itemFailed(what, 'компонента потерялась между фазами');
-    return { componentId: representation.componentId, relPaths: representation.relPaths, answers: [] };
+    return {
+      componentId: representation.componentId,
+      relPaths: representation.relPaths,
+      answers: [],
+    };
   }
 
   const materials = gatherMaterials({
@@ -740,7 +737,13 @@ async function resolveQuestions(
   const result = await consultOrFallback(
     ctx,
     resolverSpec,
-    { relPaths: representation.relPaths, purpose: representation.purpose, questions, materials, source },
+    {
+      relPaths: representation.relPaths,
+      purpose: representation.purpose,
+      questions,
+      materials,
+      source,
+    },
     { answers: [] },
   );
 

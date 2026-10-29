@@ -51,7 +51,7 @@ function intEnv(name: string, fallback: number): number {
  * для текущего пути, обязательно меняйте и RAG_BASE_URL, иначе получите отказ
  * на каждом вопросе.
  */
-const FALLBACK_MODEL = 'gpt-5.4-nano';
+const FALLBACK_MODEL = 'gpt-6.1-terra';
 
 export function loadRagConfig(): RagConfig {
   const fast = env('LLM_MODEL_FAST') ?? env('OPENAI_MODEL') ?? FALLBACK_MODEL;
