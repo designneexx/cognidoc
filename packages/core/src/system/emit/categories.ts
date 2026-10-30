@@ -21,6 +21,8 @@ export type DocCategory = {
   /** Связный текст о том, что это и зачем. От Синтетика. */
   summary: string;
   keyPoints: string[];
+  /** Ограничения и риски. От Синтетика. */
+  constraints: string[];
   /** Части, отнесённые непосредственно сюда. */
   parts: string[];
   /** Всё, что вошло в категорию, включая части подкатегорий. */
@@ -109,6 +111,7 @@ function withUngrouped(categories: DocCategory[], allParts: string[]): DocCatego
       children: [],
       summary: '',
       keyPoints: [],
+      constraints: [],
       parts: orphans,
       coveredParts: orphans,
     },
@@ -133,6 +136,7 @@ export function buildCategories(input: CategoryInput): DocCategory[] {
       children: (children.get(group.name) ?? []).sort(),
       summary: node?.summary ?? '',
       keyPoints: node?.keyPoints ?? [],
+      constraints: node?.constraints ?? [],
       parts: own.get(group.name) ?? [],
       coveredParts: coverage(group.name, own, children),
     };

@@ -52,6 +52,8 @@ export type DocNeighbour = { relPath: string; purpose: string };
 export type DocPage = {
   relPath: string;
   name: string;
+  /** Человеческое имя части. Заголовок страницы и подпись в навигации. */
+  title: string;
   /**
    * Категории, назвавшие эту часть своей. Их может быть несколько: часть
    * нередко служит нескольким назначениям, и выбор одного был бы произволом.
@@ -157,6 +159,7 @@ function describePage(
   return {
     relPath: file.relPath,
     name: file.name,
+    title: titleOf(representation, file),
     groups: categoriesOfPart(categories, file.relPath),
     kind: verdict?.kind ?? 'unknown',
     layer: input.layerOfFile.get(file.id) ?? 0,
@@ -179,6 +182,22 @@ function describePage(
         ? (representation?.relPaths ?? []).filter((relPath) => relPath !== file.relPath)
         : [],
   };
+}
+
+/**
+ * Имя части с проверкой на вменяемость.
+ *
+ * Модель иногда отвечает на «как называется» целым предложением. В подписи
+ * меню это ломает вёрстку и перестаёт быть именем, поэтому слишком длинный
+ * ответ отбрасывается в пользу имени файла: хуже читается, но честно
+ * выглядит как адрес, а не притворяется названием.
+ */
+const TITLE_LIMIT = 70;
+
+function titleOf(representation: FileRepresentation | undefined, file: FileNode): string {
+  const title = representation?.title?.trim() ?? '';
+
+  return title.length > 0 && title.length <= TITLE_LIMIT ? title : file.name;
 }
 
 /** Пути всех файлов компоненты: категории собираются из файлов, не из id. */

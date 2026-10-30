@@ -16,6 +16,10 @@ import type { AuthorSpec } from './types';
  */
 
 const REPRESENTATION_SHAPE = S.object({
+  title: S.string(
+    'как эта часть называется по-человечески: «Автор-инженер», «Кэш ответов модели», ' +
+      '«Разбор аргументов командной строки». Не имя файла и не имя класса',
+  ),
   purpose: S.string('какую задачу решает этот код, 1-3 предложения'),
   responsibilities: S.array(S.string('отдельная зона ответственности')),
   entities: S.array(S.string('самостоятельная сущность: тип, класс, функция, конфиг')),

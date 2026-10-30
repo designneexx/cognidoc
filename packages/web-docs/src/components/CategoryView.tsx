@@ -53,9 +53,7 @@ function Sources({ parts }: { parts: string[] }) {
 
           return (
             <li key={relPath}>
-              <Link to={routeOf(relPath)}>
-                <code>{relPath}</code>
-              </Link>
+              <Link to={routeOf(relPath)}>{page?.title ?? relPath}</Link>
               {page?.purpose ? <span className="links__why"> — {page.purpose}</span> : null}
             </li>
           );
@@ -105,10 +103,21 @@ export function CategoryView() {
 
       {category.keyPoints.length > 0 ? (
         <section className="sec">
-          <h2>Существенное</h2>
+          <h2>Правила и решения</h2>
           <ul>
             {category.keyPoints.map((point) => (
               <li key={point}>{point}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {category.constraints.length > 0 ? (
+        <section className="sec">
+          <h2>Ограничения и риски</h2>
+          <ul>
+            {category.constraints.map((item) => (
+              <li key={item}>{item}</li>
             ))}
           </ul>
         </section>

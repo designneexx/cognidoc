@@ -3,15 +3,12 @@
     "name": "@cognidoc/core",
     "scripts": {
         "pack": "npm pack",
-        "build": "node esbuild.config.mjs --banner:js=\"#!/usr/bin/env node\"",
+        "build": "node esbuild.config.mjs",
         "dev": "npm run build -- --watch",
         "start": "node dist/index.js generate --dir C:\\Users\\designexx\\Desktop\\first_project",
         "pregenerate:jsdoc": "npm run build",
         "generate:jsdoc": "npx --no -- philosophy-doc-gen generate --dir C:\\Users\\designexx\\Desktop\\js-doc-generator",
         "dry": "npm run build && node dist/main.js generate --dir . --dry"
-    },
-    "bin": {
-        "philosophy-doc-gen": "dist/index.js"
     },
     "private": false,
     "publishConfig": {
@@ -29,8 +26,9 @@
         "dist"
     ],
     "dependencies": {
+        "@cognidoc/core": "^0.1.0",
         "openai": "^7.4.0",
         "uuid": "^14.0.1"
     },
-    "yalcSig": "3d1652f34260029afeff9d8ea19e96a2"
+    "yalcSig": "d2437871b0692c04d4ebf8af2c0c740f"
 }

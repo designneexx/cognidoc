@@ -23,6 +23,7 @@ export type SynthesisPart = {
   title: string;
   summary: string;
   keyPoints: string[];
+  constraints: string[];
   coveredPaths: string[];
 };
 
@@ -35,7 +36,7 @@ export type SynthesisInput = {
 
 export const synthesistSpec: AuthorSpec<
   SynthesisInput,
-  { title: string; summary: string; keyPoints: string[] }
+  { title: string; summary: string; keyPoints: string[]; constraints: string[] }
 > = {
   role: AuthorRole.Synthesist,
   promptVersion: 'synthesist.v1',
@@ -57,11 +58,23 @@ export const synthesistSpec: AuthorSpec<
     '',
     'Пиши на языке предметной области проекта, а не на языке процесса разбора.',
     'Никаких «в этом модуле рассматривается» — сразу о существе дела.',
+    '',
+    'Ты описываешь возможность системы, а не набор файлов. Читатель — не только',
+    'программист: аналитику и руководителю нужно понять, зачем эта часть',
+    'существует и что она гарантирует. Поэтому:',
+    '- summary отвечает на вопрос «для чего это написано» и «что будет,',
+    '  если этого не будет», а не «какие тут модули»;',
+    '- в keyPoints — правила и бизнес-логика: что система делает всегда,',
+    '  чего не делает никогда, какие решения приняты и почему;',
+    '- в constraints — ограничения и риски: где проходит граница применимости,',
+    '  что ломается при выходе за неё, на чём держится корректность;',
+    '- имена файлов в тексте не упоминай. Это адреса, а не содержание.',
   ].join('\n'),
   shape: S.object({
     title: S.string('короткое имя того, что получилось'),
-    summary: S.string('связный текст: что это и зачем'),
-    keyPoints: S.array(S.string('деталь, которую нельзя потерять')),
+    summary: S.string('для чего эта возможность существует и что даёт системе'),
+    keyPoints: S.array(S.string('правило или решение: что всегда, чего никогда и почему')),
+    constraints: S.array(S.string('ограничение или риск: где граница и что за ней ломается')),
   }),
   describe: (input) =>
     `«${input.groupName}», уровень ${input.level}: ` +
@@ -112,7 +125,12 @@ async function synthesizePair(
   const what = parts.map((part) => part.title).join(' + ');
 
   let budget = charBudget;
-  let best: { title: string; summary: string; keyPoints: string[] } | null = null;
+  let best: {
+    title: string;
+    summary: string;
+    keyPoints: string[];
+    constraints: string[];
+  } | null = null;
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     const result = await consult(ctx, synthesistSpec, {
@@ -170,6 +188,7 @@ async function synthesizePair(
         ? `${value.summary.slice(0, acceptable - 1)}…`
         : value.summary,
     keyPoints: value.keyPoints.slice(0, 12),
+    constraints: value.constraints.slice(0, 8),
     coveredPaths,
   };
 }
@@ -194,6 +213,7 @@ export async function synthesizeGroup(
       title: groupName,
       summary: 'Группа пуста.',
       keyPoints: [],
+      constraints: [],
       coveredPaths: [],
     };
   }
@@ -207,6 +227,7 @@ export async function synthesizeGroup(
       title: only.title,
       summary: only.summary,
       keyPoints: only.keyPoints,
+      constraints: only.constraints,
       coveredPaths: only.coveredPaths,
     };
   }
@@ -256,6 +277,7 @@ export async function synthesizeGroup(
     title: root.title,
     summary: root.summary,
     keyPoints: root.keyPoints,
+    constraints: root.constraints,
     coveredPaths: root.coveredPaths,
   };
 }

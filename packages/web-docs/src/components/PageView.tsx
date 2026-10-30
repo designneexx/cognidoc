@@ -73,7 +73,8 @@ function Claims({ items }: { items: DocClaim[] }) {
 function Header({ page }: { page: DocPage }) {
   return (
     <header className="page__head">
-      <h1>{page.relPath}</h1>
+      <h1>{page.title}</h1>
+      <p className="page__path">{page.relPath}</p>
       <p className="page__facts">
         {page.groups.map((group) => (
           <Link key={group} to={categoryRoute(group)} className="page__group">

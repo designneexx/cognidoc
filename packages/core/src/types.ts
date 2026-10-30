@@ -138,6 +138,12 @@ export type ResolvedQuestion = {
 export type FileRepresentation = {
   componentId: string;
   relPaths: string[];
+  /**
+   * Человеческое имя части: «Автор-инженер», а не `authors/engineer.ts`.
+   * Путь к файлу — адрес, а не название: по нему видно, где лежит код,
+   * и не видно, что это такое.
+   */
+  title: string;
   purpose: string;
   responsibilities: string[];
   entities: string[];
@@ -184,6 +190,8 @@ export type SynthesisNode = {
   title: string;
   summary: string;
   keyPoints: string[];
+  /** Ограничения и риски возможности: где граница и что за ней ломается. */
+  constraints: string[];
   coveredPaths: string[];
 };
 

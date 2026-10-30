@@ -24,14 +24,18 @@ const MAX_DEPTH = 6;
 function matches(page: DocPage, query: string): boolean {
   const needle = query.toLowerCase();
 
-  return page.relPath.toLowerCase().includes(needle) || page.purpose.toLowerCase().includes(needle);
+  return (
+    page.title.toLowerCase().includes(needle) ||
+    page.relPath.toLowerCase().includes(needle) ||
+    page.purpose.toLowerCase().includes(needle)
+  );
 }
 
 function PageLink({ page }: { page: DocPage }) {
   return (
     <li>
       <NavLink to={routeOf(page.relPath)} className="group__page" title={page.purpose} end>
-        {page.name}
+        {page.title}
         <span className="group__path">{page.relPath}</span>
       </NavLink>
     </li>

@@ -41,6 +41,7 @@ function representation(componentId: string, claims: Claim[] = []): FileRepresen
   return {
     componentId,
     relPaths: [],
+    title: 'Часть системы',
     purpose: 'назначение части',
     responsibilities: ['делает дело'],
     entities: [],
@@ -192,6 +193,7 @@ describe('опубликованная документация', () => {
         title: 'Доступ',
         summary: 'Отвечает за то, кого пускают в систему.',
         keyPoints: ['проверяет учётные данные'],
+        constraints: ['не хранит пароли'],
         coveredPaths: ['src/auth.ts'],
       },
     ];

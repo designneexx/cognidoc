@@ -38,6 +38,7 @@ import { computeClaimMetrics, describeMetrics, isEstablished } from '../claims';
 import { DOCUMENTATION_FILE, pageRoute } from '../emit/documentation';
 import { emitRepresentation } from '../emit/representation';
 import { buildDependencyGraph } from '../graph/importGraph';
+import { splitTechnical } from '../graph/technical';
 import { computeTopology, indexComponentsByFile } from '../graph/topology';
 import { Budget } from '../io/budget';
 import { Cache, RunArtifacts } from '../io/cache';
@@ -312,10 +313,16 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
     primacy: verdicts.get(representation.componentId)?.primacy ?? 0.5,
   }));
 
-  const classification = await consult(ctx, classifierSpec, {
-    items,
-    targetGroups: targetGroupCount(items.length),
+  // Тесты и конфиги Классификатору не показываются: их роль видна из пути,
+  // а принуждение разложить их по ролям системы и порождает ложные отнесения.
+  const { functional, groups: technical } = splitTechnical(items);
+
+  const judged = await consult(ctx, classifierSpec, {
+    items: functional,
+    targetGroups: targetGroupCount(functional.length),
   });
+
+  const classification = { groups: [...judged.groups, ...technical] };
   info(
     `групп: ${classification.groups.length} — ` +
       classification.groups
@@ -337,12 +344,13 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
           (verdicts.get(b.componentId)?.primacy ?? 0) - (verdicts.get(a.componentId)?.primacy ?? 0),
       )
       .map((representation) => ({
-        title: representation.relPaths.join(', '),
+        title: representation.title || representation.relPaths.join(', '),
         summary: representation.purpose,
         keyPoints: [
           ...representation.responsibilities,
           ...representation.claims.map((claim) => claim.statement),
         ],
+        constraints: [],
         coveredPaths: representation.relPaths,
       }));
 

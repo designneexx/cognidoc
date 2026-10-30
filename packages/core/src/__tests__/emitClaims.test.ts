@@ -60,6 +60,7 @@ describe('запись страниц: статус утверждения до�
     const representation: FileRepresentation = {
       componentId: component.id,
       relPaths: ['src/store.ts'],
+      title: 'Хранилище',
       purpose: 'читает файл и отдаёт содержимое',
       responsibilities: [],
       entities: ['load'],
