@@ -1,8 +1,10 @@
-import { Link, useParams } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import {
   categoryRoute,
   findPage,
   kindLabel,
+  nodeAnchor,
   routeOf,
   type DocClaim,
   type DocNeighbour,
@@ -89,9 +91,22 @@ function Header({ page }: { page: DocPage }) {
   );
 }
 
+/** Переход к сущности из навигации ведёт к её разделу, а не в начало файла. */
+function useScrollToNode(relPath: string, hash: string): void {
+  useEffect(() => {
+    const target = hash ? document.getElementById(decodeURIComponent(hash.slice(1))) : null;
+
+    if (target) target.scrollIntoView();
+    else window.scrollTo(0, 0);
+  }, [relPath, hash]);
+}
+
 export function PageView() {
   const relPath = decodeURIComponent(useParams().relPath ?? '');
+  const { hash } = useLocation();
   const page = findPage(relPath);
+
+  useScrollToNode(relPath, hash);
 
   if (!page) {
     return (
@@ -115,15 +130,40 @@ export function PageView() {
         </p>
       ) : null}
 
+      {page.connections.length > 0 ? (
+        <Section title="Что известно по связям">
+          <p className="cat__hint">
+            Это не видно из самого файла — выяснено по графу зависимостей и подтверждено кодом.
+          </p>
+          {page.connections.map((item) => (
+            <div key={item.question} className="conn">
+              <p className="conn__q">{item.question}</p>
+              <p>{item.answer}</p>
+            </div>
+          ))}
+        </Section>
+      ) : null}
+
       {page.responsibilities.length > 0 ? (
         <Section title="Что делает">
           <Bullets items={page.responsibilities} />
         </Section>
       ) : null}
 
-      {page.entities.length > 0 ? (
+      {page.nodes.length > 0 ? (
         <Section title="Из чего состоит">
-          <Bullets items={page.entities} />
+          {page.nodes.map((node) => (
+            <div key={node.name} className="node" id={nodeAnchor(node.name)}>
+              <h3 className="node__name">
+                {node.name}
+                <span className="node__kind">{node.kind}</span>
+                <span className="node__lines">
+                  {node.relPath}:{node.fromLine}–{node.toLine}
+                </span>
+              </h3>
+              <p>{node.description}</p>
+            </div>
+          ))}
         </Section>
       ) : null}
 
@@ -148,17 +188,6 @@ export function PageView() {
       {page.claims.length > 0 ? (
         <Section title="Проверено против кода">
           <Claims items={page.claims} />
-        </Section>
-      ) : null}
-
-      {page.connections.length > 0 ? (
-        <Section title="Как это работает в связке">
-          {page.connections.map((item) => (
-            <div key={item.question} className="conn">
-              <p className="conn__q">{item.question}</p>
-              <p>{item.answer}</p>
-            </div>
-          ))}
         </Section>
       ) : null}
 

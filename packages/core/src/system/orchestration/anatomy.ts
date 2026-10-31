@@ -1,0 +1,164 @@
+import { anatomistSpec } from '../../authors/anatomist';
+import { checkEvidence } from '../../authors/critic';
+import { consultOrFallback, type AuthorContext } from '../../authors/types';
+import type {
+  Being,
+  Claim,
+  DependencyGraph,
+  EntityNode,
+  FileNode,
+  FileRepresentation,
+} from '../../types';
+import { FileStore } from '../being/fileStore';
+import { itemDone, itemFailed, itemStarted } from '../io/logger';
+import { runPool } from './scheduler';
+
+/**
+ * SystemModel. Разбор файлов на сущности и отсев непроверенных.
+ *
+ * Проверка здесь не вторая реализация, а та же самая: узел превращается в
+ * утверждение со ссылкой на строки, и его смотрит checkEvidence Критика —
+ * тот же код, что проверяет все прочие утверждения о коде. Узел, чьи строки
+ * не существуют или не содержат названного имени, отбрасывается вместе со
+ * своим описанием: красивое описание несуществующей сущности хуже её
+ * отсутствия, потому что неотличимо от знания.
+ */
+
+export type AnatomyInput = {
+  representations: Map<string, FileRepresentation>;
+  being: Being;
+  store: FileStore;
+  graph: DependencyGraph;
+  fileById: Map<string, FileNode>;
+};
+
+export type AnatomyResult = { accepted: number; rejected: number };
+
+/** Узел как утверждение: ровно то, что умеет проверять Критик. */
+function asClaim(node: EntityNode): Claim {
+  return {
+    statement: `«${node.name}» — ${node.description}`,
+    confidence: 1,
+    evidence: [{ relPath: node.relPath, fromLine: node.fromLine, toLine: node.toLine }],
+  };
+}
+
+/** Имя сущности обязано встречаться в процитированных строках. */
+function nameIsThere(node: EntityNode, being: Being, store: FileStore): boolean {
+  const file = being.files.find((item) => item.relPath === node.relPath);
+  if (!file) return false;
+
+  const loaded = store.load(file);
+  if (!loaded) return false;
+
+  const lines = loaded.content.split('\n').slice(node.fromLine - 1, node.toLine);
+
+  return lines.join('\n').includes(node.name);
+}
+
+/**
+ * Отсев: узел остаётся, только если он действительно есть в коде.
+ *
+ * Вынесено наружу и проверяется тестами отдельно от похода к модели —
+ * это единственное место, отделяющее разбор на сущности от правдоподобной
+ * прозы о несуществующем.
+ */
+export function acceptNodes(
+  nodes: EntityNode[],
+  being: Being,
+  store: FileStore,
+  relPaths: string[],
+): EntityNode[] {
+  const known = new Set(relPaths);
+
+  return nodes.filter((node) => {
+    if (!known.has(node.relPath)) return false;
+    if (!checkEvidence(asClaim(node), being, store).ok) return false;
+
+    return nameIsThere(node, being, store);
+  });
+}
+
+function sourceOf(relPaths: string[], input: AnatomyInput): string {
+  return relPaths
+    .map((relPath) => {
+      const file = input.being.files.find((item) => item.relPath === relPath);
+      const loaded = file ? input.store.load(file) : undefined;
+
+      return loaded ? `=== ${relPath} ===\n${FileStore.withLineNumbers(loaded.content)}` : '';
+    })
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function dependenciesOf(
+  representation: FileRepresentation,
+  input: AnatomyInput,
+): { relPath: string; purpose: string }[] {
+  const ids = representation.relPaths
+    .map((relPath) => input.being.files.find((file) => file.relPath === relPath)?.id)
+    .filter((id): id is string => id !== undefined);
+
+  const neighbours = new Set(ids.flatMap((id) => [...(input.graph.dependencies.get(id) ?? [])]));
+
+  return [...neighbours]
+    .map((id) => input.fileById.get(id)?.relPath)
+    .filter((relPath): relPath is string => relPath !== undefined)
+    .map((relPath) => {
+      const other = [...input.representations.values()].find((item) =>
+        item.relPaths.includes(relPath),
+      );
+
+      return { relPath, purpose: other?.purpose ?? '' };
+    })
+    .filter((item) => item.purpose.length > 0)
+    .slice(0, 12);
+}
+
+export async function runAnatomist(
+  ctx: AuthorContext,
+  input: AnatomyInput,
+): Promise<AnatomyResult> {
+  const targets = [...input.representations.values()];
+  let rejected = 0;
+
+  const results = await runPool(targets, ctx.config.concurrency, async (representation) => {
+    const what = representation.relPaths.join(', ');
+    itemStarted(what);
+    const startedAt = Date.now();
+
+    const answer = await consultOrFallback(
+      ctx,
+      anatomistSpec,
+      {
+        relPaths: representation.relPaths,
+        source: sourceOf(representation.relPaths, input),
+        dependencies: dependenciesOf(representation, input),
+        connections: (representation.resolved ?? [])
+          .filter((item) => item.answered)
+          .map((item) => ({ question: item.question, answer: item.answer })),
+      },
+      // Провал разбора на сущности не должен ронять прогон: страница части
+      // останется без узлов, но остальное о ней уже известно.
+      { nodes: [] },
+    );
+
+    const proposed = answer?.nodes ?? [];
+    const survived = acceptNodes(proposed, input.being, input.store, representation.relPaths);
+    rejected += proposed.length - survived.length;
+
+    representation.nodes = survived;
+    itemDone(what, Date.now() - startedAt, `сущностей ${survived.length}`);
+
+    return survived.length;
+  });
+
+  for (const result of results) {
+    if (!result.ok) itemFailed('разбор на сущности', String(result.error));
+  }
+
+  return {
+    accepted: targets.reduce((total, item) => total + (item.nodes?.length ?? 0), 0),
+    rejected,
+  };
+}

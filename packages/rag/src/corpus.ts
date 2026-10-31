@@ -37,6 +37,7 @@ type RawPage = {
     evidence: { relPath: string; fromLine: number; toLine: number }[];
   }[];
   connections: { question: string; answer: string }[];
+  nodes: { name: string; kind: string; description: string; fromLine: number; toLine: number }[];
 };
 
 type RawCategory = {
@@ -83,7 +84,13 @@ function renderPage(page: RawPage): string {
       : `Роль: ${page.kind}. Слой: ${page.layer}.`,
     `Назначение: ${page.purpose}`,
     list('Что делает', page.responsibilities),
-    list('Из чего состоит', page.entities),
+    list(
+      'Из чего состоит',
+      (page.nodes ?? []).map(
+        (node) =>
+          `${node.name} (${node.kind}, строки ${node.fromLine}–${node.toLine}) — ${node.description}`,
+      ),
+    ),
     list(
       'Опирается на',
       page.dependsOn.map((item) => `${item.relPath} — ${item.purpose}`),
@@ -185,4 +192,17 @@ export async function loadCorpus(projectDir: string): Promise<CorpusPage[]> {
  */
 export function renderCatalog(pages: CorpusPage[]): string {
   return pages.map((page) => `- ${page.path} — ${page.summary}`).join('\n');
+}
+
+/**
+ * Перечень всего, что есть, без описаний.
+ *
+ * Отвечающий видит подробно лишь несколько выбранных страниц, и на вопрос
+ * «что вообще есть в проекте» честно отвечал, что полного списка у него нет.
+ * Список при этом существовал — его показывали только маршрутизатору.
+ * Здесь он отдаётся и отвечающему: без описаний он дёшев, а разницу между
+ * «этого нет в проекте» и «этого нет в моей выборке» убирает полностью.
+ */
+export function renderInventory(pages: CorpusPage[]): string {
+  return pages.map((page) => `- ${page.path}`).join('\n');
 }

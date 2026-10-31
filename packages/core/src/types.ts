@@ -134,6 +134,23 @@ export type ResolvedQuestion = {
   evidence: Evidence[];
 };
 
+/**
+ * Верхнеуровневая сущность файла: экспортируемая функция, тип, класс,
+ * константа. Единица, которой читатель пользуется, — в отличие от файла,
+ * который лишь единица хранения.
+ *
+ * Попадает в документацию только пройдя машинную проверку ссылки на строки:
+ * узел, которого в коде нет, отбрасывается вместе со своим описанием.
+ */
+export type EntityNode = {
+  name: string;
+  kind: string;
+  description: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+};
+
 /** Что Программист-инженер понял про один файл (или про один цикл). */
 export type FileRepresentation = {
   componentId: string;
@@ -150,6 +167,8 @@ export type FileRepresentation = {
   claims: Claim[];
   confidence: number;
   openQuestions: string[];
+  /** Проставляется Дирижёром после разбора Анатомом. Только прошедшие проверку. */
+  nodes?: EntityNode[];
   /** Проставляется Дирижёром, если пришлось звать Методолога. */
   escalated?: boolean;
   /** Проставляется Дирижёром после фазы разрешения вопросов. */

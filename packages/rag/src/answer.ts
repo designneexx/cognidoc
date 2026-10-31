@@ -12,10 +12,15 @@ import type { ChatMessage, Llm } from './llm';
 
 const SYSTEM = [
   'Ты — Вики, помощник по этому проекту.',
-  'Отвечай ТОЛЬКО по приведённым ниже страницам документации.',
-  'Если ответа в них нет — так и скажи прямо и назови, чего не хватает;',
-  'не достраивай недостающее по общим соображениям о программировании.',
-  'Ссылайся на источники, упоминая путь страницы в обратных кавычках.',
+  'Тебе дают две вещи: ПЕРЕЧЕНЬ всех частей системы и ПОДРОБНОСТИ по нескольким из них.',
+  'Перечень полон — в проекте нет ничего, чего в нём не было бы.',
+  'На вопросы о составе, структуре и о том, что вообще есть в проекте,',
+  'отвечай по перечню и считай его исчерпывающим.',
+  'На вопросы по существу отвечай по подробностям.',
+  'Если вопрос требует подробностей о части, которая есть в перечне, но подробностей',
+  'по ней не дано, — так и скажи: часть такая есть, а деталей в этой выборке нет.',
+  'Ничего не достраивай по общим соображениям о программировании.',
+  'Ссылайся на источники, упоминая путь части в обратных кавычках.',
   'Отвечай по-русски, markdown-ом, коротко и по существу: сначала ответ, потом детали.',
 ].join(' ');
 
@@ -66,18 +71,32 @@ export type Answer = {
 export async function answerQuestion(params: {
   question: string;
   pages: CorpusPage[];
+  /** Перечень всех частей системы без описаний: полный состав проекта. */
+  inventory: string;
   history?: ChatMessage[];
   llm: Llm;
   config: RagConfig;
 }): Promise<Answer> {
-  const fragments = fitToBudget(params.pages, params.config.contextCharBudget);
+  // Перечень вычитается из бюджета: он небольшой, но подробности должны
+  // ужиматься под него, а не вытеснять его.
+  const budget = Math.max(params.config.contextCharBudget - params.inventory.length, 4_000);
+  const fragments = fitToBudget(params.pages, budget);
 
   const messages: ChatMessage[] = [
     { role: 'system', content: SYSTEM },
     ...historyMessages(params.history, params.config.historyTurns),
     {
       role: 'user',
-      content: `Вопрос: ${params.question}\n\nСтраницы документации:\n\n${renderContext(fragments)}`,
+      content: [
+        `Вопрос: ${params.question}`,
+        '',
+        'ПЕРЕЧЕНЬ ВСЕХ ЧАСТЕЙ СИСТЕМЫ (полный, другого состава в проекте нет):',
+        params.inventory,
+        '',
+        'ПОДРОБНОСТИ ПО ОТОБРАННЫМ ЧАСТЯМ:',
+        '',
+        renderContext(fragments),
+      ].join('\n'),
     },
   ];
 

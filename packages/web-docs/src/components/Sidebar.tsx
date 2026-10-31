@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
-import { NavLink } from 'react-router-dom';
+import { Link, NavLink } from 'react-router-dom';
 import {
   allPages,
   categoryRoute,
+  nodeAnchor,
   childrenOf,
   DOC,
   routeOf,
@@ -31,13 +32,39 @@ function matches(page: DocPage, query: string): boolean {
   );
 }
 
+/**
+ * Файл в навигации. Его сущности — вложенный уровень: файл это ящик,
+ * а пользуются содержимым, поэтому до содержимого должен быть один клик.
+ */
 function PageLink({ page }: { page: DocPage }) {
+  const link = (
+    <NavLink to={routeOf(page.relPath)} className="group__page" title={page.purpose} end>
+      {page.title}
+      <span className="group__path">{page.relPath}</span>
+    </NavLink>
+  );
+
+  if (page.nodes.length === 0) return <li>{link}</li>;
+
   return (
     <li>
-      <NavLink to={routeOf(page.relPath)} className="group__page" title={page.purpose} end>
-        {page.title}
-        <span className="group__path">{page.relPath}</span>
-      </NavLink>
+      <details className="nodes">
+        <summary>{link}</summary>
+        <ul className="nodes__list">
+          {page.nodes.map((node) => (
+            <li key={node.name}>
+              <Link
+                to={`${routeOf(page.relPath)}#${nodeAnchor(node.name)}`}
+                className="nodes__item"
+                title={node.description}
+              >
+                {node.name}
+                <span className="nodes__kind">{node.kind}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </details>
     </li>
   );
 }

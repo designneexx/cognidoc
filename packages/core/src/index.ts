@@ -2,14 +2,11 @@ import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { loadConfig, type ConfigOverrides } from './config';
-import { REPRESENTATION_DIR } from './system/emit/paths';
 import { BudgetExceededError } from './system/io/budget';
 import { configureLogger, endPhases, info, warn } from './system/io/logger';
 import { conduct } from './system/orchestration/conductor';
 
-
 type ParsedArgs = { targetDir: string; overrides: ConfigOverrides; help: boolean };
-
 
 async function main(params: ParsedArgs): Promise<void> {
   const { targetDir, overrides } = params;

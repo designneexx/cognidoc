@@ -432,6 +432,64 @@ pre {
   color: var(--muted);
 }
 
+.nodes > summary { cursor: pointer; }
+
+.nodes__list {
+  list-style: none;
+  margin: 2px 0 6px;
+  padding-left: 14px;
+  border-left: 1px dashed var(--border);
+}
+
+.nodes__item {
+  display: block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 13px;
+}
+
+.nodes__item:hover { background: var(--code-bg); color: var(--text); }
+
+.nodes__kind {
+  margin-left: 6px;
+  opacity: 0.6;
+  font-size: 11px;
+}
+
+.node {
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid var(--border);
+  margin-bottom: 14px;
+}
+
+.node__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 1rem;
+  margin: 0 0 0.3em;
+}
+
+.node__kind {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.node__lines {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
 /* ───────────────────────────────────────────────────────── спроси вики ── */
 
 .sidebar__entry--ask {

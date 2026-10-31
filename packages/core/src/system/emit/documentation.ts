@@ -49,6 +49,19 @@ export type DocConnection = { question: string; answer: string; evidence: DocEvi
 
 export type DocNeighbour = { relPath: string; purpose: string };
 
+/**
+ * Верхнеуровневая сущность файла: участок кода целиком, с описанием.
+ * Прошла машинную проверку ссылки на строки — иначе её бы здесь не было.
+ */
+export type DocNode = {
+  name: string;
+  kind: string;
+  description: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+};
+
 export type DocPage = {
   relPath: string;
   name: string;
@@ -65,6 +78,8 @@ export type DocPage = {
   purpose: string;
   responsibilities: string[];
   entities: string[];
+  /** Из чего файл состоит: сущности, пережившие проверку. */
+  nodes: DocNode[];
   /** Почему эту часть изучают именно здесь по порядку. */
   placement?: string;
   presupposes: string[];
@@ -166,6 +181,7 @@ function describePage(
     purpose: representation?.purpose ?? '',
     responsibilities: representation?.responsibilities ?? [],
     entities: representation?.entities ?? [],
+    nodes: representation?.nodes ?? [],
     placement: verdict?.reason,
     presupposes: verdict?.presupposes ?? [],
     dependsOn: neighbours(input, file, 'dependencies'),

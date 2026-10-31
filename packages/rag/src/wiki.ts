@@ -1,6 +1,6 @@
 import { answerQuestion, type Answer } from './answer';
 import { loadRagConfig, type RagConfig } from './config';
-import { loadCorpus, type CorpusPage } from './corpus';
+import { loadCorpus, renderInventory, type CorpusPage } from './corpus';
 import { createLlm, type ChatMessage, type Llm } from './llm';
 import { selectPages } from './retrieve/router';
 
@@ -35,7 +35,14 @@ export async function createWiki(projectDir: string, config?: RagConfig): Promis
 
       const selected = await selectPages(question, pages, llm, resolved);
 
-      return answerQuestion({ question, pages: selected, history, llm, config: resolved });
+      return answerQuestion({
+        question,
+        pages: selected,
+        inventory: renderInventory(pages),
+        history,
+        llm,
+        config: resolved,
+      });
     },
 
     async reload(): Promise<number> {
