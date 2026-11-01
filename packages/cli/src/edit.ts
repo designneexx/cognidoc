@@ -16,28 +16,6 @@ export type EditOptions = {
   allowInstall: boolean;
 };
 
-export function parseEditArgs(argv: string[], cwd: string): EditOptions {
-  let source = '';
-  let projectDir = cwd;
-  let apply = false;
-  let allowInstall = false;
-
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-
-    if (arg === '--dir') projectDir = argv[++i] ?? cwd;
-    else if (arg === '--yes' || arg === '-y') apply = true;
-    else if (arg === '--allow-install') allowInstall = true;
-    else if (!arg.startsWith('-') && !source) source = arg;
-  }
-
-  if (!source) {
-    throw new Error('укажите источник инструкций: путь к файлу или http(s)-ссылку');
-  }
-
-  return { source, projectDir, apply, allowInstall };
-}
-
 function renderReport(report: ExecuteReport, apply: boolean): string {
   const lines = report.applied.map((item) => `  ${item.op} ${item.target} — ${item.status}`);
   const problems = report.failed.map((item) => `  ✗ ${item.op} ${item.target} — ${item.status}`);

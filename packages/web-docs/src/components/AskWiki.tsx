@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { askWiki, type ChatMessage } from '../ask/api';
+import { askWiki, planTask, type ChatMessage, type PlanResult } from '../ask/api';
 import { findPage, routeOf } from '../docs/doc';
 import { MarkdownView } from './MarkdownView';
 
@@ -9,6 +9,8 @@ const EXAMPLES = [
   'Как система защищается от того, что модель выдумает факт?',
   'Что произойдёт, если разбор одного файла провалится?',
 ];
+
+type Mode = 'ask' | 'plan';
 
 /** Источники кликабельны: ответ без возможности проверить его — половина ответа. */
 function Sources({ paths }: { paths: readonly string[] }) {
@@ -25,23 +27,47 @@ function Sources({ paths }: { paths: readonly string[] }) {
   );
 }
 
+function Plan({ plan }: { plan: PlanResult }) {
+  return (
+    <div>
+      <h3>Операции</h3>
+      {plan.operations.length === 0 ? (
+        <p>План не содержит операций.</p>
+      ) : (
+        <ol>
+          {plan.operations.map((operation, index) => (
+            <li key={index}>
+              <strong>{operation.op}</strong>: <code>{operation.target}</code>
+              {operation.reason ? ` — ${operation.reason}` : null}
+            </li>
+          ))}
+        </ol>
+      )}
+      <p>Идентификатор плана: <code>{plan.id}</code></p>
+      <p>Адрес полного плана: <code>{plan.url}</code></p>
+      <p>План хранится в памяти сервиса и исчезнет после его перезапуска.</p>
+    </div>
+  );
+}
+
 function Bubble({ message }: { message: ChatMessage }) {
   return (
     <div className={`ask__turn ask__turn--${message.role}`}>
       <MarkdownView markdown={message.content} />
+      {message.plan ? <Plan plan={message.plan} /> : null}
       <Sources paths={message.sources ?? []} />
     </div>
   );
 }
 
-function Intro({ onPick }: { onPick: (question: string) => void }) {
+function Intro({ onPick, pending }: { onPick: (question: string) => void; pending: boolean }) {
   return (
     <div className="ask__intro">
       <p>Вики отвечает только по сгенерированному представлению проекта и ссылается на страницы.</p>
       <ul className="ask__examples">
         {EXAMPLES.map((example) => (
           <li key={example}>
-            <button type="button" onClick={() => onPick(example)}>
+            <button type="button" disabled={pending} onClick={() => onPick(example)}>
               {example}
             </button>
           </li>
@@ -52,26 +78,39 @@ function Intro({ onPick }: { onPick: (question: string) => void }) {
 }
 
 export function AskWiki() {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [mode, setMode] = useState<Mode>('ask');
+  const [threads, setThreads] = useState<Record<Mode, ChatMessage[]>>({ ask: [], plan: [] });
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(false);
+  const messages = threads[mode];
 
   async function send(question: string): Promise<void> {
+    if (pending) return;
+
     const asked: ChatMessage[] = [...messages, { role: 'user', content: question }];
 
-    setMessages(asked);
+    setThreads((current) => ({ ...current, [mode]: asked }));
     setDraft('');
     setPending(true);
 
     try {
-      const result = await askWiki(question, messages);
-      setMessages([
-        ...asked,
-        { role: 'assistant', content: result.answer, sources: result.sources },
-      ]);
+      let reply: ChatMessage;
+
+      if (mode === 'plan') {
+        const plan = await planTask(question);
+        reply = { role: 'assistant', content: plan.summary, plan };
+      } else {
+        const result = await askWiki(question, messages);
+        reply = { role: 'assistant', content: result.answer, sources: result.sources };
+      }
+
+      setThreads((current) => ({ ...current, [mode]: [...asked, reply] }));
     } catch (error) {
       const text = error instanceof Error ? error.message : 'Неизвестная ошибка';
-      setMessages([...asked, { role: 'assistant', content: `⚠️ ${text}` }]);
+      setThreads((current) => ({
+        ...current,
+        [mode]: [...asked, { role: 'assistant', content: `⚠️ ${text}` }],
+      }));
     } finally {
       setPending(false);
     }
@@ -86,15 +125,40 @@ export function AskWiki() {
 
   return (
     <section className="ask">
-      <h1>Спроси Вики</h1>
+      <h1>{mode === 'ask' ? 'Спроси Вики' : 'Планировщик'}</h1>
 
-      {messages.length === 0 ? <Intro onPick={(example) => void send(example)} /> : null}
+      <label>
+        Режим:{' '}
+        <select
+          value={mode}
+          disabled={pending}
+          onChange={(event) => {
+            setMode(event.target.value as Mode);
+            setDraft('');
+          }}
+        >
+          <option value="ask">Спроси Вики</option>
+          <option value="plan">Планировщик</option>
+        </select>
+      </label>
+
+      {messages.length === 0 ? (
+        mode === 'ask' ? (
+          <Intro onPick={(example) => void send(example)} pending={pending} />
+        ) : (
+          <p className="ask__intro">Опишите задачу, чтобы получить предлагаемый план изменений.</p>
+        )
+      ) : null}
 
       <div className="ask__thread">
         {messages.map((message, index) => (
           <Bubble key={index} message={message} />
         ))}
-        {pending ? <p className="ask__pending">Вики ищет нужные страницы…</p> : null}
+        {pending ? (
+          <p className="ask__pending">
+            {mode === 'ask' ? 'Вики ищет нужные страницы…' : 'Планировщик составляет план…'}
+          </p>
+        ) : null}
       </div>
 
       <form className="ask__form" onSubmit={onSubmit}>
@@ -102,11 +166,12 @@ export function AskWiki() {
           className="ask__input"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          placeholder="Вопрос о проекте"
+          placeholder={mode === 'ask' ? 'Вопрос о проекте' : 'Задача для планировщика'}
+          aria-label={mode === 'ask' ? 'Вопрос о проекте' : 'Задача для планировщика'}
           disabled={pending}
         />
         <button type="submit" disabled={pending || draft.trim().length === 0}>
-          Спросить
+          {mode === 'ask' ? 'Спросить' : 'Составить план'}
         </button>
       </form>
     </section>
