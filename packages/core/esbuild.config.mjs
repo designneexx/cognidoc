@@ -1,7 +1,7 @@
 import { execSync } from 'child_process';
 import * as esbuild from 'esbuild';
 
-await esbuild.build({
+const options = {
     entryPoints: ['src/index.ts'],
     bundle: true,
     platform: 'node',
@@ -21,4 +21,11 @@ await esbuild.build({
             }
         }
     ]
-});
+};
+
+if (process.argv.includes('--watch')) {
+    const context = await esbuild.context(options);
+    await context.watch();
+} else {
+    await esbuild.build(options);
+}

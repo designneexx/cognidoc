@@ -10,6 +10,7 @@
     "noFallthroughCasesInSwitch": true,
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "types": ["node"],
     "useDefineForClassFields": true,
     "allowImportingTsExtensions": false,
     "noEmit": false,

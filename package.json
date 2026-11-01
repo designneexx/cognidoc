@@ -14,9 +14,11 @@
     "yalc:push": "yalc push packages/core",
     "generate:jsdoc": "auto-js-doc-gen generate --dir C:\\Users\\designexx\\Desktop\\first_project",
     "postgenerate:jsdoc": "npm run docs:serve",
-    "docs:serve": "concurrently -n вики,фронт -c magenta,cyan \"npm:docs:api\" \"npm:docs:web\"",
+    "docs:serve": "npm run build --workspace @cognidoc/core && npm run build --workspace @cognidoc/cli && concurrently -n вики,фронт,core,cli -c magenta,cyan,green,yellow \"npm:docs:api\" \"npm:docs:web\" \"npm:docs:core\" \"npm:docs:cli\"",
     "docs:api": "npm run serve --workspace @cognidoc/rag",
     "docs:web": "npm run dev --workspace @cognidoc/web-docs",
+    "docs:core": "npm run dev --workspace @cognidoc/core",
+    "docs:cli": "npm run dev --workspace @cognidoc/cli",
     "docs:build": "npm run build --workspace @cognidoc/web-docs",
     "ask": "npm run ask --workspace @cognidoc/rag --"
   },
