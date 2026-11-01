@@ -1,3 +1,7 @@
+import winston from 'winston';
+
+import { logMessages } from '../../logMessages';
+
 /**
  * SystemModel. Трассировка прогона. Ничего не решает — только показывает,
  * что Дирижёр делает прямо сейчас, чтобы длинный пайплайн не выглядел зависанием.
@@ -9,6 +13,12 @@
  * Оценка сознательно грубая, но монотонная: показанный процент никогда не
  * уменьшается, потому что убывающий прогресс хуже отсутствующего.
  */
+
+const log = winston.createLogger({
+  level: 'debug',
+  format: winston.format.printf(({ message }) => String(message)),
+  transports: [new winston.transports.Console()],
+});
 
 let verbose = false;
 let phaseStartedAt = 0;
@@ -53,7 +63,7 @@ function stamp(): string {
 export function phase(index: number, title: string, units = 0): void {
   if (currentPhase) {
     const elapsed = ((Date.now() - phaseStartedAt) / 1000).toFixed(1);
-    process.stdout.write(`   └ ${currentPhase}: ${elapsed}s\n`);
+    log.info(logMessages.phaseEnd(currentPhase, elapsed));
     if (currentIndex >= 0) weightBefore += currentWeight;
   }
 
@@ -64,9 +74,8 @@ export function phase(index: number, title: string, units = 0): void {
   unitsTotal = units;
   unitsDone = 0;
 
-  const overall = weightTotal > 0 ? ` · ${percent()}% всего` : '';
-  const scope = units > 0 ? `, работ: ${units}` : '';
-  process.stdout.write(`\n[${stamp()}] ── Фаза ${index}. ${title}${scope}${overall}\n`);
+  const overall = weightTotal > 0 ? logMessages.overall(percent()) : '';
+  log.info(logMessages.phaseStart(stamp(), index, title, units, overall));
 }
 
 /**
@@ -80,7 +89,7 @@ export function setUnits(units: number): void {
 export function endPhases(): void {
   if (!currentPhase) return;
   const elapsed = ((Date.now() - phaseStartedAt) / 1000).toFixed(1);
-  process.stdout.write(`   └ ${currentPhase}: ${elapsed}s\n`);
+  log.info(logMessages.phaseEnd(currentPhase, elapsed));
   if (currentIndex >= 0) weightBefore += currentWeight;
   currentPhase = '';
   currentIndex = -1;
@@ -100,41 +109,47 @@ function percent(): number {
  * сорока файлов человек имеет право видеть, на каком из них система стоит.
  */
 export function itemStarted(name: string): void {
-  process.stdout.write(`   → ${name}\n`);
+  log.info(logMessages.itemStarted(name));
 }
 
 /** Работа закончена: счётчик по фазе, общий процент и время. */
 export function itemDone(name: string, elapsedMs: number, note?: string): void {
   unitsDone++;
   const seconds = (elapsedMs / 1000).toFixed(1);
-  const counter =
-    unitsTotal > 0
-      ? `[${unitsDone}/${unitsTotal} · ${Math.round((unitsDone / unitsTotal) * 100)}% фаза · ${percent()}% всего]`
-      : `[${unitsDone} · ${percent()}% всего]`;
-
-  process.stdout.write(`   ✓ ${counter} ${name} (${seconds}s)${note ? ` — ${note}` : ''}\n`);
+  const counter = logMessages.counter(unitsDone, unitsTotal, percent());
+  log.info(logMessages.itemDone(counter, name, seconds, note));
 }
 
 /** Работа не сделана. Счётчик двигается: иначе прогресс встанет навсегда. */
 export function itemFailed(name: string, reason: string): void {
   unitsDone++;
-  process.stderr.write(`   ✗ ${name} — ${reason}\n`);
+  log.warn(logMessages.itemFailed(name, reason));
+}
+
+/** Вывод без оформления прогресса для точки входа. */
+export function output(message: string): void {
+  log.info(message);
+}
+
+/** Вывод подробностей ошибки без дополнительного оформления. */
+export function errorOutput(message: string): void {
+  log.warn(message);
 }
 
 export function info(message: string): void {
-  process.stdout.write(`   ${message}\n`);
+  log.info(logMessages.info(message));
 }
 
 export function step(message: string): void {
   if (!verbose) return;
-  process.stdout.write(`   · ${message}\n`);
+  log.debug(logMessages.step(message));
 }
 
 export function warn(message: string): void {
-  process.stderr.write(`   ! ${message}\n`);
+  log.warn(logMessages.warn(message));
 }
 
 export function debug(label: string, payload: unknown): void {
   if (!verbose) return;
-  process.stdout.write(`   · ${label}: ${JSON.stringify(payload).slice(0, 400)}\n`);
+  log.debug(logMessages.debug(label, payload));
 }

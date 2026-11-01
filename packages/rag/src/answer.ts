@@ -134,8 +134,6 @@ export async function answerQuestion(params: {
     },
   ];
 
-  console.log('messages', messages);
-
   const answer = await params.llm.complete({ model: params.config.answerModel, messages });
 
   return { answer: answer.trim(), sources: fragments.map((fragment) => fragment.page.path) };
