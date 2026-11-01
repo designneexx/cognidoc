@@ -30,6 +30,8 @@ export type CompletionResult = {
   model: string;
   /** Провайдер отказался от режима JSON и запрос ушёл без него. */
   jsonModeRefused?: boolean;
+  /** Фактический расход; без него ядро оценивает число токенов по тексту. */
+  usage?: { promptTokens: number; completionTokens: number };
 };
 
 export interface Provider {
@@ -92,6 +94,22 @@ const explainingFetch: typeof fetch = async (input, init) => {
 };
 
 export function createProvider(config: Config, budget: Budget): Provider {
+  if (config.provider) {
+    const provider = config.provider;
+    return {
+      async complete(request) {
+        budget.assertAvailable();
+        const result = await provider.complete(request);
+        budget.record({
+          promptTokens: result.usage?.promptTokens ?? estimateTokens(request.system + request.user),
+          completionTokens: result.usage?.completionTokens ?? estimateTokens(result.text),
+        });
+        if (!result.text || !result.text.trim()) throw new Error('Модель вернула пустой ответ');
+        return result;
+      },
+    };
+  }
+
   if (!config.apiKey) {
     throw new Error(
       'Не задан ключ. Пропишите OPEN_AI_API_KEY в .env или запустите с флагом --dry.',

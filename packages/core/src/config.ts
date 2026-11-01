@@ -1,5 +1,7 @@
 import 'dotenv/config';
 
+import type { Provider } from './llm/provider';
+
 /**
  * Роли авторов. Каждая роль — отдельный AuthorModel со своим промптом,
  * своей схемой ответа и своей моделью.
@@ -73,6 +75,8 @@ export type Config = {
   apiKey: string;
   baseURL: string;
   models: Record<ModelTier, string>;
+  /** Собственный провайдер вместо OpenAI. */
+  provider?: Provider;
 
   /** Максимум одновременных запросов к LLM. */
   concurrency: number;

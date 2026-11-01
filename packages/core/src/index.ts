@@ -2,15 +2,22 @@ import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { loadConfig, type ConfigOverrides } from './config';
+import type { Provider } from './llm/provider';
 import { logMessages } from './logMessages';
 import { BudgetExceededError } from './system/io/budget';
 import { configureLogger, endPhases, errorOutput, info, output, warn } from './system/io/logger';
 import { conduct } from './system/orchestration/conductor';
 
-type ParsedArgs = { targetDir: string; overrides: ConfigOverrides; help: boolean };
+type ParsedArgs = {
+  targetDir: string;
+  overrides: ConfigOverrides;
+  help: boolean;
+  /** Собственный провайдер; без него используется OpenAI. В режиме dry игнорируется. */
+  provider?: Provider;
+};
 
 async function main(params: ParsedArgs): Promise<void> {
-  const { targetDir, overrides } = params;
+  const { targetDir, overrides, provider } = params;
 
   const rootDir = resolve(targetDir);
   if (!existsSync(rootDir) || !statSync(rootDir).isDirectory()) {
@@ -18,6 +25,11 @@ async function main(params: ParsedArgs): Promise<void> {
   }
 
   const config = loadConfig(overrides);
+  if (provider && !config.dryRun) {
+    config.provider = provider;
+    // Ключи кэша не различают провайдеров: старые ответы нельзя выдавать за новые.
+    config.useCache = false;
+  }
   configureLogger({ verbose: config.verbose });
 
   output(logMessages.project(rootDir));
@@ -72,4 +84,6 @@ export async function run(params: ParsedArgs): Promise<void> {
   }
 }
 
-export { ConfigOverrides, loadConfig } from './config';
+export { AuthorRole, ConfigOverrides, loadConfig } from './config';
+export type { CompletionRequest, CompletionResult, Provider } from './llm/provider';
+export type { Shape } from './system/io/json';
