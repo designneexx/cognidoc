@@ -14,7 +14,7 @@ export type ChatMessage = {
 
 export type AskResult = { answer: string; sources: string[] };
 
-const ASK_URL = '/api/ask';
+const ASK_URL = '/api/plan';
 
 /** Сервис не поднят — это отдельный случай, и подсказка нужна конкретная. */
 function offlineMessage(): string {
@@ -29,7 +29,7 @@ export async function askWiki(
   history: readonly ChatMessage[],
 ): Promise<AskResult> {
   const payload = {
-    question,
+    task: question,
     history: history.map((message) => ({ role: message.role, content: message.content })),
   };
 

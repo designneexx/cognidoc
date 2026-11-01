@@ -151,6 +151,43 @@ function categoryEntry(category: RawCategory): CorpusPage {
   };
 }
 
+/** Потолок на исходник: один минифицированный файл иначе съедает весь контекст. */
+const MAX_RAW_CHARS = 40_000;
+
+const rawCache = new Map<string, string>();
+
+/**
+ * Исходник читается лениво и кэшируется.
+ *
+ * Раньше читались все файлы проекта при старте сервиса, хотя в контекст
+ * попадают от силы шесть. На сотне файлов это лишняя работа, на тысяче —
+ * заметная задержка и память впустую. Потолок нужен отдельно: один большой
+ * файл вытеснил бы из контекста все остальные.
+ */
+function readSource(projectDir: string, relPath: string): string {
+  const cached = rawCache.get(relPath);
+  if (cached !== undefined) return cached;
+
+  let text: string;
+  try {
+    text = readFileSync(join(projectDir, relPath), 'utf8');
+  } catch {
+    // Файл мог быть удалён после генерации документации. Это не ошибка
+    // сервиса: страница о нём всё ещё осмысленна, просто без исходника.
+    text = '';
+  }
+
+  const capped =
+    text.length > MAX_RAW_CHARS
+      ? `${text.slice(0, MAX_RAW_CHARS)}
+…[исходник обрезан]`
+      : text;
+
+  rawCache.set(relPath, capped);
+
+  return capped;
+}
+
 function toCorpus(doc: RawDocumentation, projectDir: string): CorpusPage[] {
   const overview: CorpusPage = {
     path: OVERVIEW_PATH,
@@ -164,7 +201,9 @@ function toCorpus(doc: RawDocumentation, projectDir: string): CorpusPage[] {
     title: page.relPath,
     summary: `${page.groups.length > 0 ? `[${page.groups.join(', ')}] ` : ''}${page.purpose}`,
     text: renderPage(page),
-    raw: readFileSync(join(projectDir, page.relPath), 'utf8'),
+    get raw(): string {
+      return readSource(projectDir, page.relPath);
+    },
   }));
 
   const categories = (doc.categories ?? []).map(categoryEntry);

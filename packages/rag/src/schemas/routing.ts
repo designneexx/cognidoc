@@ -24,3 +24,10 @@ export const askRequestSchema = z.object({
 });
 
 export type AskRequest = z.infer<typeof askRequestSchema>;
+
+/** Запрос на составление плана правок. */
+export const planRequestSchema = z.object({
+  task: z.string().min(1).max(4000),
+});
+
+export type PlanRequest = z.infer<typeof planRequestSchema>;

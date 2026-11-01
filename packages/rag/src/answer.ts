@@ -50,9 +50,7 @@ function fitToBudget(pages: CorpusPage[], budget: number): Fragment[] {
 
     const pageHeader = `### Страница \`${page.path}\`\n\n`;
     const hasRaw = page.raw !== undefined;
-    const rawHeader = hasRaw
-      ? `\n\n### Исходный код \`${page.path}\`\n\n`
-      : '';
+    const rawHeader = hasRaw ? `\n\n### Исходный код \`${page.path}\`\n\n` : '';
 
     const contentBudget = allowance - pageHeader.length - rawHeader.length;
     if (contentBudget < 0) continue;
@@ -63,9 +61,9 @@ function fitToBudget(pages: CorpusPage[], budget: number): Fragment[] {
     // короткая, её неиспользованное место достаётся другой.
     const textLimit = hasRaw
       ? Math.min(
-        page.text.length,
-        Math.max(Math.floor(contentBudget / 2), contentBudget - raw.length),
-      )
+          page.text.length,
+          Math.max(Math.floor(contentBudget / 2), contentBudget - raw.length),
+        )
       : contentBudget;
     const rawLimit = contentBudget - textLimit;
 
@@ -115,10 +113,7 @@ export async function answerQuestion(params: {
 }): Promise<Answer> {
   // Перечень вычитается из бюджета: он небольшой, но подробности должны
   // ужиматься под него, а не вытеснять его.
-  const budget = Math.max(
-    0,
-    params.config.contextCharBudget - params.inventory.length,
-  );
+  const budget = Math.max(0, params.config.contextCharBudget - params.inventory.length);
   const fragments = fitToBudget(params.pages, budget);
 
   const messages: ChatMessage[] = [

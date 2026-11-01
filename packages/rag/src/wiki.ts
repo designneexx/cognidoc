@@ -1,7 +1,9 @@
+import type { Instructions } from '@cognidoc/apply';
 import { answerQuestion, type Answer } from './answer';
 import { loadRagConfig, type RagConfig } from './config';
 import { loadCorpus, renderInventory, type CorpusPage } from './corpus';
 import { createLlm, type ChatMessage, type Llm } from './llm';
+import { buildPlan } from './plan';
 import { selectPages } from './retrieve/router';
 
 /**
@@ -13,6 +15,8 @@ import { selectPages } from './retrieve/router';
 
 export type Wiki = {
   ask(question: string, history?: ChatMessage[]): Promise<Answer>;
+  /** Составить инструкции по правке проекта под задачу. */
+  plan(task: string): Promise<Instructions>;
   reload(): Promise<number>;
   size(): number;
 };
@@ -40,6 +44,22 @@ export async function createWiki(projectDir: string, config?: RagConfig): Promis
         pages: selected,
         inventory: renderInventory(pages),
         history,
+        llm,
+        config: resolved,
+      });
+    },
+
+    async plan(task: string): Promise<Instructions> {
+      if (pages.length === 0) {
+        throw new Error('Представление не сгенерировано: планировать правки не по чему.');
+      }
+
+      const selected = await selectPages(task, pages, llm, resolved);
+
+      return buildPlan({
+        task,
+        pages: selected,
+        inventory: renderInventory(pages),
         llm,
         config: resolved,
       });
