@@ -26,6 +26,9 @@ const SYSTEM = [
 
 type Fragment = { page: CorpusPage; text: string };
 
+const SEPARATOR = '\n\n---\n\n';
+const TRUNCATED = '\n…[обрезано]';
+
 /**
  * Набирает страницы в пределах бюджета.
  *
@@ -34,32 +37,65 @@ type Fragment = { page: CorpusPage; text: string };
  * уверенный ответ по одному источнику и не знает, что остальные были отброшены.
  */
 function fitToBudget(pages: CorpusPage[], budget: number): Fragment[] {
-  const perPage = Math.max(Math.floor(budget / Math.max(pages.length, 1)), 4_000);
   const fragments: Fragment[] = [];
-  let left = budget;
+  let left = Math.max(0, Math.floor(budget));
 
-  for (const page of pages) {
-    if (left <= 0) break;
+  for (let i = 0; i < pages.length; i++) {
+    const page = pages[i]!;
+    const separatorLength = fragments.length > 0 ? SEPARATOR.length : 0;
 
-    const limit = Math.min(perPage, left);
+    // Делим оставшийся бюджет между оставшимися страницами.
+    const allowance = Math.floor(left / (pages.length - i)) - separatorLength;
+    if (allowance <= 0) continue;
+
+    const pageHeader = `### Страница \`${page.path}\`\n\n`;
+    const hasRaw = page.raw !== undefined;
+    const rawHeader = hasRaw
+      ? `\n\n### Исходный код \`${page.path}\`\n\n`
+      : '';
+
+    const contentBudget = allowance - pageHeader.length - rawHeader.length;
+    if (contentBudget < 0) continue;
+
+    const raw = page.raw ?? '';
+
+    // При наличии исходника сначала делим место пополам. Если одна часть
+    // короткая, её неиспользованное место достаётся другой.
+    const textLimit = hasRaw
+      ? Math.min(
+        page.text.length,
+        Math.max(Math.floor(contentBudget / 2), contentBudget - raw.length),
+      )
+      : contentBudget;
+    const rawLimit = contentBudget - textLimit;
+
     const text =
-      page.text.length <= limit ? page.text : `${page.text.slice(0, limit)}\n…[страница обрезана]`;
+      pageHeader +
+      truncate(page.text, textLimit) +
+      (hasRaw ? rawHeader + truncate(raw, rawLimit) : '');
 
     fragments.push({ page, text });
-    left -= text.length;
+    left -= separatorLength + text.length;
   }
 
   return fragments;
 }
 
 function renderContext(fragments: Fragment[]): string {
-  return fragments
-    .map((fragment) => `### Страница \`${fragment.page.path}\`\n\n${fragment.text}`)
-    .join('\n\n---\n\n');
+  return fragments.map((fragment) => fragment.text).join(SEPARATOR);
 }
 
 function historyMessages(history: ChatMessage[] | undefined, turns: number): ChatMessage[] {
   return (history ?? []).slice(-turns);
+}
+
+function truncate(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+
+  // Пометка тоже должна помещаться в бюджет.
+  if (limit <= TRUNCATED.length) return TRUNCATED.slice(0, limit);
+
+  return text.slice(0, limit - TRUNCATED.length) + TRUNCATED;
 }
 
 export type Answer = {
@@ -79,7 +115,10 @@ export async function answerQuestion(params: {
 }): Promise<Answer> {
   // Перечень вычитается из бюджета: он небольшой, но подробности должны
   // ужиматься под него, а не вытеснять его.
-  const budget = Math.max(params.config.contextCharBudget - params.inventory.length, 4_000);
+  const budget = Math.max(
+    0,
+    params.config.contextCharBudget - params.inventory.length,
+  );
   const fragments = fitToBudget(params.pages, budget);
 
   const messages: ChatMessage[] = [
@@ -99,6 +138,8 @@ export async function answerQuestion(params: {
       ].join('\n'),
     },
   ];
+
+  console.log('messages', messages);
 
   const answer = await params.llm.complete({ model: params.config.answerModel, messages });
 

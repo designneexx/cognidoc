@@ -490,6 +490,24 @@ pre {
   font-weight: 400;
 }
 
+.node__tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 0.4em; }
+
+.node__tag {
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.node__more > summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+}
+
+.node__more p { margin-top: 0.5em; }
+
 /* ───────────────────────────────────────────────────────── спроси вики ── */
 
 .sidebar__entry--ask {

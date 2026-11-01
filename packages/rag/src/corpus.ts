@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'pathe';
 
@@ -67,6 +68,7 @@ export type CorpusPage = {
   readonly summary: string;
   /** Полный текст части для контекста ответчика. */
   readonly text: string;
+  readonly raw?: string;
 };
 
 const OVERVIEW_PATH = 'Обзор проекта';
@@ -149,7 +151,7 @@ function categoryEntry(category: RawCategory): CorpusPage {
   };
 }
 
-function toCorpus(doc: RawDocumentation): CorpusPage[] {
+function toCorpus(doc: RawDocumentation, projectDir: string): CorpusPage[] {
   const overview: CorpusPage = {
     path: OVERVIEW_PATH,
     title: doc.project,
@@ -162,6 +164,7 @@ function toCorpus(doc: RawDocumentation): CorpusPage[] {
     title: page.relPath,
     summary: `${page.groups.length > 0 ? `[${page.groups.join(', ')}] ` : ''}${page.purpose}`,
     text: renderPage(page),
+    raw: readFileSync(join(projectDir, page.relPath), 'utf8'),
   }));
 
   const categories = (doc.categories ?? []).map(categoryEntry);
@@ -176,7 +179,7 @@ export async function loadCorpus(projectDir: string): Promise<CorpusPage[]> {
   try {
     const raw = await readFile(path, 'utf8');
 
-    return toCorpus(JSON.parse(raw) as RawDocumentation);
+    return toCorpus(JSON.parse(raw) as RawDocumentation, projectDir);
   } catch {
     // Документации нет или она повреждена: пустой корпус честнее исключения —
     // сервис поднимется и скажет об этом в ответе на первый же вопрос.

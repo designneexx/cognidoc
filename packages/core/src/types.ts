@@ -146,6 +146,10 @@ export type EntityNode = {
   name: string;
   kind: string;
   description: string;
+  /** Развёрнутое описание роли в системе. Проставляется Аналитиком роли. */
+  detail?: string;
+  /** Метки назначения: по ним сопоставляются узлы со схожим функционалом. */
+  tags?: string[];
   relPath: string;
   fromLine: number;
   toLine: number;
@@ -169,6 +173,12 @@ export type FileRepresentation = {
   openQuestions: string[];
   /** Проставляется Дирижёром после разбора Анатомом. Только прошедшие проверку. */
   nodes?: EntityNode[];
+  /** Зачем файлу его зависимости. От Аналитика роли. */
+  whyDepends?: string;
+  /** Как файлом пользуются другие части системы. От Аналитика роли. */
+  howUsed?: string;
+  /** Что нужно понимать до этого файла и почему. От Аналитика роли. */
+  whatPresupposed?: string;
   /** Проставляется Дирижёром, если пришлось звать Методолога. */
   escalated?: boolean;
   /** Проставляется Дирижёром после фазы разрешения вопросов. */

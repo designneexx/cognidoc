@@ -15,6 +15,7 @@ export enum AuthorRole {
   Critic = 'critic',
   Writer = 'writer',
   Anatomist = 'anatomist',
+  RoleAnalyst = 'role-analyst',
 }
 
 /**
@@ -39,6 +40,9 @@ const TIER_BY_ROLE: Record<AuthorRole, ModelTier> = {
   // Анатом работает по файлу, как Инженер: вызовов много, задача извлекающая.
   // От выдумки его держит не размер модели, а обязательная ссылка на строки.
   [AuthorRole.Anatomist]: 'fast',
+  // Аналитик роли обобщает по всему файлу и по местам использования —
+  // задача абстрагирующая, на быстрой модели вырождается в пересказ.
+  [AuthorRole.RoleAnalyst]: 'heavy',
 };
 
 /**

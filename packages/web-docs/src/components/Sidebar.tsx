@@ -24,11 +24,15 @@ const MAX_DEPTH = 6;
 
 function matches(page: DocPage, query: string): boolean {
   const needle = query.toLowerCase();
+  const relPathParts = page.relPath.toLowerCase().split('/');
 
   return (
     page.title.toLowerCase().includes(needle) ||
     page.relPath.toLowerCase().includes(needle) ||
-    page.purpose.toLowerCase().includes(needle)
+    page.purpose.toLowerCase().includes(needle) || 
+    page.name.toLowerCase().includes(needle) || 
+    relPathParts.includes(needle) || 
+    page.nodes.some((node) => node.name.toLowerCase().includes(needle))
   );
 }
 

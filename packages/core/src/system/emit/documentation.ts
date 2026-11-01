@@ -57,6 +57,10 @@ export type DocNode = {
   name: string;
   kind: string;
   description: string;
+  /** Развёрнутое описание роли в системе: где задействован и чем рискует. */
+  detail?: string;
+  /** Метки назначения: по ним видно узлы со схожим функционалом. */
+  tags: string[];
   relPath: string;
   fromLine: number;
   toLine: number;
@@ -80,6 +84,12 @@ export type DocPage = {
   entities: string[];
   /** Из чего файл состоит: сущности, пережившие проверку. */
   nodes: DocNode[];
+  /** Зачем файлу его зависимости — объяснение вместо перечня. */
+  whyDepends?: string;
+  /** Как файлом пользуются другие части системы. */
+  howUsed?: string;
+  /** Что нужно понимать до этого файла и почему. */
+  whatPresupposed?: string;
   /** Почему эту часть изучают именно здесь по порядку. */
   placement?: string;
   presupposes: string[];
@@ -181,7 +191,10 @@ function describePage(
     purpose: representation?.purpose ?? '',
     responsibilities: representation?.responsibilities ?? [],
     entities: representation?.entities ?? [],
-    nodes: representation?.nodes ?? [],
+    nodes: (representation?.nodes ?? []).map((node) => ({ ...node, tags: node.tags ?? [] })),
+    whyDepends: representation?.whyDepends,
+    howUsed: representation?.howUsed,
+    whatPresupposed: representation?.whatPresupposed,
     placement: verdict?.reason,
     presupposes: verdict?.presupposes ?? [],
     dependsOn: neighbours(input, file, 'dependencies'),

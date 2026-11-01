@@ -14,7 +14,8 @@ const repoRoot = resolve(packageDir, '../..');
 export default defineConfig({
   plugins: [react()],
   server: {
-    port: 4321,
+    port: 5000,
+    host: '127.0.0.1', // Принудительно используем IPv4
     open: true,
     fs: { allow: [repoRoot] },
     // Прокси вместо CORS: для браузера фронт и сервис ответов — один origin.

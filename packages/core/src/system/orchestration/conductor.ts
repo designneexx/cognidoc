@@ -63,6 +63,7 @@ import {
   type ClaimCandidate,
 } from './convergence';
 import { gatherMaterials } from './inquiry';
+import { runRoleAnalyst } from './roles';
 
 import { runPool, successes } from './scheduler';
 
@@ -85,7 +86,7 @@ const EPISTEMOLOGIST_BATCH = 20;
  * по файлам и свёртка групп стоят почти всего прогона, остальное — доли.
  * Индекс в массиве равен номеру фазы.
  */
-const PHASE_WEIGHTS = [1, 2, 1, 40, 12, 14, 4, 2, 18, 3, 10, 2, 4, 1];
+const PHASE_WEIGHTS = [1, 2, 1, 40, 12, 14, 16, 4, 2, 18, 3, 10, 2, 4, 1];
 
 export type ConductorResult = {
   documentPath: string;
@@ -245,14 +246,16 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   phase(4, 'Разрешитель: вопросы, оставшиеся после разбора', withQuestions.length);
   info(`вопросов без ответа: ${questionCount} у ${withQuestions.length} компонент`);
 
+  // Индекс строится всегда, а не только при наличии вопросов: на нём же
+  // работает поиск мест использования узлов в следующих фазах.
+  const symbolIndex = buildSymbolIndex(being, store, {
+    usageLimit: config.inquiryUsageLimit,
+  });
+  step(`индекс идентификаторов: ${symbolIndex.declarations.size} объявленных имён`);
+
+  const fileByPath = new Map(being.files.map((file) => [file.relPath, file]));
+
   if (withQuestions.length > 0 && canAfford(budget, withQuestions.length)) {
-    const symbolIndex = buildSymbolIndex(being, store, {
-      usageLimit: config.inquiryUsageLimit,
-    });
-    step(`индекс идентификаторов: ${symbolIndex.declarations.size} объявленных имён`);
-
-    const fileByPath = new Map(being.files.map((file) => [file.relPath, file]));
-
     const resolutionResults = await runPool(withQuestions, config.concurrency, (representation) =>
       resolveQuestions(ctx, representation, {
         topology,
@@ -321,10 +324,30 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
     componentByFile,
   });
   info(`вынесено вердиктов: ${verdicts.size}`);
-  artifacts.write('05-epistemic', [...verdicts.values()]);
+  artifacts.write('06-epistemic', [...verdicts.values()]);
 
-  // ── Фаза 7. Классификатор: группы ──────────────────────────────────────
-  phase(7, 'Аналитик-классификатор: группировка');
+  // ── Фаза 7. Аналитик роли: роль узлов и файла в системе ────────────────
+  //
+  // Идёт после Эпистемолога: ему нужен вердикт с presupposes, иначе раздел
+  // «что предполагается знать» объяснять было бы нечем. Материал — места
+  // использования узлов из индекса идентификаторов, отфильтрованные по графу.
+  const withNodes = [...representations.values()].filter(
+    (item) => (item.nodes ?? []).length > 0,
+  ).length;
+  phase(7, 'Аналитик роли: роль сущностей и файла', withNodes);
+  const roles = await runRoleAnalyst(ctx, {
+    representations,
+    verdicts,
+    index: symbolIndex,
+    being,
+    graph,
+    fileById,
+    usageLimit: config.inquiryUsageLimit,
+  });
+  info(`описано сущностей: ${roles.described}, из них с метками: ${roles.tagged}`);
+
+  // ── Фаза 8. Классификатор: группы ──────────────────────────────────────
+  phase(8, 'Аналитик-классификатор: группировка');
   const items = [...representations.values()].map((representation) => ({
     componentId: representation.componentId,
     relPaths: representation.relPaths,
@@ -351,8 +374,8 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   );
   artifacts.write('06-classification', classification);
 
-  // ── Фаза 8. Синтетик: иерархическая свёртка внутри групп ───────────────
-  phase(8, 'Аналитик-синтетик: свёртка групп', classification.groups.length);
+  // ── Фаза 9. Синтетик: иерархическая свёртка внутри групп ───────────────
+  phase(9, 'Аналитик-синтетик: свёртка групп', classification.groups.length);
   const rootResults = await runPool(classification.groups, config.concurrency, (group) => {
     const leaves: SynthesisPart[] = group.componentIds
       .map((id) => representations.get(id))
@@ -387,8 +410,8 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   info(`корней синтеза: ${roots.length}`);
   artifacts.write('07-synthesis', roots);
 
-  // ── Фаза 9. Архитектор: сверка гипотез с отчётами ──────────────────────
-  phase(9, 'Архитектор: пересмотр представления');
+  // ── Фаза 10. Архитектор: сверка гипотез с отчётами ──────────────────────
+  phase(10, 'Архитектор: пересмотр представления');
   const technologies = [...new Set([...graph.externals.values()].flat())].sort();
 
   const view = await consult(ctx, architectFinalSpec, {
@@ -408,8 +431,8 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   info(`подтверждено ${view.confirmed.length}, опровергнуто ${view.refuted.length}`);
   artifacts.write('08-architect-view', view);
 
-  // ── Фаза 10. Критик: проверка утверждений против кода ───────────────────
-  phase(10, 'Критик: проверка утверждений');
+  // ── Фаза 11. Критик: проверка утверждений против кода ───────────────────
+  phase(11, 'Критик: проверка утверждений');
 
   // Утверждения берутся у Инженера: он единственный, кто видел код
   // с нумерацией строк, и потому единственный, кто может на них ссылаться.
@@ -440,8 +463,8 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   // живёт в самих утверждениях со своим статусом и попадёт на страницы отдельно.
   const verifiedView: ArchitectView = { ...view, claims: allClaims.filter(isEstablished) };
 
-  // ── Фаза 11. Методолог: порядок изучения ───────────────────────────────
-  phase(11, 'Методолог: порядок изучения проекта');
+  // ── Фаза 12. Методолог: порядок изучения ───────────────────────────────
+  phase(12, 'Методолог: порядок изучения проекта');
   const foundations = [...representations.values()]
     .map((representation) => ({
       relPaths: representation.relPaths,
@@ -466,8 +489,8 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   info(`разделов в плане изучения: ${curriculum.sections.length}, вход: ${curriculum.entryPoint}`);
   artifacts.write('10-curriculum', curriculum);
 
-  // ── Фаза 12. Писатель: главный документ ────────────────────────────────
-  phase(12, 'Технический писатель: главный документ');
+  // ── Фаза 13. Писатель: главный документ ────────────────────────────────
+  phase(13, 'Технический писатель: главный документ');
   const documentedPaths = [...representations.values()].flatMap(
     (representation) => representation.relPaths,
   );
@@ -494,8 +517,8 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
     },
   });
 
-  // ── Фаза 13. Запись представления ──────────────────────────────────────
-  phase(13, 'Запись представления на диск');
+  // ── Фаза 14. Запись представления ──────────────────────────────────────
+  phase(14, 'Запись представления на диск');
   const emitted = emitRepresentation({
     being,
     topology,

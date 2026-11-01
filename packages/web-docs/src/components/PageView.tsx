@@ -8,6 +8,7 @@ import {
   routeOf,
   type DocClaim,
   type DocNeighbour,
+  type DocNode,
   type DocPage,
 } from '../docs/doc';
 
@@ -69,6 +70,43 @@ function Claims({ items }: { items: DocClaim[] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/**
+ * Сущность файла. Краткое описание видно сразу, развёрнутое — по раскрытию:
+ * на странице с десятком узлов полный текст каждого превращает её в стену.
+ */
+function Node({ node }: { node: DocNode }) {
+  return (
+    <div className="node" id={nodeAnchor(node.name)}>
+      <h3 className="node__name">
+        {node.name}
+        <span className="node__kind">{node.kind}</span>
+        <span className="node__lines">
+          {node.relPath}:{node.fromLine}–{node.toLine}
+        </span>
+      </h3>
+
+      {node.tags.length > 0 ? (
+        <p className="node__tags">
+          {node.tags.map((tag) => (
+            <span key={tag} className="node__tag">
+              {tag}
+            </span>
+          ))}
+        </p>
+      ) : null}
+
+      <p>{node.description}</p>
+
+      {node.detail ? (
+        <details className="node__more">
+          <summary>Подробно: роль в системе</summary>
+          <p>{node.detail}</p>
+        </details>
+      ) : null}
+    </div>
   );
 }
 
@@ -153,28 +191,21 @@ export function PageView() {
       {page.nodes.length > 0 ? (
         <Section title="Из чего состоит">
           {page.nodes.map((node) => (
-            <div key={node.name} className="node" id={nodeAnchor(node.name)}>
-              <h3 className="node__name">
-                {node.name}
-                <span className="node__kind">{node.kind}</span>
-                <span className="node__lines">
-                  {node.relPath}:{node.fromLine}–{node.toLine}
-                </span>
-              </h3>
-              <p>{node.description}</p>
-            </div>
+            <Node key={node.name} node={node} />
           ))}
         </Section>
       ) : null}
 
       {page.dependsOn.length > 0 ? (
-        <Section title="Опирается на">
+        <Section title={page.whyDepends ? 'Почему зависит от этих модулей' : 'Опирается на'}>
+          {page.whyDepends ? <p>{page.whyDepends}</p> : null}
           <Neighbours items={page.dependsOn} />
         </Section>
       ) : null}
 
       {page.usedBy.length > 0 ? (
-        <Section title="Чему служит">
+        <Section title={page.howUsed ? 'Как используется в системе' : 'Чему служит'}>
+          {page.howUsed ? <p>{page.howUsed}</p> : null}
           <Neighbours items={page.usedBy} />
         </Section>
       ) : null}
@@ -191,11 +222,11 @@ export function PageView() {
         </Section>
       ) : null}
 
-      {page.placement ? (
-        <Section title="Место в порядке изучения">
-          <p>{page.placement}</p>
+      {page.whatPresupposed || page.placement ? (
+        <Section title="Что нужно понимать до этого">
+          {page.whatPresupposed ? <p>{page.whatPresupposed}</p> : <p>{page.placement}</p>}
           {page.presupposes.length > 0 ? (
-            <p className="page__pre">Предполагает понимание: {page.presupposes.join(', ')}</p>
+            <p className="page__pre">Опирается на понимание: {page.presupposes.join(', ')}</p>
           ) : null}
         </Section>
       ) : null}
