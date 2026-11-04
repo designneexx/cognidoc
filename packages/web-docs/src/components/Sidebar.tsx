@@ -29,9 +29,9 @@ function matches(page: DocPage, query: string): boolean {
   return (
     page.title.toLowerCase().includes(needle) ||
     page.relPath.toLowerCase().includes(needle) ||
-    page.purpose.toLowerCase().includes(needle) || 
-    page.name.toLowerCase().includes(needle) || 
-    relPathParts.includes(needle) || 
+    page.purpose.toLowerCase().includes(needle) ||
+    page.name.toLowerCase().includes(needle) ||
+    relPathParts.includes(needle) ||
     page.nodes.some((node) => node.name.toLowerCase().includes(needle))
   );
 }

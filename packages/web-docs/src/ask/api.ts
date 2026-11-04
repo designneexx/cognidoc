@@ -56,9 +56,10 @@ async function post(url: string, payload: unknown): Promise<unknown> {
 
   if (!response.ok) {
     const details: unknown = await response.json().catch(() => ({}));
-    const message = isRecord(details) && typeof details.error === 'string'
-      ? details.error
-      : `Сервис ответил ${response.status}`;
+    const message =
+      isRecord(details) && typeof details.error === 'string'
+        ? details.error
+        : `Сервис ответил ${response.status}`;
     throw new Error(message);
   }
 

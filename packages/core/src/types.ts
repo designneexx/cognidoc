@@ -134,6 +134,15 @@ export type ResolvedQuestion = {
   evidence: Evidence[];
 };
 
+export type EntityRelation = {
+  name: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  declaration: string;
+  usages: { relPath: string; line: number; text: string }[];
+};
+
 /**
  * Верхнеуровневая сущность файла: экспортируемая функция, тип, класс,
  * константа. Единица, которой читатель пользуется, — в отличие от файла,
@@ -153,6 +162,19 @@ export type EntityNode = {
   relPath: string;
   fromLine: number;
   toLine: number;
+  /** Возможные связи, найденные эвристически. */
+  dependencies: EntityRelation[];
+  dependents: EntityRelation[];
+  declaration: string;
+  selfDescriptveness: number; // 0-1, насколько описание самодостаточно: 0 — без контекста не понять, 1 — всё ясно из описания
+};
+
+/** Направленная связь между сущностями и подтверждающий участок кода. */
+export type EntityEdge = {
+  from: EntityNode;
+  to: EntityNode;
+  kind: string;
+  evidence: Evidence;
 };
 
 /** Что Программист-инженер понял про один файл (или про один цикл). */

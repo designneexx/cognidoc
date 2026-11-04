@@ -1,7 +1,13 @@
 /** Шаблоны вывода точки входа и системного прогресса. */
 export const logMessages = {
   phaseEnd: (title: string, elapsed: string): string => `   └ ${title}: ${elapsed}s`,
-  phaseStart: (stamp: string, index: number, title: string, units: number, overall: string): string =>
+  phaseStart: (
+    stamp: string,
+    index: number,
+    title: string,
+    units: number,
+    overall: string,
+  ): string =>
     `\n[${stamp}] ── Фаза ${index}. ${title}${units > 0 ? `, работ: ${units}` : ''}${overall}`,
   overall: (percent: number): string => ` · ${percent}% всего`,
   itemStarted: (name: string): string => `   → ${name}`,

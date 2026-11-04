@@ -55,6 +55,50 @@ export const anatomistSpec: AuthorSpec<AnatomistInput, { nodes: EntityNode[] }> 
     '- если смысл сущности становится понятен только из того, кто её вызывает',
     '  или что она вызывает, — скажи это в description. Контекст связей дан ниже',
     '  именно для этого;',
+    `Для поля declaration необходимо сыграть роль инструмента, который преобразует фрагменты кода на TypeScript 
+в объявления (сигнатуры/декларации), сохраняя только типы и 
+структуру, но убирая тела функций и значения.
+
+Правила:
+1. Тела функций заменяй на ; или на { ... } в зависимости от примера.
+2. Значения переменных заменяй на их типы.
+3. Сохраняй export, async, readonly, модификаторы доступа.
+4. Не добавляй комментарии и пояснения. Только результат.
+5. Если тип не выводится однозначно — используй unknown.
+
+Примеры:
+
+Вход:
+function sayHi(user: string) {
+  return HI, I'm \${user}
+}
+Выход:
+function sayHi(user: string): string;
+
+Вход:
+const user = {
+  name: 'John',
+  age: 20
+}
+Выход:
+const user: { name: string; age: number };
+
+Вход:
+export class Foo {
+  private x = 1;
+  constructor(x: number) { this.x = x; }
+  getX(): number { return this.x; }
+}
+Выход:
+export class Foo {
+  private x: number;
+  constructor(x: number);
+  getX(): number;
+}
+
+Вход:
+{код}
+Выход:`,
     '- не придумывай сущностей, которых в файле нет. Выдуманная будет отброшена',
     '  проверкой, а вместе с ней пропадёт доверие к остальным.',
     '',
@@ -69,6 +113,14 @@ export const anatomistSpec: AuthorSpec<AnatomistInput, { nodes: EntityNode[] }> 
         relPath: S.string('файл, в котором объявлена'),
         fromLine: S.number(1, undefined, 'первая строка участка кода сущности'),
         toLine: S.number(1, undefined, 'последняя строка участка кода: закрывающая скобка тела'),
+        declaration: S.string(
+          'объявления (сигнатуры/декларации), сохраняя только типы и структуру, но убирая тела функций и значения',
+        ),
+        selfDescriptveness: S.number(
+          0,
+          1,
+          'насколько описание сущности самодостаточно: 0 — без контекста не понять, 1 — всё ясно из описания',
+        ),
       }),
     ),
   }),

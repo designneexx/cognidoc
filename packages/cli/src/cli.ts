@@ -1,5 +1,5 @@
-import { Command } from 'commander';
 import { type ConfigOverrides } from '@cognidoc/core';
+import { Command } from 'commander';
 import { type EditOptions } from './edit';
 
 export const REPRESENTATION_DIR = 'philosophy-represenation';
@@ -66,7 +66,8 @@ function generateArgs(targetDir: string | undefined, options: GenerateOptions): 
   if (options.dry) overrides.dryRun = true;
   if (options.cache === false) overrides.useCache = false;
   if (options.verbose) overrides.verbose = true;
-  if (options.budget !== undefined) overrides.tokenBudget = Number.parseInt(options.budget, 10) || 0;
+  if (options.budget !== undefined)
+    overrides.tokenBudget = Number.parseInt(options.budget, 10) || 0;
   if (options.concurrency !== undefined) {
     overrides.concurrency = Number.parseInt(options.concurrency, 10) || 4;
   }
@@ -81,10 +82,13 @@ export function createProgram(handlers: Handlers): Command {
     .description('представление о проекте, составленное командой авторских моделей')
     .enablePositionalOptions()
     .argument('[каталог]', 'проект для разбора')
-    .addHelpText('after', `
+    .addHelpText(
+      'after',
+      `
 Результат: ${REPRESENTATION_DIR}/ в корне разбираемого проекта.
 Окружение (.env): OPEN_AI_API_KEY, OPEN_AI_BASE_URL, LLM_MODEL_FAST, LLM_MODEL_HEAVY.
-`);
+`,
+    );
   addGenerateOptions(program);
 
   program.action(async (targetDir: string | undefined, options: GenerateOptions) => {
@@ -118,20 +122,23 @@ export function createProgram(handlers: Handlers): Command {
     .option('--dir <каталог>', 'проект для правки (по умолчанию текущий каталог)')
     .option('-y, --yes', 'применить инструкции вместо показа плана')
     .option('--allow-install', 'разрешить установку пакетов')
-    .action(async (source: string, options: { dir?: string; yes?: boolean; allowInstall?: boolean }) => {
-      const rootOptionNames = ['dir', 'dry', 'cache', 'budget', 'concurrency', 'verbose'];
-      if (rootOptionNames.some((name) => program.getOptionValueSource(name) === 'cli')) {
-        throw new Error('опции команды edit нужно указывать после edit');
-      }
-      if (!source) throw new Error('укажите источник инструкций: путь к файлу или http(s)-ссылку');
-      if (options.dir === '') throw new Error('--dir требует путь к каталогу');
-      await handlers.edit({
-        source,
-        projectDir: options.dir ?? process.cwd(),
-        apply: options.yes ?? false,
-        allowInstall: options.allowInstall ?? false,
-      });
-    });
+    .action(
+      async (source: string, options: { dir?: string; yes?: boolean; allowInstall?: boolean }) => {
+        const rootOptionNames = ['dir', 'dry', 'cache', 'budget', 'concurrency', 'verbose'];
+        if (rootOptionNames.some((name) => program.getOptionValueSource(name) === 'cli')) {
+          throw new Error('опции команды edit нужно указывать после edit');
+        }
+        if (!source)
+          throw new Error('укажите источник инструкций: путь к файлу или http(s)-ссылку');
+        if (options.dir === '') throw new Error('--dir требует путь к каталогу');
+        await handlers.edit({
+          source,
+          projectDir: options.dir ?? process.cwd(),
+          apply: options.yes ?? false,
+          allowInstall: options.allowInstall ?? false,
+        });
+      },
+    );
 
   return program;
 }

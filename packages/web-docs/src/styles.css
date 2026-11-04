@@ -33,7 +33,12 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 16px/1.65 ui-sans-serif, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font:
+    16px/1.65 ui-sans-serif,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
 }
 
 code,
@@ -432,7 +437,9 @@ pre {
   color: var(--muted);
 }
 
-.nodes > summary { cursor: pointer; }
+.nodes > summary {
+  cursor: pointer;
+}
 
 .nodes__list {
   list-style: none;
@@ -450,7 +457,10 @@ pre {
   font-size: 13px;
 }
 
-.nodes__item:hover { background: var(--code-bg); color: var(--text); }
+.nodes__item:hover {
+  background: var(--code-bg);
+  color: var(--text);
+}
 
 .nodes__kind {
   margin-left: 6px;
@@ -490,7 +500,12 @@ pre {
   font-weight: 400;
 }
 
-.node__tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 0.4em; }
+.node__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 0.4em;
+}
 
 .node__tag {
   padding: 1px 8px;
@@ -506,7 +521,9 @@ pre {
   font-size: 13px;
 }
 
-.node__more p { margin-top: 0.5em; }
+.node__more p {
+  margin-top: 0.5em;
+}
 
 /* ───────────────────────────────────────────────────────── спроси вики ── */
 

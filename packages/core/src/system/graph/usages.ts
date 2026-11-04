@@ -63,3 +63,56 @@ export function usagesOf(
 export function reachOf(usages: NodeUsage[]): number {
   return new Set(usages.map((usage) => usage.relPath)).size;
 }
+
+export function dependenciesOf(
+  node: EntityNode,
+  entities: EntityNode[],
+  index: SymbolIndex,
+  being: Being,
+  graph: DependencyGraph,
+): { entity: EntityNode; usages: NodeUsage[] }[] {
+  const result: { entity: EntityNode; usages: NodeUsage[] }[] = [];
+
+  for (const entity of entities) {
+    // Сущность не считаем зависимостью самой себя.
+    if (
+      entity.relPath === node.relPath &&
+      entity.name === node.name &&
+      entity.fromLine === node.fromLine &&
+      entity.toLine === node.toLine
+    ) {
+      continue;
+    }
+
+    const usages = usagesOf(entity, index, being, graph, Number.MAX_SAFE_INTEGER).filter(
+      (usage) =>
+        usage.relPath === node.relPath && usage.line >= node.fromLine && usage.line <= node.toLine,
+    );
+
+    if (usages.length > 0) {
+      result.push({ entity, usages });
+    }
+  }
+
+  return result;
+}
+
+export function dependentsOf(
+  node: EntityNode,
+  entities: EntityNode[],
+  index: SymbolIndex,
+  being: Being,
+  graph: DependencyGraph,
+): { entity: EntityNode; usages: NodeUsage[] }[] {
+  const result: { entity: EntityNode; usages: NodeUsage[] }[] = [];
+
+  for (const candidate of entities) {
+    const [dependency] = dependenciesOf(candidate, [node], index, being, graph);
+
+    if (dependency) {
+      result.push({ entity: candidate, usages: dependency.usages });
+    }
+  }
+
+  return result;
+}

@@ -3,12 +3,13 @@ import { consultOrFallback, type AuthorContext } from '../../authors/types';
 import type {
   Being,
   DependencyGraph,
+  EntityNode,
   EpistemicVerdict,
   FileNode,
   FileRepresentation,
 } from '../../types';
 import type { SymbolIndex } from '../being/symbolIndex';
-import { usagesOf } from '../graph/usages';
+import { dependenciesOf, dependentsOf, usagesOf } from '../graph/usages';
 import { itemDone, itemFailed, itemStarted } from '../io/logger';
 import { runPool } from './scheduler';
 
@@ -66,10 +67,48 @@ function neighboursOf(
     .slice(0, 12);
 }
 
+function entityKey(entity: EntityNode): string {
+  return JSON.stringify([entity.relPath, entity.name, entity.fromLine, entity.toLine]);
+}
+
+function deepRelationsOf(
+  node: EntityNode,
+  entities: EntityNode[],
+  input: RolesInput,
+  direction: 'dependencies' | 'dependents',
+): { entity: EntityNode; usages: ReturnType<typeof usagesOf> }[] {
+  const findRelations = direction === 'dependencies' ? dependenciesOf : dependentsOf;
+  const visited = new Set([entityKey(node)]);
+  const pending = [node];
+  const result: { entity: EntityNode; usages: ReturnType<typeof usagesOf> }[] = [];
+
+  while (pending.length > 0) {
+    const current = pending.shift()!;
+
+    for (const relation of findRelations(
+      current,
+      entities,
+      input.index,
+      input.being,
+      input.graph,
+    )) {
+      const key = entityKey(relation.entity);
+      if (visited.has(key)) continue;
+
+      visited.add(key);
+      result.push(relation);
+      pending.push(relation.entity);
+    }
+  }
+
+  return result;
+}
+
 export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Promise<RolesResult> {
   const targets = [...input.representations.values()].filter(
     (representation) => (representation.nodes ?? []).length > 0,
   );
+  const allEntities = targets.flatMap((representation) => representation.nodes ?? []);
 
   let described = 0;
   let tagged = 0;
@@ -80,6 +119,43 @@ export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Pro
     const startedAt = Date.now();
 
     const nodes = representation.nodes ?? [];
+    for (const node of nodes) {
+      node.dependencies = deepRelationsOf(node, allEntities, input, 'dependencies').map(
+        ({ entity, usages }) => ({
+          name: entity.name,
+          relPath: entity.relPath,
+          fromLine: entity.fromLine,
+          toLine: entity.toLine,
+          description: allEntities.find(
+            (item) =>
+              item.name === entity.name &&
+              item.fromLine === entity.fromLine &&
+              item.toLine === entity.toLine,
+          )?.description,
+          usages,
+          declaration: entity.declaration,
+          selfDescriptveness: entity.selfDescriptveness,
+        }),
+      );
+
+      node.dependents = deepRelationsOf(node, allEntities, input, 'dependents').map(
+        ({ entity, usages }) => ({
+          name: entity.name,
+          relPath: entity.relPath,
+          fromLine: entity.fromLine,
+          toLine: entity.toLine,
+          description: allEntities.find(
+            (item) =>
+              item.name === entity.name &&
+              item.fromLine === entity.fromLine &&
+              item.toLine === entity.toLine,
+          )?.description,
+          usages,
+          declaration: entity.declaration,
+          selfDescriptveness: entity.selfDescriptveness,
+        }),
+      );
+    }
     const verdict = input.verdicts.get(representation.componentId);
 
     const answer = await consultOrFallback(
@@ -93,6 +169,10 @@ export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Pro
           kind: node.kind,
           description: node.description,
           usages: usagesOf(node, input.index, input.being, input.graph, input.usageLimit),
+          dependencies: node.dependencies || [],
+          dependents: node.dependents,
+          selfDescriptveness: node.selfDescriptveness,
+          declaration: node.declaration,
         })),
         dependencies: neighboursOf(representation, input, 'dependencies'),
         dependents: neighboursOf(representation, input, 'dependents'),

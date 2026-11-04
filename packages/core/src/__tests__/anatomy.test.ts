@@ -28,6 +28,10 @@ function node(partial: Partial<EntityNode> = {}): EntityNode {
     relPath: 'src/store.ts',
     fromLine: 1,
     toLine: 3,
+    dependencies: [],
+    dependents: [],
+    declaration: 'function load(): unknown;',
+    selfDescriptveness: 1,
     ...partial,
   };
 }

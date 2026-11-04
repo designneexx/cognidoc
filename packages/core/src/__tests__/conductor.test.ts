@@ -65,7 +65,9 @@ vi.mock('../system/being/fileStore', () => ({
 vi.mock('../system/being/symbolIndex', () => ({
   buildSymbolIndex: vi.fn(() => ({ declarations: new Map() })),
 }));
-vi.mock('../system/graph/importGraph', () => ({ buildDependencyGraph: mocks.buildDependencyGraph }));
+vi.mock('../system/graph/importGraph', () => ({
+  buildDependencyGraph: mocks.buildDependencyGraph,
+}));
 vi.mock('../system/graph/topology', () => ({
   computeTopology: mocks.computeTopology,
   indexComponentsByFile: mocks.indexComponentsByFile,
@@ -218,16 +220,34 @@ describe('conduct', () => {
         if (input.relPaths[0] === 'lib.ts') return representation('Библиотека');
         return representation('Вход', [good, bad, skipped], ['Первый вопрос', 'Второй вопрос']);
       }
-      if (spec === 'classifier') return { groups: [{ name: 'Код', componentIds: ['lib', 'main'] }] };
+      if (spec === 'classifier')
+        return { groups: [{ name: 'Код', componentIds: ['lib', 'main'] }] };
       if (spec === 'final') {
-        return { projectName: 'Проект', purpose: 'Назначение', confirmed: [], refuted: [], unknowns: [], claims: [] };
+        return {
+          projectName: 'Проект',
+          purpose: 'Назначение',
+          confirmed: [],
+          refuted: [],
+          unknowns: [],
+          claims: [],
+        };
       }
       if (spec === 'curriculum') return { sections: [], entryPoint: 'main.ts' };
       throw new Error(`Неожиданный автор: ${spec}`);
     });
     mocks.consultOrFallback.mockImplementation(async (_ctx, spec) => {
       if (spec === 'resolver') {
-        return { answers: [{ question: 'Первый вопрос', answered: true, answer: 'Ответ', scope: 'project', evidence: [] }] };
+        return {
+          answers: [
+            {
+              question: 'Первый вопрос',
+              answered: true,
+              answer: 'Ответ',
+              scope: 'project',
+              evidence: [],
+            },
+          ],
+        };
       }
       if (spec === 'epistemologist') return { verdicts: [] };
       throw new Error(`Неожиданный автор: ${spec}`);
@@ -262,7 +282,10 @@ describe('conduct', () => {
     expect(mainRepresentation.openQuestions).toEqual([]);
     expect(mainRepresentation.resolved).toHaveLength(2);
     expect(mainRepresentation.resolved[0]).toMatchObject({ answered: false, evidence: [] });
-    expect(mainRepresentation.resolved[1]).toMatchObject({ question: 'Второй вопрос', answered: false });
+    expect(mainRepresentation.resolved[1]).toMatchObject({
+      question: 'Второй вопрос',
+      answered: false,
+    });
     expect(mainRepresentation.claims[1].verdict).toMatchObject({ status: 'invalid' });
     expect(mainRepresentation.claims[2].verdict).toMatchObject({ status: 'not_verified' });
     expect(mocks.consultProse.mock.calls[0]?.[2].verifiedClaims).toEqual([good]);

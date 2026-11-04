@@ -3,7 +3,7 @@ import Markdown, { type Components } from 'react-markdown';
 import { Link } from 'react-router-dom';
 import rehypeSlug from 'rehype-slug';
 import remarkGfm from 'remark-gfm';
-import { findPage } from '../docs/doc';
+import { allPages, findPage, nodeAnchor } from '../docs/doc';
 
 /**
  * Markdown нужен ровно в двух местах: обзор от Писателя и ответы Вики.
@@ -29,16 +29,32 @@ function DocAnchor({ href, children }: AnchorProps) {
   );
 }
 
+/** Находит узел только при однозначном совпадении его имени. */
+function findNode(name: string) {
+  const matches = allPages().flatMap((page) =>
+    page.nodes.filter((node) => node.name === name).map((node) => ({ page, node })),
+  );
+
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 /**
- * Упоминание части системы в коде-спане становится ссылкой.
- *
- * Модель называет файлы в обратных кавычках, а не markdown-ссылками, и
- * требовать от неё разметки — значит получать её через раз. Здесь это
- * исправляется сопоставлением с известными частями: ссылка появляется
- * только если такая часть действительно есть.
+ * Упоминания частей системы и сущностей в код-спанах становятся ссылками.
+ * Сущность ведёт прямо к её описанию на странице файла. Если имя сущности
+ * неоднозначно, фрагмент остаётся обычным кодом, а не ведёт наугад.
  */
 function DocCode({ children }: { children?: ReactNode }) {
   const text = typeof children === 'string' ? children : '';
+  const node = text ? findNode(text) : undefined;
+
+  if (node) {
+    return (
+      <Link to={`/page/${encodeURIComponent(node.page.relPath)}#${nodeAnchor(node.node.name)}`}>
+        <code>{children}</code>
+      </Link>
+    );
+  }
+
   const page = text ? findPage(text) : undefined;
 
   if (!page) return <code>{children}</code>;

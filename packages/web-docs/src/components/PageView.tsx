@@ -11,7 +11,7 @@ import {
   type DocNode,
   type DocPage,
 } from '../docs/doc';
-
+import { MarkdownView } from './MarkdownView';
 /**
  * Единственный шаблон страницы.
  *
@@ -103,7 +103,9 @@ function Node({ node }: { node: DocNode }) {
       {node.detail ? (
         <details className="node__more">
           <summary>Подробно: роль в системе</summary>
-          <p>{node.detail}</p>
+          <div>
+            <MarkdownView markdown={node.detail} />
+          </div>
         </details>
       ) : null}
     </div>

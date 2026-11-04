@@ -5,6 +5,7 @@
   "scripts": {
     "lint:check": "eslint packages \"packages/**/*.{ts,tsx}\"",
     "lint:write": "eslint packages \"packages/**/*.{ts,tsx}\" --fix",
+    "format:write": "prettier --write packages \"packages/**/*.{ts,tsx,json,md}\"",
     "lerna:pack": "lerna run pack",
     "lerna:build": "lerna run build",
     "publish": "lerna publish --no-private",
@@ -20,7 +21,8 @@
     "docs:core": "npm run dev --workspace @cognidoc/core",
     "docs:cli": "npm run dev --workspace @cognidoc/cli",
     "docs:build": "npm run build --workspace @cognidoc/web-docs",
-    "ask": "npm run ask --workspace @cognidoc/rag --"
+    "ask": "npm run ask --workspace @cognidoc/rag --",
+    "vitest": "vitest"
   },
   "workspaces": [
     "packages/core",

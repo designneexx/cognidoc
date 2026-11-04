@@ -51,7 +51,7 @@ function intEnv(name: string, fallback: number): number {
  * для текущего пути, обязательно меняйте и RAG_BASE_URL, иначе получите отказ
  * на каждом вопросе.
  */
-const FALLBACK_MODEL = 'gpt-6.1-terra';
+const FALLBACK_MODEL = 'gpt-6-luna';
 
 export function loadRagConfig(): RagConfig {
   const fast = env('LLM_MODEL_FAST') ?? env('OPENAI_MODEL') ?? FALLBACK_MODEL;
@@ -69,7 +69,7 @@ export function loadRagConfig(): RagConfig {
     answerModel: env('RAG_ANSWER_MODEL') ?? env('LLM_MODEL_HEAVY') ?? fast,
 
     maxPages: intEnv('RAG_MAX_PAGES', 6),
-    contextCharBudget: intEnv('RAG_CONTEXT_CHARS', 60_000),
+    contextCharBudget: intEnv('RAG_CONTEXT_CHARS', Infinity),
     historyTurns: intEnv('RAG_HISTORY_TURNS', 4),
 
     requestTimeoutMs: intEnv('RAG_TIMEOUT_MS', 120_000),

@@ -1,33 +1,33 @@
 {
-    "name": "@cognidoc/rag",
-    "version": "0.1.0",
-    "type": "module",
-    "description": "«Спроси Вики»: ответы на вопросы о проекте по представлению, которое сгенерировал @cognidoc/core",
-    "private": true,
-    "exports": {
-        ".": "./src/index.ts"
-    },
-    "bin": {
-        "cognidoc-rag": "./src/bin.ts"
-    },
-    "scripts": {
-        "serve": "tsx src/bin.ts serve",
-        "ask": "tsx src/bin.ts ask",
-        "lint:check": "eslint src",
-        "lint:write": "eslint src --fix"
-    },
-    "dependencies": {
-        "commander": "^12.1.0",
-        "dotenv": "^17.4.2",
-        "express": "^5.1.0",
-        "openai": "^7.4.0",
-        "pathe": "^2.0.3",
-        "winston": "^3.17.0",
-        "zod": "^3.24.1",
-        "@cognidoc/apply": "^0.1.0"
-    },
-    "devDependencies": {
-        "@types/express": "^5.0.0",
-        "tsx": "^4.19.2"
-    }
+  "name": "@cognidoc/rag",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "«Спроси Вики»: ответы на вопросы о проекте по представлению, которое сгенерировал @cognidoc/core",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "cognidoc-rag": "./src/bin.ts"
+  },
+  "scripts": {
+    "serve": "tsx src/bin.ts serve",
+    "ask": "tsx src/bin.ts ask",
+    "lint:check": "eslint src",
+    "lint:write": "eslint src --fix"
+  },
+  "dependencies": {
+    "commander": "^12.1.0",
+    "dotenv": "^17.4.2",
+    "express": "^5.1.0",
+    "openai": "^7.4.0",
+    "pathe": "^2.0.3",
+    "winston": "^3.17.0",
+    "zod": "^3.24.1",
+    "@cognidoc/apply": "^0.1.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "tsx": "^4.19.2"
+  }
 }

@@ -4,7 +4,7 @@ import { scanBeing } from '../system/being/fsScanner';
 import { buildSymbolIndex } from '../system/being/symbolIndex';
 import type { SymbolIndex } from '../system/being/symbolIndex';
 import { buildDependencyGraph } from '../system/graph/importGraph';
-import { usagesOf } from '../system/graph/usages';
+import { dependenciesOf, dependentsOf, usagesOf } from '../system/graph/usages';
 import type { Being, DependencyGraph, EntityNode } from '../types';
 import { makeProject } from './fixture';
 
@@ -25,6 +25,23 @@ const CONSUMER = [
   '',
 ].join('\n');
 
+const CONSUMER_DEP = [
+  "import { loadThing } from './declared';",
+  '',
+  'export function runThing() {',
+  '  return loadThing();',
+  '}',
+  '',
+].join('\n');
+const CONSUMER_DEPENDENTS = [
+  "import { loadThing } from './declared';",
+  '',
+  'export function runThing() {',
+  '  return loadThing();',
+  '}',
+  '',
+].join('\n');
+
 // Ничего не импортирует, но содержит то же имя: ловушка для текстового поиска.
 const STRANGER = ['export function other() {', '  return "loadThing";', '}', ''].join('\n');
 
@@ -36,6 +53,10 @@ function node(): EntityNode {
     relPath: 'src/declared.ts',
     fromLine: 1,
     toLine: 3,
+    dependencies: [],
+    dependents: [],
+    declaration: 'function loadThing(): number;',
+    selfDescriptveness: 1,
   };
 }
 
@@ -50,6 +71,8 @@ describe('usagesOf', () => {
       'src/declared.ts': DECLARED,
       'src/consumer.ts': CONSUMER,
       'src/stranger.ts': STRANGER,
+      'src/consumer-dep.ts': CONSUMER_DEP,
+      'src/consumer-dependents.ts': CONSUMER_DEPENDENTS,
     });
 
     being = scanBeing(project.rootDir, { hardFileCharLimit: 400_000 });
@@ -70,6 +93,54 @@ describe('usagesOf', () => {
     const paths = usagesOf(node(), index, being, graph, 10).map((usage) => usage.relPath);
 
     expect(paths).not.toContain('src/stranger.ts');
+  });
+
+  it('находит возможную зависимость внутри сущности', () => {
+    const dependency = node();
+
+    const consumer: EntityNode = {
+      ...node(),
+      name: 'runThing',
+      relPath: 'src/consumer-dep.ts',
+      fromLine: 3,
+      toLine: 5,
+    };
+
+    const result = dependenciesOf(consumer, [consumer, dependency], index, being, graph);
+
+    expect(result).toHaveLength(1);
+    expect(result[0]?.entity.name).toBe('loadThing');
+    expect(result[0]?.usages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ relPath: 'src/consumer-dep.ts', line: 4 }),
+      ]),
+    );
+  });
+
+  it('находит кто использует сущность', () => {
+    const dependency = node(); // loadThing — цель поиска
+
+    const consumer: EntityNode = {
+      ...node(),
+      name: 'runThing',
+      relPath: 'src/consumer-dependents.ts',
+      fromLine: 3,
+      toLine: 5,
+      declaration: 'function runThing() { return loadThing(); }',
+    };
+
+    const result = dependentsOf(dependency, [consumer], index, being, graph);
+
+    expect(result).toHaveLength(1);
+    expect(result[0]?.entity.name).toBe('runThing');
+    expect(result[0]?.usages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          relPath: 'src/consumer-dependents.ts',
+          line: 4,
+        }),
+      ]),
+    );
   });
 
   it('не считает применением само объявление', () => {

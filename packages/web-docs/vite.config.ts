@@ -1,6 +1,6 @@
+import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { dirname, resolve } from 'pathe';
-import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 const packageDir = dirname(fileURLToPath(import.meta.url));

@@ -3,6 +3,7 @@ import type {
   Classification,
   Component,
   DependencyGraph,
+  EntityRelation,
   EpistemicVerdict,
   Evidence,
   FileNode,
@@ -64,6 +65,10 @@ export type DocNode = {
   relPath: string;
   fromLine: number;
   toLine: number;
+  dependencies: EntityRelation[];
+  dependents: EntityRelation[];
+  declaration?: string;
+  selfDescriptveness?: number;
 };
 
 export type DocPage = {

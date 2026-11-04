@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { askWiki, planTask, type ChatMessage, type PlanResult } from '../ask/api';
 import { findPage, routeOf } from '../docs/doc';
@@ -9,6 +9,8 @@ const EXAMPLES = [
   'Как система защищается от того, что модель выдумает факт?',
   'Что произойдёт, если разбор одного файла провалится?',
 ];
+
+const MAX_INPUT_HEIGHT = 160;
 
 type Mode = 'ask' | 'plan';
 
@@ -43,8 +45,12 @@ function Plan({ plan }: { plan: PlanResult }) {
           ))}
         </ol>
       )}
-      <p>Идентификатор плана: <code>{plan.id}</code></p>
-      <p>Адрес полного плана: <code>{plan.url}</code></p>
+      <p>
+        Идентификатор плана: <code>{plan.id}</code>
+      </p>
+      <p>
+        Адрес полного плана: <code>{plan.url}</code>
+      </p>
       <p>План хранится в памяти сервиса и исчезнет после его перезапуска.</p>
     </div>
   );
@@ -82,7 +88,19 @@ export function AskWiki() {
   const [threads, setThreads] = useState<Record<Mode, ChatMessage[]>>({ ask: [], plan: [] });
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const messages = threads[mode];
+
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+
+    if (!input) return;
+
+    input.style.height = 'auto';
+    const height = Math.min(input.scrollHeight, MAX_INPUT_HEIGHT);
+    input.style.height = `${height}px`;
+    input.style.overflowY = input.scrollHeight > MAX_INPUT_HEIGHT ? 'auto' : 'hidden';
+  }, [draft]);
 
   async function send(question: string): Promise<void> {
     if (pending) return;
@@ -162,13 +180,16 @@ export function AskWiki() {
       </div>
 
       <form className="ask__form" onSubmit={onSubmit}>
-        <input
+        <textarea
+          ref={inputRef}
           className="ask__input"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           placeholder={mode === 'ask' ? 'Вопрос о проекте' : 'Задача для планировщика'}
           aria-label={mode === 'ask' ? 'Вопрос о проекте' : 'Задача для планировщика'}
           disabled={pending}
+          rows={1}
+          style={{ maxHeight: MAX_INPUT_HEIGHT, resize: 'none', minHeight: '100px' }}
         />
         <button type="submit" disabled={pending || draft.trim().length === 0}>
           {mode === 'ask' ? 'Спросить' : 'Составить план'}
