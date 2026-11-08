@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type {
   Being,
-  Classification,
+  Capability,
   Component,
   DependencyGraph,
   EpistemicVerdict,
@@ -34,7 +34,8 @@ export type EmitInput = {
   graph: DependencyGraph;
   representations: Map<string, FileRepresentation>;
   verdicts: Map<string, EpistemicVerdict>;
-  classification: Classification;
+  /** Словарь возможностей: он задаёт категории публикации. */
+  capabilities: Capability[];
   metrics: ClaimMetrics;
   /** Свёртки групп: из них берутся описания категорий. */
   synthesis: SynthesisNode[];
@@ -89,7 +90,7 @@ export function emitRepresentation(input: EmitInput): EmitResult {
   const payload = renderDocumentation({
     documented,
     graph: input.graph,
-    classification: input.classification,
+    capabilities: input.capabilities,
     metrics: input.metrics,
     representations: input.representations,
     verdicts: input.verdicts,
@@ -113,7 +114,7 @@ export function emitRepresentation(input: EmitInput): EmitResult {
     rootDir: outputRoot,
     documentPath,
     pages: documented.length,
-    groups: input.classification.groups.length,
+    groups: input.capabilities.length,
     updated,
   };
 }

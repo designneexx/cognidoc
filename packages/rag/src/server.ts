@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Instructions } from '@cognidoc/apply';
 import express from 'express';
+import type { ChatEvent } from './chat/events';
 import { log } from './logger';
 import { askRequestSchema, planRequestSchema } from './schemas/routing';
 import { createWiki } from './wiki';
@@ -8,6 +9,12 @@ import { createWiki } from './wiki';
 /**
  * HTTP-обёртка над Вики. Фронт ходит сюда через прокси dev-сервера Vite,
  * поэтому CORS не нужен: для браузера это один origin.
+ *
+ * Роут разговора один, и он потоковый. Прежде их было два — готовый ответ
+ * и разбор, — и это разделение протекало в интерфейс: человек должен был
+ * заранее решить, нужен ли ему «углублённый» ответ, хотя решение зависит
+ * от вопроса, а не от намерения. Теперь режим выбирает сам сервис по ходу
+ * дела, а клиент видит один поток событий.
  */
 
 const BODY_LIMIT = '1mb';
@@ -78,7 +85,15 @@ export async function startServer(projectDir: string, port: number): Promise<voi
     response.json(instructions);
   });
 
-  app.post('/api/ask', async (request, response) => {
+  /**
+   * Разговор потоком.
+   *
+   * SSE, а не обычный JSON: ответ приходит по мере написания, и на длинном
+   * вопросе его объём больше контекстного окна модели. Отдать это одним
+   * ответом значит держать клиента перед пустым экраном минуты и упереться
+   * в таймаут прокси. Событие — одна строка `data: {...}\n\n`.
+   */
+  app.post('/api/chat', async (request, response) => {
     const parsed = askRequestSchema.safeParse(request.body);
 
     if (!parsed.success) {
@@ -86,13 +101,48 @@ export async function startServer(projectDir: string, port: number): Promise<voi
       return;
     }
 
+    response.status(200);
+    response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    response.setHeader('Cache-Control', 'no-cache, no-transform');
+    response.setHeader('Connection', 'keep-alive');
+    // Прокси иначе буферизует поток, и клиент получит всё разом в конце.
+    response.setHeader('X-Accel-Buffering', 'no');
+    response.flushHeaders();
+
+    let alive = true;
+    const keepAlive = setInterval(() => {
+      if (!alive) return;
+      response.write(': keep-alive\n\n');
+    }, 15_000);
+
+    /**
+     * Обрыв клиента ловим на ответе, а не на запросе.
+     *
+     * У IncomingMessage событие 'close' наступает, когда дочитано тело запроса,
+     * то есть сразу после разбора JSON. Подписавшись на него, поток гас бы
+     * до первого слова, а соединение висело бы до таймаута.
+     */
+    response.on('close', () => {
+      alive = false;
+      clearInterval(keepAlive);
+    });
+
+    const send = (event: ChatEvent): void => {
+      if (alive && !response.writableEnded) response.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+
     try {
-      const result = await wiki.ask(parsed.data.question, parsed.data.history);
-      response.json(result);
+      await wiki.chat(parsed.data.question, send, {
+        ...(parsed.data.history ? { history: parsed.data.history } : {}),
+        isAlive: () => alive,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
       log.error(`Ответ не получен: ${message}`);
-      response.status(502).json({ error: message });
+      send({ type: 'error', message });
+    } finally {
+      clearInterval(keepAlive);
+      if (!response.writableEnded) response.end();
     }
   });
 

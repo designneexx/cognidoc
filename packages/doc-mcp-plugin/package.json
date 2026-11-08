@@ -1,0 +1,26 @@
+{
+  "name": "@cognidoc/doc-mcp",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "MCP-сервер: навигация по сгенерированной документации проекта без чтения исходников",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "cognidoc-doc-mcp": "./src/bin.ts"
+  },
+  "scripts": {
+    "serve": "tsx src/bin.ts",
+    "lint:check": "eslint src",
+    "lint:write": "eslint src --fix"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "pathe": "^2.0.3",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2"
+  }
+}

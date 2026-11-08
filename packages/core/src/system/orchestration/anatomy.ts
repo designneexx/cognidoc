@@ -34,6 +34,34 @@ export type AnatomyInput = {
 
 export type AnatomyResult = { accepted: number; rejected: number };
 
+/**
+ * Таблица стилей: читается, но на сущности не делится.
+ *
+ * Промпт требует «верхнеуровневые сущности, к которым можно обратиться
+ * снаружи». У CSS такого нет: `:root`, `body` и `.sidebar__search` — селекторы,
+ * а не то, что вызывают. Модель же применяла правило TS и к стилям, потому что
+ * другого у неё не было: на корпусе проекта это дало 46 узлов из 72 в категории
+ * «просмотр документации в веб-интерфейсе» — правила CSS вперемешку с хуками
+ * и компонентами. Формально не выдумка (селектор в файле есть, проверка строк
+ * проходит), но сущностями они не являются.
+ *
+ * Поэтому стили описываются как часть целиком: Инженер пишет назначение файла,
+ * Анатом к ним не ходит. Читать файл стилей по-прежнему полезно — теряется
+ * только разбиение, которое ничего не сообщало.
+ */
+const STYLE_EXTENSIONS = ['.css', '.scss', '.sass', '.less', '.styl'];
+
+export function isStyleSheet(relPath: string): boolean {
+  const lower = relPath.toLowerCase();
+
+  return STYLE_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+/** Часть состоит из одних стилей: разбирать на сущности нечего. */
+function isStyleOnly(relPaths: string[]): boolean {
+  return relPaths.length > 0 && relPaths.every(isStyleSheet);
+}
+
 /** Узел как утверждение: ровно то, что умеет проверять Критик. */
 function asClaim(node: EntityNode): Claim {
   return {
@@ -126,6 +154,18 @@ export async function runAnatomist(
     const what = representation.relPaths.join(', ');
     itemStarted(what);
     const startedAt = Date.now();
+
+    /**
+     * Стили не разбираются на сущности — см. `isStyleSheet`. Файл остаётся
+     * частью с описанием от Инженера, но без узлов: у таблицы стилей нет
+     * того, к чему обращаются снаружи.
+     */
+    if (isStyleOnly(representation.relPaths)) {
+      representation.nodes = [];
+      itemDone(what, Date.now() - startedAt, 'стили: без сущностей');
+
+      return 0;
+    }
 
     const answer = await consultOrFallback(
       ctx,

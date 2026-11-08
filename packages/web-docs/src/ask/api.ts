@@ -1,6 +1,10 @@
 /**
- * Клиент «Спроси Вики». Пути относительные: dev-сервер Vite проксирует /api
+ * Клиент планировщика. Пути относительные: dev-сервер Vite проксирует /api
  * на сервис @cognidoc/rag, поэтому для браузера это тот же origin.
+ *
+ * Разговор живёт отдельно, в `chat.ts`: у него поток событий, а у плана —
+ * один готовый объект. Объединять их значило бы тащить в тип плана поля,
+ * которых у него никогда не будет.
  */
 
 export type ChatRole = 'user' | 'assistant';
@@ -17,17 +21,6 @@ export type PlanResult = {
   summary: string;
   operations: PlanOperation[];
 };
-
-export type ChatMessage = {
-  readonly role: ChatRole;
-  readonly content: string;
-  /** Страницы, по которым отвечала Вики. Есть только у её реплик. */
-  readonly sources?: readonly string[];
-  /** Результат планировщика, если реплика содержит план. */
-  readonly plan?: PlanResult;
-};
-
-export type AskResult = { answer: string; sources: string[] };
 
 /** Сервис не поднят — это отдельный случай, и подсказка нужна конкретная. */
 function offlineMessage(): string {
@@ -64,27 +57,6 @@ async function post(url: string, payload: unknown): Promise<unknown> {
   }
 
   return response.json();
-}
-
-export async function askWiki(
-  question: string,
-  history: readonly ChatMessage[],
-): Promise<AskResult> {
-  const result = await post('/api/ask', {
-    question,
-    history: history.map((message) => ({ role: message.role, content: message.content })),
-  });
-
-  if (
-    !isRecord(result) ||
-    typeof result.answer !== 'string' ||
-    !Array.isArray(result.sources) ||
-    !result.sources.every((source: unknown) => typeof source === 'string')
-  ) {
-    throw new Error('Сервис вернул ответ Вики в неизвестном формате');
-  }
-
-  return { answer: result.answer, sources: result.sources as string[] };
 }
 
 export async function planTask(task: string): Promise<PlanResult> {

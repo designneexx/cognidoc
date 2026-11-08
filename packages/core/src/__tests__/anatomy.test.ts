@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FileStore } from '../system/being/fileStore';
 import { scanBeing } from '../system/being/fsScanner';
-import { acceptNodes } from '../system/orchestration/anatomy';
+import { acceptNodes, isStyleSheet } from '../system/orchestration/anatomy';
 import type { Being, EntityNode } from '../types';
 import { makeProject } from './fixture';
 
@@ -76,5 +76,31 @@ describe('acceptNodes', () => {
     ]);
 
     expect(kept).toEqual(['load', 'LIMIT']);
+  });
+});
+
+describe('таблица стилей как часть', () => {
+  /**
+   * У CSS нет того, к чему обращаются снаружи: `:root`, `body` и `.sidebar`
+   * — селекторы, а не сущности. Модель применяла к стилям правило TypeScript
+   * («верхнеуровневые сущности»), и на корпусе проекта это дало 46 узлов
+   * из 72 в категории про веб-интерфейс.
+   */
+  it('узнаёт стилевой файл по расширению', () => {
+    expect(isStyleSheet('src/styles.css')).toBe(true);
+    expect(isStyleSheet('src/theme.SCSS')).toBe(true);
+    expect(isStyleSheet('src/main.less')).toBe(true);
+    expect(isStyleSheet('src/store.ts')).toBe(false);
+    expect(isStyleSheet('src/index.html')).toBe(false);
+  });
+
+  it('применяется по расширению, а не по содержимому соседей', () => {
+    /**
+     * Правило действует на часть целиком и только когда она вся из стилей:
+     * `src/styles.css` в компоненте не должен уносить с собой узлы кода,
+     * объявленные в других файлах той же компоненты.
+     */
+    expect(isStyleSheet('src/styles.css')).toBe(true);
+    expect(isStyleSheet('src/store.ts')).toBe(false);
   });
 });

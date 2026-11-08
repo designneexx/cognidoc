@@ -116,12 +116,39 @@ const KEYWORDS = new Set([
  * Второе важно не меньше первого: вопросы приходят про `budget.record`
  * и `store.load`, а это методы, живущие с отступом внутри класса.
  */
+
+/** Модификаторы, которые могут стоять перед именем члена класса. */
+const MODIFIERS = '(?:(?:public|private|protected|static|readonly|abstract|async|get|set)\\s+)*';
+
+/** Имя: латиница, цифры, `$` и `_`. */
+const NAME = '([A-Za-z_$][\\w$]*)';
+
 const DECLARATION_PATTERNS: RegExp[] = [
   // TS/JS: export function|class|const|type|interface|enum
   /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:async\s+)?(?:function|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/,
   /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)/,
-  // Метод или поле класса: readonly? name( / name = / name:
-  /^\s{1,}(?:(?:public|private|protected|static|readonly|abstract|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*[(=:]/,
+
+  /**
+   * Метод класса: `load(a: string) {` или `load(): LoadedFile | null {`.
+   *
+   * Здесь нужны ДВА шаблона, и оба жёсткие по концу строки. Прежде стоял
+   * один мягкий: «отступ, имя, скобка». Он ловил и вызовы — `useScrollToNode(relPath, hash);`
+   * объявляло `useScrollToNode`, а проход по упоминаниям затем отбрасывал
+   * эту же строку как «объявление на своей строке». В результате у функции,
+   * которую действительно вызывают, было ноль мест использования: на корпусе
+   * проекта это 200 ложных объявлений из 4390, и граф категорий честно
+   * показывал у них пустые связи.
+   *
+   * Отличие объявления от вызова видно по хвосту строки, а не по началу:
+   * у метода после закрывающей скобки стоит тело `{` или тип возврата,
+   * а у вызова — точка с запятой сразу за скобкой, без типа.
+   */
+  new RegExp(`^\\s{1,}${MODIFIERS}${NAME}\\s*\\([^;]*\\)\\s*:\\s*[^;{]+[{;]\\s*$`),
+  new RegExp(`^\\s{1,}${MODIFIERS}${NAME}\\s*\\([^;]*\\)\\s*\\{\\s*$`),
+
+  // Поле класса: `name = ...` или `name: Type`.
+  new RegExp(`^\\s{1,}${MODIFIERS}${NAME}\\s*[=:]`),
+
   // Python / Ruby
   /^\s*(?:async\s+)?def\s+([A-Za-z_][\w]*)/,
   // Go / Rust / C#-подобное

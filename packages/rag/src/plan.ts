@@ -1,7 +1,8 @@
 import { instructionsSchema, type Instructions } from '@cognidoc/apply';
 import type { RagConfig } from './config';
-import type { CorpusPage } from './corpus';
+import type { CorpusSource } from './corpus/load';
 import type { Llm } from './llm';
+import { lexicalScores } from './retrieve/lexical';
 
 /**
  * Составление инструкций над проектом.
@@ -40,7 +41,7 @@ const SYSTEM = [
   '- соблюдай стиль и соглашения, видимые в показанных исходниках.',
 ].join('\n');
 
-function renderSources(pages: CorpusPage[], budget: number): string {
+function renderSources(pages: { path: string; raw?: string }[], budget: number): string {
   const parts: string[] = [];
   let left = budget;
 
@@ -78,11 +79,24 @@ function parseInstructions(raw: string): Instructions {
 
 export async function buildPlan(params: {
   task: string;
-  pages: CorpusPage[];
+  source: CorpusSource;
   inventory: string;
   llm: Llm;
   config: RagConfig;
 }): Promise<Instructions> {
+  /**
+   * Исходники отбираются по задаче, а не берутся все подряд.
+   *
+   * Прежде сюда шли все 133 страницы, и `renderSources` набивала бюджет
+   * подряд: планировщик видел первые двадцать файлов в порядке вставки,
+   * а не те, что относятся к делу. Он справлялся вопреки отбору, а не
+   * благодаря ему, и любая правка в конце списка оставалась без контекста.
+   */
+  const selected = lexicalScores(params.task, params.source.pages)
+    .filter((item) => item.page.kind === 'page')
+    .slice(0, params.config.planPages)
+    .map((item) => item.page);
+
   const budget = Math.max(params.config.contextCharBudget - params.inventory.length, 4_000);
 
   const raw = await params.llm.complete({
@@ -100,7 +114,7 @@ export async function buildPlan(params: {
           '',
           'ИСХОДНИКИ ОТОБРАННЫХ ЧАСТЕЙ:',
           '',
-          renderSources(params.pages, budget),
+          renderSources(selected, budget),
         ].join('\n'),
       },
     ],

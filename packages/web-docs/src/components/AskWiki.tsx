@@ -1,94 +1,65 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
-import { askWiki, planTask, type ChatMessage, type PlanResult } from '../ask/api';
-import { findPage, routeOf } from '../docs/doc';
-import { MarkdownView } from './MarkdownView';
+import { planTask } from '../ask/api';
+import { runChat, type ChatEvent, type ChatUsage, type Hit, type MissingItem } from '../ask/chat';
+import type { ChatTurn, ProcLine, Process } from '../ask/turn';
 
-const EXAMPLES = [
-  'С чего начать чтение этого проекта?',
-  'Как система защищается от того, что модель выдумает факт?',
-  'Что произойдёт, если разбор одного файла провалится?',
-];
+import { Bubble, Intro, MODE_LABELS, MODE_PLACEHOLDERS, type Mode } from './AskParts';
 
+/** Поле ввода растёт под текст до этого предела, дальше прокручивается. */
 const MAX_INPUT_HEIGHT = 160;
 
-type Mode = 'ask' | 'plan';
+/**
+ * Как часто обновлять текст на экране.
+ *
+ * Поток приходит десятками кусков в секунду, и перерисовка markdown на каждый
+ * кусок — это десятки полных разборов документа в секунду: браузер начинает
+ * дёргаться ровно там, где должен выглядеть живым. Собираем дельты в буфер
+ * и показываем раз в этот интервал; по завершении — точный финальный текст.
+ */
+const FLUSH_MS = 100;
 
-/** Источники кликабельны: ответ без возможности проверить его — половина ответа. */
-function Sources({ paths }: { paths: readonly string[] }) {
-  if (paths.length === 0) return null;
+type Thread = ChatTurn[];
 
-  return (
-    <p className="ask__sources">
-      {paths.map((path) => (
-        <Link key={path} to={routeOf(path)} className="ask__source" title={path}>
-          {findPage(path)?.name ?? path}
-        </Link>
-      ))}
-    </p>
-  );
+function pushLine(process: Process, line: ProcLine): Process {
+  // Одинаковые подряд идущие «читаю» сливаются в одну строку: иначе на разделе
+  // из десяти единиц панель превращается в столбик из десяти одинаковых строк.
+  const last = process.lines.at(-1);
+
+  if (line.kind === 'reading' && last?.kind === 'reading') {
+    const merged: ProcLine = {
+      kind: 'reading',
+      paths: [...new Set([...last.paths, ...line.paths])],
+      chars: last.chars + line.chars,
+    };
+
+    return { ...process, lines: [...process.lines.slice(0, -1), merged] };
+  }
+
+  return { ...process, lines: [...process.lines, line] };
 }
 
-function Plan({ plan }: { plan: PlanResult }) {
-  return (
-    <div>
-      <h3>Операции</h3>
-      {plan.operations.length === 0 ? (
-        <p>План не содержит операций.</p>
-      ) : (
-        <ol>
-          {plan.operations.map((operation, index) => (
-            <li key={index}>
-              <strong>{operation.op}</strong>: <code>{operation.target}</code>
-              {operation.reason ? ` — ${operation.reason}` : null}
-            </li>
-          ))}
-        </ol>
-      )}
-      <p>
-        Идентификатор плана: <code>{plan.id}</code>
-      </p>
-      <p>
-        Адрес полного плана: <code>{plan.url}</code>
-      </p>
-      <p>План хранится в памяти сервиса и исчезнет после его перезапуска.</p>
-    </div>
-  );
-}
+/** Стадии превращаются в одну строку «что происходит», а не в список. */
+function withStage(process: Process, note: string): Process {
+  const last = process.lines.at(-1);
 
-function Bubble({ message }: { message: ChatMessage }) {
-  return (
-    <div className={`ask__turn ask__turn--${message.role}`}>
-      <MarkdownView markdown={message.content} />
-      {message.plan ? <Plan plan={message.plan} /> : null}
-      <Sources paths={message.sources ?? []} />
-    </div>
-  );
-}
+  if (last?.kind === 'stage') {
+    return {
+      ...process,
+      lines: [...process.lines.slice(0, -1), { kind: 'stage', note, done: false }],
+    };
+  }
 
-function Intro({ onPick, pending }: { onPick: (question: string) => void; pending: boolean }) {
-  return (
-    <div className="ask__intro">
-      <p>Вики отвечает только по сгенерированному представлению проекта и ссылается на страницы.</p>
-      <ul className="ask__examples">
-        {EXAMPLES.map((example) => (
-          <li key={example}>
-            <button type="button" disabled={pending} onClick={() => onPick(example)}>
-              {example}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
+  return { ...pushLine(process, { kind: 'stage', note, done: false }) };
 }
 
 export function AskWiki() {
   const [mode, setMode] = useState<Mode>('ask');
-  const [threads, setThreads] = useState<Record<Mode, ChatMessage[]>>({ ask: [], plan: [] });
+  const [threads, setThreads] = useState<Record<Mode, Thread>>({ ask: [], plan: [] });
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(false);
+  const [openProcess, setOpenProcess] = useState<number | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const messages = threads[mode];
 
   useLayoutEffect(() => {
@@ -102,34 +73,199 @@ export function AskWiki() {
     input.style.overflowY = input.scrollHeight > MAX_INPUT_HEIGHT ? 'auto' : 'hidden';
   }, [draft]);
 
+  /** Правка последней реплики ассистента: поток дописывает её на месте. */
+  function updateLast(update: (message: ChatTurn) => ChatTurn): void {
+    setThreads((current) => {
+      const thread = current[mode];
+      const last = thread[thread.length - 1];
+      if (!last) return current;
+
+      return { ...current, [mode]: [...thread.slice(0, -1), update(last)] };
+    });
+  }
+
+  /**
+   * Обновление последней реплики по событию потока.
+   *
+   * Текст приходит кусками, и каждый кусок — это перерисовка ленты. Поэтому
+   * в состояние он попадает не сразу: буфер копится, `flush` сбрасывает его
+   * в состояние, а остальное — только счётчики.
+   */
+  function streamAnswer(
+    question: string,
+    history: { role: 'user' | 'assistant'; content: string }[],
+  ): Promise<void> {
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    let text = '';
+    let process: Process = { lines: [], working: true, error: false };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    /**
+     * Сброс в состояние.
+     *
+     * Прежде здесь стояла проверка `if (!dirty) return`, и `dirty` поднимался
+     * только приходом текста. События процесса — поиск, чтение, нехватка —
+     * звали flush напрямую, флаг был сброшен, и панель не обновлялась вовсе:
+     * читатель видел «Пишу ответ» и «идёт» уже после того, как ответ пришёл.
+     * Теперь flush пишет всегда, а троттлинг остаётся у текста.
+     */
+    const flush = (): void => {
+      timer = undefined;
+
+      updateLast((message) => ({ ...message, content: text, process, streaming: true }));
+    };
+
+    const schedule = (): void => {
+      if (timer !== undefined) return;
+
+      timer = setTimeout(flush, FLUSH_MS);
+    };
+
+    /** Завершение: снимает «идёт» со всех стадий, а не только с общей строки. */
+    const settle = (error: boolean): void => {
+      process = {
+        ...process,
+        working: false,
+        error,
+        lines: process.lines.map((line) =>
+          line.kind === 'stage' ? { ...line, done: true } : line,
+        ),
+      };
+    };
+
+    const commit = (extra: Partial<ChatTurn>): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+
+      updateLast((message) => ({ ...message, content: text, process, ...extra }));
+    };
+
+    const handle = (event: ChatEvent): void => {
+      if (event.type === 'delta') {
+        text += event.text;
+        schedule();
+        return;
+      }
+
+      if (event.type === 'stage') {
+        process = withStage(process, event.note);
+        flush();
+        return;
+      }
+
+      if (event.type === 'queries') {
+        // Запросы уже показаны строкой стадии «Ищу: …» — отдельного вида не надо.
+        return;
+      }
+
+      if (event.type === 'hits') {
+        const hits: Hit[] = event.hits;
+        process = pushLine(process, {
+          kind: 'search',
+          query: event.query,
+          scanned: event.scanned,
+          hits,
+        });
+        flush();
+        return;
+      }
+
+      if (event.type === 'reading') {
+        process = pushLine(process, {
+          kind: 'reading',
+          paths: [event.path],
+          chars: event.chars,
+        });
+        flush();
+        return;
+      }
+
+      if (event.type === 'missing') {
+        const items: MissingItem[] = event.items;
+        process = pushLine(process, { kind: 'missing', round: event.round, items });
+        flush();
+        return;
+      }
+
+      if (event.type === 'shape') {
+        const note =
+          event.kind === 'sections'
+            ? `Отвечаю по разделам${event.why ? `: ${event.why}` : ''}`
+            : '';
+        if (note) {
+          process = pushLine(process, { kind: 'shape', note });
+          flush();
+        }
+        return;
+      }
+
+      if (event.type === 'section' && event.phase === 'start') {
+        process = withStage(process, `Раздел: ${event.title}`);
+        flush();
+        return;
+      }
+
+      if (event.type === 'error') {
+        text = text || `⚠️ ${event.message}`;
+        settle(true);
+        commit({ streaming: false });
+        return;
+      }
+
+      if (event.type === 'done') {
+        const usage: ChatUsage = event.usage;
+        process = { ...process, usage };
+        settle(false);
+        commit({ sources: event.sources, streaming: false });
+      }
+    };
+
+    return runChat(question, history, handle, controller.signal)
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
+        text = text || `⚠️ ${message}`;
+        settle(true);
+        commit({ streaming: false });
+      })
+      .finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+        abortRef.current = null;
+      });
+  }
+
   async function send(question: string): Promise<void> {
     if (pending) return;
 
-    const asked: ChatMessage[] = [...messages, { role: 'user', content: question }];
+    const history = messages
+      .filter((message) => message.content.trim().length > 0)
+      .map((message) => ({ role: message.role, content: message.content }));
 
-    setThreads((current) => ({ ...current, [mode]: asked }));
+    setThreads((current) => ({
+      ...current,
+      [mode]: [
+        ...current[mode],
+        { role: 'user', content: question },
+        { role: 'assistant', content: '', streaming: mode !== 'plan' },
+      ],
+    }));
     setDraft('');
     setPending(true);
+    setOpenProcess(threads[mode].length + 1);
 
     try {
-      let reply: ChatMessage;
-
       if (mode === 'plan') {
         const plan = await planTask(question);
-        reply = { role: 'assistant', content: plan.summary, plan };
+        updateLast(() => ({ role: 'assistant', content: plan.summary, plan }));
       } else {
-        const result = await askWiki(question, messages);
-        reply = { role: 'assistant', content: result.answer, sources: result.sources };
+        await streamAnswer(question, history);
       }
-
-      setThreads((current) => ({ ...current, [mode]: [...asked, reply] }));
     } catch (error) {
       const text = error instanceof Error ? error.message : 'Неизвестная ошибка';
-      setThreads((current) => ({
-        ...current,
-        [mode]: [...asked, { role: 'assistant', content: `⚠️ ${text}` }],
-      }));
+      updateLast(() => ({ role: 'assistant', content: `⚠️ ${text}` }));
     } finally {
+      abortRef.current = null;
       setPending(false);
     }
   }
@@ -141,42 +277,48 @@ export function AskWiki() {
     if (question && !pending) void send(question);
   }
 
+  function stop(): void {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setPending(false);
+  }
+
+  function toggleProcess(index: number): void {
+    setOpenProcess((current) => (current === index ? null : index));
+  }
+
   return (
     <section className="ask">
-      <h1>{mode === 'ask' ? 'Спроси Вики' : 'Планировщик'}</h1>
+      <h1>{MODE_LABELS[mode]}</h1>
 
       <label>
         Режим:{' '}
         <select
           value={mode}
-          disabled={pending}
           onChange={(event) => {
             setMode(event.target.value as Mode);
             setDraft('');
           }}
         >
           <option value="ask">Спроси Вики</option>
-          <option value="plan">Планировщик</option>
+          <option value="plan">Планировщик правок</option>
         </select>
       </label>
 
       {messages.length === 0 ? (
-        mode === 'ask' ? (
-          <Intro onPick={(example) => void send(example)} pending={pending} />
-        ) : (
-          <p className="ask__intro">Опишите задачу, чтобы получить предлагаемый план изменений.</p>
-        )
+        <Intro mode={mode} onPick={(example) => void send(example)} pending={pending} />
       ) : null}
 
       <div className="ask__thread">
         {messages.map((message, index) => (
-          <Bubble key={index} message={message} />
+          <Bubble
+            key={index}
+            message={message}
+            processOpen={openProcess === index}
+            onToggleProcess={() => toggleProcess(index)}
+          />
         ))}
-        {pending ? (
-          <p className="ask__pending">
-            {mode === 'ask' ? 'Вики ищет нужные страницы…' : 'Планировщик составляет план…'}
-          </p>
-        ) : null}
+        {pending && mode === 'plan' ? <p className="ask__pending">Составляю план…</p> : null}
       </div>
 
       <form className="ask__form" onSubmit={onSubmit}>
@@ -185,15 +327,21 @@ export function AskWiki() {
           className="ask__input"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          placeholder={mode === 'ask' ? 'Вопрос о проекте' : 'Задача для планировщика'}
-          aria-label={mode === 'ask' ? 'Вопрос о проекте' : 'Задача для планировщика'}
+          placeholder={MODE_PLACEHOLDERS[mode]}
+          aria-label={MODE_PLACEHOLDERS[mode]}
           disabled={pending}
           rows={1}
           style={{ maxHeight: MAX_INPUT_HEIGHT, resize: 'none', minHeight: '100px' }}
         />
-        <button type="submit" disabled={pending || draft.trim().length === 0}>
-          {mode === 'ask' ? 'Спросить' : 'Составить план'}
-        </button>
+        {pending ? (
+          <button type="button" onClick={stop}>
+            Остановить
+          </button>
+        ) : (
+          <button type="submit" disabled={draft.trim().length === 0}>
+            {mode === 'plan' ? 'Составить план' : 'Спросить'}
+          </button>
+        )}
       </form>
     </section>
   );

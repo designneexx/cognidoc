@@ -75,9 +75,16 @@ describe('запись страниц: статус утверждения до�
       graph,
       representations: new Map([[component.id, representation]]),
       verdicts: new Map(),
-      classification: {
-        groups: [{ name: 'Ядро', rationale: 'единственная группа', componentIds: [component.id] }],
-      },
+      capabilities: [
+        {
+          id: 'core',
+          name: 'Ядро',
+          rationale: 'единственная группа',
+          aliases: [],
+          origin: 'final',
+          confidence: 0.9,
+        },
+      ],
       metrics: computeClaimMetrics(claims),
       synthesis: [],
       mainDocument: '# проект\n\nтекст главного документа',

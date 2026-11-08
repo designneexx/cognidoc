@@ -1,12 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import { computeClaimMetrics } from '../system/claims';
 import { buildDocumentation, type DocumentationInput } from '../system/emit/documentation';
-import type { Claim, ClaimStatus, Component, FileNode, FileRepresentation } from '../types';
+import type {
+  Capability,
+  Claim,
+  ClaimStatus,
+  Component,
+  EntityNode,
+  FileNode,
+  FileRepresentation,
+} from '../types';
 
 /**
  * Опубликованная документация проверяется по двум свойствам, которые нельзя
  * оставить на усмотрение генерации: навигация идёт по смысловым категориям,
  * а в публикацию попадает только то, что прошло проверку.
+ *
+ * Главное здесь — категория собирается из сущностей, а не из файлов. Настоящий
+ * проект это и показал: ярлык на файле означал, что все сущности файла получают
+ * один и тот же ярлык, хотя назначения у них разные. Поэтому тест на то, что
+ * сущности одной категории живут в разных файлах, а сущности одного файла —
+ * в разных категориях, важнее всех остальных.
  */
 
 function file(id: string, relPath: string): FileNode {
@@ -30,6 +44,35 @@ function claim(statement: string, status: ClaimStatus): Claim {
   };
 }
 
+function node(name: string, relPath: string, capabilities: string[]): EntityNode {
+  return {
+    name,
+    kind: 'функция',
+    description: `что делает ${name}`,
+    relPath,
+    fromLine: 1,
+    toLine: 3,
+    declaration: `function ${name}()`,
+    selfDescriptveness: 0.5,
+    dependencies: [],
+    dependents: [],
+    tags: [],
+    capabilities,
+  };
+}
+
+function capability(name: string, parent?: string): Capability {
+  return {
+    id: name.toLowerCase(),
+    name,
+    rationale: `признак «${name}»`,
+    aliases: [],
+    ...(parent ? { parent } : {}),
+    origin: 'final',
+    confidence: 0.8,
+  };
+}
+
 const CLAIMS = [
   claim('подтверждённое', 'supported'),
   claim('без свидетельств', 'insufficient_evidence'),
@@ -37,7 +80,11 @@ const CLAIMS = [
   claim('отвергнутое критиком', 'refuted'),
 ];
 
-function representation(componentId: string, claims: Claim[] = []): FileRepresentation {
+function representation(
+  componentId: string,
+  claims: Claim[] = [],
+  nodes: EntityNode[] = [],
+): FileRepresentation {
   return {
     componentId,
     relPaths: [],
@@ -48,6 +95,7 @@ function representation(componentId: string, claims: Claim[] = []): FileRepresen
     claims,
     confidence: 0.9,
     openQuestions: [],
+    nodes,
     resolved: [
       {
         question: 'как связано?',
@@ -67,7 +115,8 @@ function representation(componentId: string, claims: Claim[] = []): FileRepresen
   };
 }
 
-function makeInput(): DocumentationInput {
+/** Два файла: в auth.ts — вход и аудит, в db.ts — хранение и тоже аудит. */
+function makeInput(overrides: Partial<DocumentationInput> = {}): DocumentationInput {
   const auth = file('f1', 'src/auth.ts');
   const db = file('f2', 'src/db.ts');
 
@@ -84,13 +133,24 @@ function makeInput(): DocumentationInput {
       dependents: new Map([['f2', new Set(['f1'])]]),
       externals: new Map(),
     },
-    classification: {
-      groups: [{ name: 'Доступ', rationale: 'вход в систему', componentIds: ['c1'] }],
-    },
+    capabilities: [capability('Доступ'), capability('Хранение'), capability('Аудит')],
     metrics: computeClaimMetrics(CLAIMS),
     representations: new Map([
-      ['c1', representation('c1', CLAIMS)],
-      ['c2', representation('c2')],
+      [
+        'c1',
+        representation('c1', CLAIMS, [
+          node('authenticate', 'src/auth.ts', ['Доступ']),
+          node('writeAudit', 'src/auth.ts', ['Аудит']),
+        ]),
+      ],
+      [
+        'c2',
+        representation(
+          'c2',
+          [],
+          [node('load', 'src/db.ts', ['Хранение']), node('logChange', 'src/db.ts', ['Аудит'])],
+        ),
+      ],
     ]),
     verdicts: new Map([
       [
@@ -115,88 +175,104 @@ function makeInput(): DocumentationInput {
     overview: '# обзор',
     projectName: 'Проект',
     purpose: 'зачем он',
+    ...overrides,
   };
 }
 
 describe('опубликованная документация', () => {
-  it('группирует части по смыслу, а не по каталогам', () => {
-    const groups = buildDocumentation(makeInput()).categories;
-
-    expect(groups[0]?.name).toBe('Доступ');
-    expect(groups[0]?.rationale).toBe('вход в систему');
-    expect(groups[0]?.parts).toEqual(['src/auth.ts']);
-  });
-
-  it('не теряет часть, которой не досталось категории', () => {
-    const other = buildDocumentation(makeInput()).categories.find(
-      (group) => group.name === 'Прочее',
+  it('собирает категорию из сущностей разных файлов', () => {
+    const audit = buildDocumentation(makeInput()).categories.find(
+      (category) => category.name === 'Аудит',
     );
 
+    expect(audit?.nodes.map((item) => item.name).sort()).toEqual(['logChange', 'writeAudit']);
+    expect(audit?.parts).toEqual(['src/auth.ts', 'src/db.ts']);
+  });
+
+  it('даёт одному файлу столько категорий, сколько назначений у его сущностей', () => {
+    const doc = buildDocumentation(makeInput());
+
+    expect(doc.pages['src/auth.ts']?.groups).toEqual(['Доступ', 'Аудит']);
+    expect([...(doc.pages['src/db.ts']?.groups ?? [])].sort()).toEqual(['Аудит', 'Хранение']);
+  });
+
+  it('не создаёт «Прочее», если каждая сущность нашла свою возможность', () => {
+    const other = buildDocumentation(makeInput()).categories.find(
+      (category) => category.name === 'Прочее',
+    );
+
+    expect(other).toBeUndefined();
+  });
+
+  it('не теряет сущность, которой не досталось возможности', () => {
+    const input = makeInput();
+    const representation = input.representations.get('c2')!;
+    representation.nodes = [...(representation.nodes ?? []), node('stray', 'src/db.ts', [])];
+
+    const other = buildDocumentation(input).categories.find((item) => item.name === 'Прочее');
+
+    expect(other?.nodes.map((item) => item.name)).toEqual(['stray']);
     expect(other?.parts).toEqual(['src/db.ts']);
   });
 
-  it('не двоит категорию, если Классификатор назвал её как служебную корзину', () => {
-    const input = makeInput();
-    input.classification = {
-      groups: [{ name: 'Прочее', rationale: 'так решил классификатор', componentIds: ['c1'] }],
-    };
+  it('не публикует возможность, у которой нет ни сущностей, ни подкатегорий', () => {
+    const input = makeInput({ capabilities: [capability('Доступ'), capability('Пустая')] });
 
-    const names = buildDocumentation(input).categories.map((group) => group.name);
+    const names = buildDocumentation(input).categories.map((category) => category.name);
 
-    expect(names).toEqual(['Прочее']);
+    expect(names).toContain('Доступ');
+    expect(names).not.toContain('Пустая');
   });
 
-  it('связывает вложенные категории в обе стороны и считает охват с потомками', () => {
-    const input = makeInput();
-    input.classification = {
-      groups: [
-        { name: 'Платформа', rationale: 'всё про инфраструктуру', componentIds: [] },
-        { name: 'Доступ', rationale: 'вход', parent: 'Платформа', componentIds: ['c1'] },
-      ],
-    };
+  it('держит объединяющую возможность через подкатегории и считает охват с потомками', () => {
+    const input = makeInput({
+      capabilities: [capability('Платформа'), capability('Доступ', 'Платформа')],
+    });
 
     const doc = buildDocumentation(input);
     const platform = doc.categories.find((item) => item.name === 'Платформа');
 
+    expect(platform?.nodes).toEqual([]);
     expect(platform?.children).toEqual(['Доступ']);
-    expect(platform?.parts).toEqual([]);
     expect(platform?.coveredParts).toEqual(['src/auth.ts']);
     expect(doc.roots).toContain('Платформа');
     expect(doc.roots).not.toContain('Доступ');
   });
 
-  it('допускает часть сразу в нескольких категориях', () => {
-    const input = makeInput();
-    input.classification = {
-      groups: [
-        { name: 'Доступ', rationale: 'вход', componentIds: ['c1'] },
-        { name: 'Хранение', rationale: 'данные', componentIds: ['c1', 'c2'] },
-      ],
-    };
+  it('оставляет без категории только тесты и конфиги, у которых нет сущностей', () => {
+    const readme = file('f3', 'esbuild.config.mjs');
+    const input = makeInput({
+      documented: [...makeInput().documented, readme],
+      componentByFile: new Map([
+        ...makeInput().componentByFile,
+        ['f3', { id: 'c3', fileIds: ['f3'], isCycle: false }],
+      ]),
+      fileById: new Map([...makeInput().fileById, ['f3', readme]]),
+    });
 
-    const doc = buildDocumentation(input);
+    const config = buildDocumentation(input).categories.find(
+      (category) => category.name === 'Конфигурация и сборка',
+    );
 
-    expect(doc.pages['src/auth.ts']?.groups).toEqual(['Доступ', 'Хранение']);
-    expect(doc.categories.find((item) => item.name === 'Хранение')?.parts).toEqual([
-      'src/auth.ts',
-      'src/db.ts',
-    ]);
+    expect(config?.parts).toEqual(['esbuild.config.mjs']);
+    expect(config?.nodes).toEqual([]);
   });
 
   it('берёт описание категории у Синтетика, а не выдумывает заново', () => {
-    const input = makeInput();
-    input.synthesis = [
-      {
-        id: 'n1',
-        groupName: 'Доступ',
-        level: 0,
-        title: 'Доступ',
-        summary: 'Отвечает за то, кого пускают в систему.',
-        keyPoints: ['проверяет учётные данные'],
-        constraints: ['не хранит пароли'],
-        coveredPaths: ['src/auth.ts'],
-      },
-    ];
+    const input = makeInput({
+      synthesis: [
+        {
+          id: 'n1',
+          groupName: 'Доступ',
+          level: 0,
+          title: 'Доступ',
+          summary: 'Отвечает за то, кого пускают в систему.',
+          keyPoints: ['проверяет учётные данные'],
+          constraints: ['не хранит пароли'],
+          coveredPaths: ['src/auth.ts'],
+        },
+      ],
+    });
 
     const access = buildDocumentation(input).categories.find((item) => item.name === 'Доступ');
 

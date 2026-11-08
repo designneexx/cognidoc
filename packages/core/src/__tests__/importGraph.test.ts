@@ -181,6 +181,67 @@ describe('buildDependencyGraph — другие языки', () => {
   });
 });
 
+describe('buildDependencyGraph — пакеты монорепо', () => {
+  /**
+   * Главная регрессия монорепо: `import { x } from '@cognidoc/apply'` —
+   * не внешняя зависимость, а соседний каталог с собственным манифестом.
+   * Прежде граф получал ноль межпакетных рёбер, и части одного проекта
+   * выглядели как отдельные программы.
+   */
+  it('разрешает импорт пакета через его манифест', () => {
+    const { depsOf } = build({
+      'packages/app/package.json': JSON.stringify({
+        name: '@acme/app',
+        main: 'src/index.ts',
+      }),
+      'packages/core/package.json': JSON.stringify({
+        name: '@acme/core',
+        main: 'src/index.ts',
+      }),
+      'packages/app/src/index.ts': `import { run } from '@acme/core';\nrun();`,
+      'packages/core/src/index.ts': 'export const run = () => {};',
+    });
+
+    expect(depsOf('packages/app/src/index.ts')).toEqual(['packages/core/src/index.ts']);
+  });
+
+  it('разрешает подпуть пакета', () => {
+    const { depsOf } = build({
+      'packages/core/package.json': JSON.stringify({ name: '@acme/core' }),
+      'packages/app/package.json': JSON.stringify({ name: '@acme/app' }),
+      'packages/app/main.ts': `import { util } from '@acme/core/utils';`,
+      'packages/core/utils.ts': 'export const util = 1;',
+    });
+
+    expect(depsOf('packages/app/main.ts')).toEqual(['packages/core/utils.ts']);
+  });
+
+  it('не делает пакет внешним, если манифест его объявляет', () => {
+    const { graph, being } = build({
+      'packages/core/package.json': JSON.stringify({ name: '@acme/core', main: 'index.ts' }),
+      'packages/core/index.ts': 'export const x = 1;',
+      'packages/app/main.ts': [
+        `import { x } from '@acme/core';`,
+        `import OpenAI from 'openai';`,
+      ].join('\n'),
+    });
+
+    const main = being.files.find((file) => file.relPath === 'packages/app/main.ts')!;
+    // Чужой модуль остался внешним, свой — нет.
+    expect(graph.externals.get(main.id)).toEqual(['openai']);
+  });
+
+  it('ищет в src, когда main указывает на ещё не собранный файл', () => {
+    const { depsOf } = build({
+      'packages/core/package.json': JSON.stringify({ name: '@acme/core', main: 'dist/index.js' }),
+      'packages/core/src/index.ts': 'export const x = 1;',
+      'packages/app/main.ts': `import { x } from '@acme/core';`,
+    });
+
+    expect(depsOf('packages/app/main.ts')).toEqual(['packages/core/src/index.ts']);
+  });
+});
+
 describe('extractImports', () => {
   const node = (relPath: string, ext: string): FileNode => ({
     id: 'x',

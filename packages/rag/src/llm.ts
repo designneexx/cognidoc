@@ -19,6 +19,15 @@ export type CompleteParams = {
 
 export interface Llm {
   complete(params: CompleteParams): Promise<string>;
+  /**
+   * Потоковый ответ: `onDelta` вызывается по мере поступления кусков.
+   *
+   * Нужен ровно там, где ответ больше, чем можно показать сразу: раздел
+   * углублённого разбора пишется минутами, и держать читателя перед пустым
+   * экраном всё это время — не то же самое, что показывать текст по мере
+   * написания.
+   */
+  stream(params: CompleteParams, onDelta: (text: string) => void): Promise<string>;
 }
 
 function isJsonModeRefusal(error: unknown): boolean {
@@ -96,6 +105,27 @@ export function createLlm(config: RagConfig): Llm {
         if (params.json && isJsonModeRefusal(error)) return call(params, false);
         throw error;
       }
+    },
+
+    async stream(params: CompleteParams, onDelta: (text: string) => void): Promise<string> {
+      const response = await client.chat.completions.create({
+        model: params.model,
+        messages: params.messages,
+        stream: true,
+        ...(params.json ? { response_format: { type: 'json_object' as const } } : {}),
+      });
+
+      let text = '';
+
+      for await (const chunk of response) {
+        const delta = chunk.choices[0]?.delta?.content ?? '';
+        if (!delta) continue;
+
+        text += delta;
+        onDelta(delta);
+      }
+
+      return text;
     },
   };
 }

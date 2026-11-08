@@ -47,6 +47,14 @@ export type InquiryInput = {
   component: Component;
   representation: FileRepresentation;
   questions: string[];
+  /**
+   * Адреса, названные тем, кто ставил вопросы: путь к файлу или имя сущности.
+   *
+   * Отдельно от текста вопроса, потому что природа другая: текст разбирается
+   * по словам, а это готовый ответ «куда смотреть». Материалы по ним
+   * собираются в первую очередь — они точнее любого совпадения по имени.
+   */
+  suggested?: string[];
   graph: DependencyGraph;
   fileById: Map<string, FileNode>;
   fileByPath: Map<string, FileNode>;
@@ -72,6 +80,32 @@ export function gatherMaterials(input: InquiryInput): InquiryMaterials {
   const seenExcerpt = new Set<string>();
 
   const names = new Set(input.questions.flatMap((question) => identifiersIn(question)));
+
+  /**
+   * Прямые адреса от того, кто ставил вопросы.
+   *
+   * Обрабатываются первыми и не считаются «неизвестными»: это не догадка
+   * по словам, а указание, где ответ. Если путь назван, но файла нет —
+   * он просто не даст выдержки, а не попадёт в список выдуманных имён.
+   */
+  for (const suggested of input.suggested ?? []) {
+    if (excerpts.length >= MAX_EXCERPTS) break;
+
+    const file = input.fileByPath.get(suggested);
+    if (!file || ownPaths.has(suggested)) continue;
+
+    const loaded = input.store.load(file);
+    if (!loaded) continue;
+
+    const excerpt = readAround(input, suggested, 1, 'указано в вопросе');
+    if (!excerpt) continue;
+
+    const key = `${excerpt.relPath}:${excerpt.fromLine}`;
+    if (seenExcerpt.has(key)) continue;
+    seenExcerpt.add(key);
+
+    excerpts.push(excerpt);
+  }
 
   for (const name of names) {
     const declarations = input.index.declarations.get(name);

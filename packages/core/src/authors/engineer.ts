@@ -37,7 +37,19 @@ const REPRESENTATION_SHAPE = S.object({
     }),
   ),
   confidence: S.number(0, 1, 'насколько уверенно ты понял этот код'),
-  openQuestions: S.array(S.string('что осталось непонятным именно в этом коде')),
+  openQuestions: S.array(
+    S.object({
+      question: S.string('что осталось непонятным именно в этом коде'),
+      /**
+       * Откуда это можно выяснить.
+       *
+       * Без адреса вопрос уходил Разрешителю как есть, и материалы под него
+       * собирались по соседям в графе — то есть наугад. С кандидатами поиск
+       * идёт точно, а выдуманный путь отбрасывается проверкой по проекту.
+       */
+      candidates: S.array(S.string('путь к файлу или сущности, где это выяснить')),
+    }),
+  ),
 });
 
 const SYSTEM = [
@@ -55,7 +67,27 @@ const SYSTEM = [
   '- не описывай то, чего в этом файле нет, даже если оно логично было бы;',
   '- confidence ставь честно. Низкая оценка запускает дополнительный разбор,',
   '  а завышенная просто проносит ошибку дальше по цепочке.',
+  '',
+  'Если тебе дали ОБЪЯВЛЕНИЯ ИЗ ЗАВИСИМОСТЕЙ — это точные сведения, добытые',
+  'из кода, а не догадка. Пользуйся ими вместо догадок о том, что делает чужая',
+  'функция: спросить больше не у кого, а здесь есть имя, файл и строки.',
+  '',
+  'openQuestions заполняй только тем, чего действительно нет в показанном.',
+  'В candidates укажи, откуда это можно выяснить: путь к файлу, который вызывается,',
+  'или где объявлена нужная сущность. Пустой список допустим, если адреса не видно.',
 ].join('\n');
+
+/** Объявление сущности, которую этот код использует. Добыто кодом, не моделью. */
+export type UsedDeclaration = {
+  /** Имя в коде: по нему модель отличает вызов от общего слова. */
+  name: string;
+  kind: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  /** Строка объявления как есть: видно сигнатуру и то, что это за сущность. */
+  declaration: string;
+};
 
 export type EngineerInput = {
   relPaths: string[];
@@ -64,6 +96,8 @@ export type EngineerInput = {
   source: string;
   chunkNote?: string;
   dependencies: { relPath: string; purpose: string }[];
+  /** Что объявлено в зависимостях: точнее, чем их назначение одной строкой. */
+  usedDeclarations?: UsedDeclaration[];
   externals: string[];
   guidingQuestions: string[];
 };
@@ -73,7 +107,9 @@ export const engineerSpec: AuthorSpec<
   Omit<FileRepresentation, 'componentId' | 'relPaths'>
 > = {
   role: AuthorRole.Engineer,
-  promptVersion: 'engineer.v1',
+  // v2: openQuestions стали объектами с кандидатами. Старые ответы из кэша
+  // несут строки и в новый код приходить не должны.
+  promptVersion: 'engineer.v2',
   system: SYSTEM,
   shape: REPRESENTATION_SHAPE,
   describe: (input) => input.relPaths.join(', ') + (input.chunkNote ? ' (часть)' : ''),
@@ -97,6 +133,25 @@ export const engineerSpec: AuthorSpec<
       parts.push('УЖЕ РАЗОБРАНО — то, от чего этот код зависит:');
       for (const dependency of input.dependencies) {
         parts.push(`- ${dependency.relPath}: ${dependency.purpose}`);
+      }
+      parts.push('');
+    }
+
+    /**
+     * Объявления из зависимостей.
+     *
+     * Это не пересказ и не сводка: имя, файл, строки и строка объявления,
+     * добытые разбором кода. Инженер видит, что `budget.record` — это метод
+     * с такими-то параметрами, и не додумывает его поведение. Спрашивать
+     * у него «что делает эта функция» больше не нужно — ответ уже здесь.
+     */
+    if (input.usedDeclarations && input.usedDeclarations.length > 0) {
+      parts.push('ОБЪЯВЛЕНИЯ ИЗ ЗАВИСИМОСТЕЙ — что именно ты вызываешь:');
+      for (const item of input.usedDeclarations) {
+        parts.push(
+          `- ${item.name} (${item.kind}) — ${item.relPath}:${item.fromLine}-${item.toLine}`,
+          `  ${item.declaration}`,
+        );
       }
       parts.push('');
     }
@@ -136,7 +191,7 @@ export const engineerMergeSpec: AuthorSpec<
   Omit<FileRepresentation, 'componentId' | 'relPaths'>
 > = {
   role: AuthorRole.Engineer,
-  promptVersion: 'engineer.merge.v1',
+  promptVersion: 'engineer.merge.v2',
   system: [
     'Ты программист-инженер. Файл был слишком велик и разобран по частям.',
     'Перед тобой представления частей одного и того же файла.',

@@ -1,17 +1,17 @@
 import type {
-  Claim,
-  Classification,
+  Capability,
   Component,
   DependencyGraph,
   EntityRelation,
   EpistemicVerdict,
-  Evidence,
   FileNode,
   FileRepresentation,
   SynthesisNode,
 } from '../../types';
-import { isEstablished, type ClaimMetrics } from '../claims';
-import { buildCategories, categoriesOfPart, rootCategories, type DocCategory } from './categories';
+import type { ClaimMetrics } from '../claims';
+import { nodeKey } from './capabilities';
+import { buildCategories, rootCategories, type CategoryNode, type DocCategory } from './categories';
+import { describePage } from './page';
 
 /**
  * SystemModel. Опубликованная документация как данные.
@@ -25,6 +25,10 @@ import { buildCategories, categoriesOfPart, rootCategories, type DocCategory } f
  * Сюда попадает только результат. Непроверенные утверждения, нерешённые
  * вопросы, замечания Критика и отчёт о работе авторов остаются в артефакте
  * прогона: читателю документации они неотличимы от знания, а значит вредны.
+ *
+ * Категории задаются возможностями, а не файлами: назначение сущности не
+ * совпадает с назначением файла, в котором она объявлена, — поэтому один файл
+ * попадает в столько категорий, сколько у его сущностей назначений.
  */
 
 export const DOCUMENTATION_FILE = 'documentation.json';
@@ -62,6 +66,15 @@ export type DocNode = {
   detail?: string;
   /** Метки назначения: по ним видно узлы со схожим функционалом. */
   tags: string[];
+  /** Возможности, которым служит сущность. По ним она попадает в категории. */
+  capabilities: string[];
+  /**
+   * Смысловое имя: что сущность делает, на языке читателя. В навигации
+   * показывается оно, а имя из кода — под ним, мелким шрифтом.
+   */
+  label?: string;
+  /** На чём держится отнесение к категории: путь, содержание или имя от модели. */
+  categoryBasis?: 'path' | 'content' | 'model' | 'insufficient';
   relPath: string;
   fromLine: number;
   toLine: number;
@@ -125,7 +138,8 @@ export type Documentation = {
 export type DocumentationInput = {
   documented: FileNode[];
   graph: DependencyGraph;
-  classification: Classification;
+  /** Словарь возможностей: он задаёт категории и признак объединения. */
+  capabilities: Capability[];
   metrics: ClaimMetrics;
   representations: Map<string, FileRepresentation>;
   verdicts: Map<string, EpistemicVerdict>;
@@ -140,124 +154,51 @@ export type DocumentationInput = {
   purpose: string;
 };
 
-function toEvidence(items: Evidence[]): DocEvidence[] {
-  return items.map((item) => ({
-    relPath: item.relPath,
-    fromLine: item.fromLine,
-    toLine: item.toLine,
-  }));
-}
-
-/** Только подтверждённое: опровергнутое и непроверенное в публикацию не идут. */
-function publishableClaims(claims: Claim[]): DocClaim[] {
-  return claims
-    .filter(isEstablished)
-    .map((claim) => ({ statement: claim.statement, evidence: toEvidence(claim.evidence) }));
-}
-
-function neighbours(
-  input: DocumentationInput,
-  file: FileNode,
-  direction: 'dependencies' | 'dependents',
-): DocNeighbour[] {
-  const byPath = new Map<string, string>();
-
-  for (const otherId of input.graph[direction].get(file.id) ?? []) {
-    const other = input.fileById.get(otherId);
-    if (!other || other.relPath === file.relPath) continue;
-
-    const component = input.componentByFile.get(otherId);
-    const representation = component ? input.representations.get(component.id) : undefined;
-    byPath.set(other.relPath, representation?.purpose ?? '');
-  }
-
-  return [...byPath]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([relPath, purpose]) => ({ relPath, purpose }));
-}
-
-function describePage(
-  input: DocumentationInput,
-  file: FileNode,
-  categories: DocCategory[],
-): DocPage {
-  const component = input.componentByFile.get(file.id);
-  const representation = component ? input.representations.get(component.id) : undefined;
-  const verdict = component ? input.verdicts.get(component.id) : undefined;
-  const answered = (representation?.resolved ?? []).filter((item) => item.answered);
-
-  return {
-    relPath: file.relPath,
-    name: file.name,
-    title: titleOf(representation, file),
-    groups: categoriesOfPart(categories, file.relPath),
-    kind: verdict?.kind ?? 'unknown',
-    layer: input.layerOfFile.get(file.id) ?? 0,
-    purpose: representation?.purpose ?? '',
-    responsibilities: representation?.responsibilities ?? [],
-    entities: representation?.entities ?? [],
-    nodes: (representation?.nodes ?? []).map((node) => ({ ...node, tags: node.tags ?? [] })),
-    whyDepends: representation?.whyDepends,
-    howUsed: representation?.howUsed,
-    whatPresupposed: representation?.whatPresupposed,
-    placement: verdict?.reason,
-    presupposes: verdict?.presupposes ?? [],
-    dependsOn: neighbours(input, file, 'dependencies'),
-    usedBy: neighbours(input, file, 'dependents'),
-    externals: input.graph.externals.get(file.id) ?? [],
-    claims: publishableClaims(representation?.claims ?? []),
-    connections: answered.map((item) => ({
-      question: item.question.replace(/\?+$/, ''),
-      answer: item.answer,
-      evidence: toEvidence(item.evidence),
+/** Все опубликованные сущности с адресами: из них собираются категории. */
+function categoryNodes(input: DocumentationInput): CategoryNode[] {
+  return [...input.representations.values()].flatMap((representation) =>
+    (representation.nodes ?? []).map((node) => ({
+      key: nodeKey(node),
+      name: node.name,
+      kind: node.kind,
+      description: node.description,
+      relPath: node.relPath,
+      fromLine: node.fromLine,
+      toLine: node.toLine,
+      tags: node.tags ?? [],
+      /**
+       * Здесь передаётся то, что назвала модель, — сырьё для классификации.
+       * Проверку оснований и итоговую категорию ставит buildCategories:
+       * классификация живёт в одной точке, иначе страница и навигация
+       * показали бы разные категории для одного узла.
+       */
+      capabilities: node.capabilities ?? [],
+      ...(node.label ? { label: node.label } : {}),
     })),
-    cycleWith:
-      component?.isCycle === true
-        ? (representation?.relPaths ?? []).filter((relPath) => relPath !== file.relPath)
-        : [],
-  };
-}
-
-/**
- * Имя части с проверкой на вменяемость.
- *
- * Модель иногда отвечает на «как называется» целым предложением. В подписи
- * меню это ломает вёрстку и перестаёт быть именем, поэтому слишком длинный
- * ответ отбрасывается в пользу имени файла: хуже читается, но честно
- * выглядит как адрес, а не притворяется названием.
- */
-const TITLE_LIMIT = 70;
-
-function titleOf(representation: FileRepresentation | undefined, file: FileNode): string {
-  const title = representation?.title?.trim() ?? '';
-
-  return title.length > 0 && title.length <= TITLE_LIMIT ? title : file.name;
-}
-
-/** Пути всех файлов компоненты: категории собираются из файлов, не из id. */
-function pathsByComponent(input: DocumentationInput): Map<string, string[]> {
-  const paths = new Map<string, string[]>();
-
-  for (const file of input.documented) {
-    const component = input.componentByFile.get(file.id);
-    if (!component) continue;
-
-    paths.set(component.id, [...(paths.get(component.id) ?? []), file.relPath]);
-  }
-
-  return paths;
+  );
 }
 
 export function buildDocumentation(input: DocumentationInput): Documentation {
   const categories = buildCategories({
-    classification: input.classification,
+    capabilities: input.capabilities,
+    nodes: categoryNodes(input),
     synthesis: input.synthesis,
-    pathsOfComponent: pathsByComponent(input),
     allParts: input.documented.map((file) => file.relPath),
   });
 
   const pages = input.documented
-    .map((file) => describePage(input, file, categories))
+    .map((file) =>
+      describePage({
+        file,
+        graph: input.graph,
+        representations: input.representations,
+        verdicts: input.verdicts,
+        componentByFile: input.componentByFile,
+        fileById: input.fileById,
+        layerOfFile: input.layerOfFile,
+        categories,
+      }),
+    )
     .sort((left, right) => left.layer - right.layer || left.relPath.localeCompare(right.relPath));
 
   return {

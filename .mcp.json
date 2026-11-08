@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "cognidoc-docs": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["tsx", "packages/doc-mcp-plugin/src/bin.ts"]
+    }
+  }
+}

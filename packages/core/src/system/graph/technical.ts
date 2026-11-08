@@ -19,6 +19,19 @@ export type ClassifiableItem = { componentId: string; relPaths: string[] };
 export const TEST_CATEGORY = 'Тесты';
 export const BUILD_CATEGORY = 'Конфигурация и сборка';
 
+/**
+ * Служебные группы, которые может получить отдельная сущность.
+ *
+ * Отдельный список нужен классификатору: он отличает служебное отнесение
+ * от продуктовой возможности по имени, а не по догадке. Имя, которого нет
+ * ни здесь, ни в словаре возможностей, не должно существовать вовсе.
+ */
+export const TECHNICAL_CATEGORIES: readonly string[] = [TEST_CATEGORY, BUILD_CATEGORY];
+
+export function isTechnicalCategory(name: string): boolean {
+  return TECHNICAL_CATEGORIES.includes(name);
+}
+
 const TEST_MARKERS = ['__tests__', '.test.', '.spec.', '/tests/'];
 const BUILD_MARKERS = [
   'esbuild.config',

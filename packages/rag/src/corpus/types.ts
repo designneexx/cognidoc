@@ -1,0 +1,123 @@
+/**
+ * Форма опубликованной документации и страницы корпуса.
+ *
+ * Типы повторяют `documentation.json` один в один, но без обязательности:
+ * корпус читает файл, который пишет другой пакет, и жёсткая схема здесь
+ * означала бы падение на первой же добавленной возможности core. Отсутствие
+ * поля — не ошибка чтения, а «этого ещё нет».
+ */
+
+export type Usage = { relPath: string; line: number; text: string };
+
+/** Направленная связь между сущностями с участком кода, подтверждающим её. */
+export type EntityRelation = {
+  name: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  usages?: Usage[];
+  description?: string;
+  declaration?: string;
+  selfDescriptveness?: number;
+};
+
+export type RawNode = {
+  name: string;
+  kind: string;
+  description: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  declaration?: string;
+  selfDescriptveness?: number;
+  dependencies?: EntityRelation[];
+  dependents?: EntityRelation[];
+  usages?: Usage[];
+  detail?: string;
+  tags?: string[];
+  /** Возможности системы: по ним находятся неявные связи между частями. */
+  capabilities?: string[];
+};
+
+export type Neighbour = { relPath: string; purpose: string };
+
+export type RawPage = {
+  relPath: string;
+  name?: string;
+  title?: string;
+  groups?: string[];
+  kind?: string;
+  layer?: number;
+  purpose?: string;
+  responsibilities?: string[];
+  entities?: string[];
+  placement?: string;
+  whyDepends?: string;
+  howUsed?: string;
+  whatPresupposed?: string;
+  dependsOn?: Neighbour[];
+  usedBy?: Neighbour[];
+  externals?: string[];
+  claims?: {
+    statement: string;
+    evidence: { relPath: string; fromLine: number; toLine: number }[];
+  }[];
+  connections?: { question: string; answer: string }[];
+  nodes?: RawNode[];
+};
+
+export type RawCategory = {
+  name: string;
+  rationale?: string;
+  parent?: string;
+  children?: string[];
+  summary?: string;
+  keyPoints?: string[];
+  constraints?: string[];
+  parts?: string[];
+  coveredParts?: string[];
+  /** Сущности возможности. Категория задаётся ими, а не файлами. */
+  nodes?: { key?: string; name: string; relPath: string; fromLine?: number; toLine?: number }[];
+};
+
+export type RawDocumentation = {
+  project: string;
+  purpose?: string;
+  overview?: string;
+  categories?: RawCategory[];
+  pages: Record<string, RawPage>;
+};
+
+/**
+ * Единица корпуса — то, что читатель может открыть: часть системы,
+ * возможность или обзор.
+ *
+ * Часть остаётся главной единицей, потому что она привязана к файлу и к
+ * строкам. Возможность нужна отдельно: вопрос «что у нас отвечает за X»
+ * чаще относится к назначению, чем к конкретному файлу, и готовый ответ
+ * на него уже написан Синтетиком.
+ */
+export type CorpusPage = {
+  /** Путь исходника или `возможность: Имя`. Он же идентификатор. */
+  readonly path: string;
+  readonly title: string;
+  /** Строка для оглавления: назначение, а не пересказ. */
+  readonly summary: string;
+  /** Полный текст для ответчика. */
+  readonly text: string;
+  /**
+   * Короткое описание: назначение, возможности и перечень сущностей с одной
+   * строкой смысла. Полный текст нужен, чтобы ответить; краткий — чтобы
+   * упомянуть. В быстром режиме подробно показываются единицы, а остальные
+   * присутствуют кратко, иначе один вопрос стоит 90 тыс. знаков контекста.
+   */
+  readonly brief: string;
+  /** Исходник читается лениво: в контекст попадают единицы, а корпус — весь. */
+  readonly raw?: string;
+  readonly nodes: RawNode[];
+  /** Возможности, которым служит эта единица корпуса. */
+  readonly capabilities: string[];
+  readonly kind: CorpusKind;
+};
+
+export type CorpusKind = 'overview' | 'category' | 'page';

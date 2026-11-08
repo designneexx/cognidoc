@@ -75,6 +75,132 @@ function buildIndex(files: FileNode[]): Index {
   return { byPath, byDir };
 }
 
+// ───────────────────────────────────────────────── пакеты монорепо ──
+
+/**
+ * Пакеты внутри проекта.
+ *
+ * Монорепо — обычное дело, и до этой карты его части не были связаны вовсе:
+ * `import { x } from '@cognidoc/apply'` не относительный, от корня не
+ * разрешается, и уходил во внешние зависимости. На реальном проекте это
+ * означало НОЛЬ межпакетных рёбер из двух тысяч связей: документация
+ * описывала пять пакетов как пять несвязанных программ.
+ *
+ * Имя пакета берётся из его же манифеста, а не из `workspaces` корня: так
+ * работает и npm, и pnpm, и lerna, и nx — схема не зависит от инструмента.
+ * Манифест, у которого нет `name`, пакетом не считается (это, например,
+ * `package.json` рядом с набором конфигов).
+ */
+type PackageInfo = {
+  /** Каталог пакета от корня проекта. У корневого пакета — пустая строка. */
+  dir: string;
+  /** Точка входа, если манифест её объявляет. */
+  entry: string;
+};
+
+type PackageMap = Map<string, PackageInfo>;
+
+function entryOf(manifest: Record<string, unknown>): string {
+  const direct = [manifest.main, manifest.module, manifest.types, manifest.typings];
+  for (const value of direct) {
+    if (typeof value === 'string') return value.replace(/^\.\//, '');
+  }
+
+  const exportsField = manifest.exports;
+
+  if (typeof exportsField === 'string') return exportsField.replace(/^\.\//, '');
+
+  if (exportsField && typeof exportsField === 'object') {
+    const root = (exportsField as Record<string, unknown>)['.'];
+    if (typeof root === 'string') return root.replace(/^\.\//, '');
+
+    if (root && typeof root === 'object') {
+      const record = root as Record<string, unknown>;
+      for (const key of ['types', 'import', 'require', 'default']) {
+        const value = record[key];
+        if (typeof value === 'string') return value.replace(/^\.\//, '');
+      }
+    }
+  }
+
+  return '';
+}
+
+function readPackage(content: string): { name: string; info: PackageInfo } | undefined {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return undefined;
+  }
+
+  if (!parsed || typeof parsed !== 'object') return undefined;
+
+  const manifest = parsed as Record<string, unknown>;
+  const name = manifest.name;
+
+  if (typeof name !== 'string' || !name.trim()) return undefined;
+
+  return { name: name.trim(), info: { dir: '', entry: entryOf(manifest) } };
+}
+
+function buildPackageMap(being: Being, store: FileStore): PackageMap {
+  const packages: PackageMap = new Map();
+
+  for (const file of being.files) {
+    if (file.name !== 'package.json') continue;
+
+    const loaded = store.load(file);
+    if (!loaded) continue;
+
+    const read = readPackage(loaded.content);
+    if (!read) continue;
+
+    packages.set(read.name, { ...read.info, dir: dirnameOf(file.relPath) });
+  }
+
+  return packages;
+}
+
+/** Имя пакета и остаток спецификатора: `@scope/pkg/deep/x` → `@scope/pkg` + `deep/x`. */
+function splitPackage(
+  specifier: string,
+  packages: PackageMap,
+): { info: PackageInfo; rest: string } | undefined {
+  const exact = packages.get(specifier);
+  if (exact) return { info: exact, rest: '' };
+
+  for (const [name, info] of packages) {
+    if (!specifier.startsWith(`${name}/`)) continue;
+
+    return { info, rest: specifier.slice(name.length + 1) };
+  }
+
+  return undefined;
+}
+
+/**
+ * Что имеется в виду под импортом пакета.
+ *
+ * Сначала объявленная точка входа, затем каталог с индексом в корне пакета,
+ * затем `src/`. Последнее — не догадка: так устроено большинство монорепо,
+ * где исходники лежат в подкаталоге, а `main` указывает на собранный файл,
+ * которого на диске ещё нет.
+ */
+function packageTargets(info: PackageInfo, rest: string): string[] {
+  const base = rest ? `${info.dir}/${rest}` : info.dir;
+
+  if (rest) return candidatesFor(normalize(base));
+
+  const roots = [base, `${base}/src`].filter((item) => item !== undefined);
+
+  return [
+    ...(info.entry ? candidatesFor(normalize(`${info.dir}/${info.entry}`)) : []),
+    ...roots.flatMap((root) => candidatesFor(normalize(root))),
+  ];
+}
+
 /** Кандидаты на один базовый путь: как есть, с расширениями, как каталог с индексом. */
 function candidatesFor(base: string): string[] {
   const candidates = [base];
@@ -97,6 +223,7 @@ function resolveOne(
   raw: RawImport,
   from: FileNode,
   index: Index,
+  packages: PackageMap,
 ): { fileIds: string[]; external: boolean } {
   const fromDir = dirnameOf(from.relPath);
 
@@ -116,7 +243,27 @@ function resolveOne(
     return { fileIds: [], external: false };
   }
 
-  // 2. Не относительный: возможно, это внутренний путь от корня исходников.
+  /**
+   * 2. Пакет монорепо.
+   *
+   * Проверяется до эвристик по пути: `@cognidoc/apply` — не «внешняя
+   * зависимость», это соседний каталог с собственным манифестом. Без этого
+   * шага части одного проекта выглядели как отдельные программы, и по карте
+   * связей от одной части нельзя было дойти до другой.
+   */
+  const pkg = splitPackage(raw.specifier, packages);
+  if (pkg) {
+    for (const candidate of packageTargets(pkg.info, pkg.rest)) {
+      const hit = index.byPath.get(candidate);
+      if (hit && hit.id !== from.id) return { fileIds: [hit.id], external: false };
+    }
+
+    // Свой же пакет, но файл не нашёлся: это не внешняя зависимость —
+    // ошибка в манифесте или в сборке, а не чужой модуль.
+    return { fileIds: [], external: false };
+  }
+
+  // 3. Не относительный и не пакет: возможно, это внутренний путь от корня исходников.
   //    Точки и обратные слэши приводим к слэшам — так java/c#/python
   //    попадают в ту же схему, что и остальные.
   const asPath = raw.specifier.replace(/[.\\]/g, '/').replace(/^\/+/, '');
@@ -128,7 +275,7 @@ function resolveOne(
     }
   }
 
-  // 3. Хвостовое совпадение: Go импортирует пакет вместе с доменом модуля
+  // 4. Хвостовое совпадение: Go импортирует пакет вместе с доменом модуля
   //    ("example.com/proj/internal/scan"), внутри проекта существует только хвост.
   const segments = asPath.split('/').filter(Boolean);
   for (let start = 1; start < segments.length; start++) {
@@ -156,11 +303,14 @@ export type GraphBuildResult = {
     edges: number;
     externalRefs: number;
     unresolvedRelative: number;
+    /** Сколько рёбер прошло через манифест пакета, а не через путь файла. */
+    packageEdges: number;
   };
 };
 
 export function buildDependencyGraph(being: Being, store: FileStore): GraphBuildResult {
   const index = buildIndex(being.files);
+  const packages = buildPackageMap(being, store);
 
   const edges: DependencyEdge[] = [];
   const dependencies = new Map<string, Set<string>>();
@@ -170,6 +320,7 @@ export function buildDependencyGraph(being: Being, store: FileStore): GraphBuild
   let filesParsed = 0;
   let externalRefs = 0;
   let unresolvedRelative = 0;
+  let packageEdges = 0;
 
   for (const file of being.files) {
     dependencies.set(file.id, new Set());
@@ -191,7 +342,7 @@ export function buildDependencyGraph(being: Being, store: FileStore): GraphBuild
     const externalList: string[] = [];
 
     for (const raw of imports) {
-      const resolved = resolveOne(raw, file, index);
+      const resolved = resolveOne(raw, file, index, packages);
 
       if (resolved.external) {
         externalRefs++;
@@ -211,6 +362,7 @@ export function buildDependencyGraph(being: Being, store: FileStore): GraphBuild
         edges.push({ from: file.id, to: targetId, specifier: raw.specifier });
         dependencies.get(file.id)!.add(targetId);
         dependents.get(targetId)!.add(file.id);
+        if (splitPackage(raw.specifier, packages)) packageEdges++;
       }
     }
 
@@ -219,6 +371,6 @@ export function buildDependencyGraph(being: Being, store: FileStore): GraphBuild
 
   return {
     graph: { edges, dependencies, dependents, externals },
-    stats: { filesParsed, edges: edges.length, externalRefs, unresolvedRelative },
+    stats: { filesParsed, edges: edges.length, externalRefs, unresolvedRelative, packageEdges },
   };
 }

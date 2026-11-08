@@ -20,7 +20,7 @@ vi.mock('../authors/architect', () => ({
   architectSketchSpec: 'sketch',
   architectFinalSpec: 'final',
 }));
-vi.mock('../authors/classifier', () => ({ classifierSpec: 'classifier' }));
+vi.mock('../authors/vocabulary', () => ({ vocabularySpec: 'vocabulary' }));
 vi.mock('../authors/curriculum', () => ({ curriculumSpec: 'curriculum' }));
 vi.mock('../authors/engineer', () => ({ engineerSpec: 'engineer', engineerMergeSpec: 'merge' }));
 vi.mock('../authors/epistemologist', () => ({ epistemologistSpec: 'epistemologist' }));
@@ -137,7 +137,8 @@ function representation(purpose: string, claims: unknown[] = [], openQuestions: 
     confidence: 0.9,
     responsibilities: [],
     claims,
-    openQuestions,
+    // Вопросы теперь приходят с кандидатами; фикстура передаёт их без адреса.
+    openQuestions: openQuestions.map((question) => ({ question, candidates: [] })),
   };
 }
 
@@ -250,6 +251,12 @@ describe('conduct', () => {
         };
       }
       if (spec === 'epistemologist') return { verdicts: [] };
+      if (spec === 'vocabulary')
+        return {
+          confirmed: [],
+          capabilities: [{ name: 'Код', rationale: 'общая работа', aliases: [] }],
+          dropped: [],
+        };
       throw new Error(`Неожиданный автор: ${spec}`);
     });
     mocks.checkEvidence.mockImplementation((claim) =>

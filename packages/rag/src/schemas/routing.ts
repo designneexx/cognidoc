@@ -11,12 +11,12 @@ export type Routing = z.infer<typeof routingSchema>;
 
 /** Запрос от фронта. Валидируется на границе: тело приходит из сети. */
 export const askRequestSchema = z.object({
-  question: z.string().min(1).max(2000),
+  question: z.string().min(1).max(120_000),
   history: z
     .array(
       z.object({
         role: z.enum(['user', 'assistant']),
-        content: z.string().max(20_000),
+        content: z.string().max(240_000),
       }),
     )
     .max(20)

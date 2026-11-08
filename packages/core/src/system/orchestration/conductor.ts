@@ -1,5 +1,4 @@
 import { architectFinalSpec, architectSketchSpec } from '../../authors/architect';
-import { classifierSpec } from '../../authors/classifier';
 import {
   checkEvidence,
   describeOutcomes,
@@ -8,7 +7,7 @@ import {
   type ClaimOutcome,
 } from '../../authors/critic';
 import { curriculumSpec } from '../../authors/curriculum';
-import { engineerMergeSpec, engineerSpec } from '../../authors/engineer';
+import { engineerMergeSpec, engineerSpec, type UsedDeclaration } from '../../authors/engineer';
 import { epistemologistSpec, type EpistemologistItem } from '../../authors/epistemologist';
 import { methodologistSpec } from '../../authors/methodologist';
 import { resolverSpec } from '../../authors/resolver';
@@ -33,12 +32,11 @@ import type {
 
 import { FileStore } from '../being/fileStore';
 import { scanBeing } from '../being/fsScanner';
-import { buildSymbolIndex } from '../being/symbolIndex';
+import { buildSymbolIndex, type SymbolIndex } from '../being/symbolIndex';
 import { computeClaimMetrics, describeMetrics, isEstablished } from '../claims';
 import { DOCUMENTATION_FILE, pageRoute } from '../emit/documentation';
 import { emitRepresentation } from '../emit/representation';
 import { buildDependencyGraph } from '../graph/importGraph';
-import { splitTechnical } from '../graph/technical';
 import { computeTopology, indexComponentsByFile } from '../graph/topology';
 import { Budget } from '../io/budget';
 import { Cache, RunArtifacts } from '../io/cache';
@@ -59,13 +57,12 @@ import {
   canAfford,
   selectClaimsForVerification,
   shouldEscalate,
-  targetGroupCount,
   type ClaimCandidate,
 } from './convergence';
 import { gatherMaterials } from './inquiry';
 import { runRoleAnalyst } from './roles';
-
 import { runPool, successes } from './scheduler';
+import { runVocabulary } from './vocabulary';
 
 /**
  * Дирижёр.
@@ -85,8 +82,11 @@ const EPISTEMOLOGIST_BATCH = 20;
  * Веса фаз для общего процента. Это не измерение, а порядок величин: разбор
  * по файлам и свёртка групп стоят почти всего прогона, остальное — доли.
  * Индекс в массиве равен номеру фазы.
+ *
+ * Фаза 8 — словарь возможностей: один вызов на весь проект, но вход у него
+ * большой (все отчёты), поэтому она тяжелее прежнего классификатора.
  */
-const PHASE_WEIGHTS = [1, 2, 1, 40, 12, 14, 16, 4, 2, 18, 3, 10, 2, 4, 1];
+const PHASE_WEIGHTS = [1, 2, 1, 40, 12, 14, 16, 5, 3, 18, 3, 10, 2, 4, 1];
 
 export type ConductorResult = {
   documentPath: string;
@@ -170,6 +170,19 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   const readable = (component: Component): boolean =>
     component.fileIds.some((id) => !fileById.get(id)?.isBinary);
 
+  /**
+   * Индекс идентификаторов строится здесь, а не в фазе 4, как было.
+   *
+   * Инженеру нужны объявления того, что он вызывает: без них он видит
+   * `budget.record(...)` и не знает ни сигнатуры, ни файла — отсюда
+   * и брались вопросы «что делает эта функция», хотя ответ лежал в коде.
+   * Стоит это одного прохода по уже прочитанному из кэша FileStore.
+   */
+  const symbolIndex = buildSymbolIndex(being, store, {
+    usageLimit: config.inquiryUsageLimit,
+  });
+  step(`индекс идентификаторов: ${symbolIndex.declarations.size} объявленных имён`);
+
   phase(3, 'Программист-инженер: разбор по слоям', topology.components.filter(readable).length);
   const representations = new Map<string, FileRepresentation>();
 
@@ -192,6 +205,7 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
           fileById,
           componentByFile,
           representations,
+          index: symbolIndex,
         });
         itemDone(
           what,
@@ -245,13 +259,6 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
 
   phase(4, 'Разрешитель: вопросы, оставшиеся после разбора', withQuestions.length);
   info(`вопросов без ответа: ${questionCount} у ${withQuestions.length} компонент`);
-
-  // Индекс строится всегда, а не только при наличии вопросов: на нём же
-  // работает поиск мест использования узлов в следующих фазах.
-  const symbolIndex = buildSymbolIndex(being, store, {
-    usageLimit: config.inquiryUsageLimit,
-  });
-  step(`индекс идентификаторов: ${symbolIndex.declarations.size} объявленных имён`);
 
   const fileByPath = new Map(being.files.map((file) => [file.relPath, file]));
 
@@ -326,7 +333,19 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   info(`вынесено вердиктов: ${verdicts.size}`);
   artifacts.write('06-epistemic', [...verdicts.values()]);
 
-  // ── Фаза 7. Аналитик роли: роль узлов и файла в системе ────────────────
+  // ── Фаза 7. Словарь возможностей: черновик и уточнение ────────────────
+  //
+  // Идёт до Аналитика роли намеренно: тот выбирает имя возможности из
+  // закрытого перечня, а не придумывает своё. Уточнение строится по отчётам
+  // Инженера — они к этому моменту готовы, — и делает это одним вызовом,
+  // поэтому в одном контексте видит все сто двадцать восемь назначений сразу.
+  // Теги же писались по одному файлу за вызов, и в проекте набралось 640
+  // различных написаний, из которых больше половины встречались один раз.
+  phase(7, 'Словарь возможностей: черновик и уточнение');
+  const vocabulary = await runVocabulary(ctx, { sketch, representations });
+  artifacts.write('07-vocabulary', vocabulary);
+
+  // ── Фаза 8. Аналитик роли: роль узлов и файла в системе ────────────────
   //
   // Идёт после Эпистемолога: ему нужен вердикт с presupposes, иначе раздел
   // «что предполагается знать» объяснять было бы нечем. Материал — места
@@ -334,7 +353,7 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
   const withNodes = [...representations.values()].filter(
     (item) => (item.nodes ?? []).length > 0,
   ).length;
-  phase(7, 'Аналитик роли: роль сущностей и файла', withNodes);
+  phase(8, 'Аналитик роли: роль сущностей и файла', withNodes);
   const roles = await runRoleAnalyst(ctx, {
     representations,
     verdicts,
@@ -343,44 +362,45 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
     graph,
     fileById,
     usageLimit: config.inquiryUsageLimit,
+    vocabulary,
   });
-  info(`описано сущностей: ${roles.described}, из них с метками: ${roles.tagged}`);
-
-  // ── Фаза 8. Классификатор: группы ──────────────────────────────────────
-  phase(8, 'Аналитик-классификатор: группировка');
-  const items = [...representations.values()].map((representation) => ({
-    componentId: representation.componentId,
-    relPaths: representation.relPaths,
-    purpose: representation.purpose,
-    kind: verdicts.get(representation.componentId)?.kind ?? 'mechanism',
-    primacy: verdicts.get(representation.componentId)?.primacy ?? 0.5,
-  }));
-
-  // Тесты и конфиги Классификатору не показываются: их роль видна из пути,
-  // а принуждение разложить их по ролям системы и порождает ложные отнесения.
-  const { functional, groups: technical } = splitTechnical(items);
-
-  const judged = await consult(ctx, classifierSpec, {
-    items: functional,
-    targetGroups: targetGroupCount(functional.length),
-  });
-
-  const classification = { groups: [...judged.groups, ...technical] };
+  const assigned = [...representations.values()]
+    .flatMap((item) => item.nodes ?? [])
+    .filter((node) => (node.capabilities ?? []).length > 0).length;
   info(
-    `групп: ${classification.groups.length} — ` +
-      classification.groups
-        .map((group) => `${group.name} (${group.componentIds.length})`)
-        .join(', '),
+    `описано сущностей: ${roles.described}, из них с метками: ${roles.tagged}, ` +
+      `с возможностью: ${assigned}`,
   );
-  artifacts.write('06-classification', classification);
+  artifacts.write(
+    '08-roles',
+    [...representations.values()].map((item) => ({
+      relPaths: item.relPaths,
+      nodes: (item.nodes ?? []).map((node) => ({
+        name: node.name,
+        tags: node.tags ?? [],
+        capabilities: node.capabilities ?? [],
+      })),
+    })),
+  );
 
-  // ── Фаза 9. Синтетик: иерархическая свёртка внутри групп ───────────────
-  phase(9, 'Аналитик-синтетик: свёртка групп', classification.groups.length);
-  const rootResults = await runPool(classification.groups, config.concurrency, (group) => {
-    const leaves: SynthesisPart[] = group.componentIds
-      .map((id) => representations.get(id))
-      .filter(
-        (representation): representation is FileRepresentation => representation !== undefined,
+  // ── Фаза 9. Синтетик: свёртка по возможностям ─────────────────────────
+  //
+  // Листья — не файлы, а отчёты тех частей, в которых есть узлы этой
+  // возможности. Один файл может принести свои отчёты сразу в несколько
+  // возможностей — именно этого и не хватало файловой навигации.
+  //
+  // Если в возможность попала одна часть — свёртки не будет вовсе, отчёт
+  // части и станет описанием. Поэтому число вызовов здесь меньше, чем
+  // прежде: у большинства возможностей источник в проекте не один.
+  const vocabularyWeight = vocabulary.length;
+  phase(9, 'Аналитик-синтетик: свёртка возможностей', vocabularyWeight);
+
+  const rootResults = await runPool(vocabulary, config.concurrency, (capability) => {
+    const leaves: SynthesisPart[] = [...representations.values()]
+      .filter((representation) =>
+        (representation.nodes ?? []).some((node) =>
+          (node.capabilities ?? []).includes(capability.name),
+        ),
       )
       .sort(
         (a, b) =>
@@ -399,7 +419,7 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
 
     return synthesizeGroup(
       ctx,
-      group.name,
+      capability.name,
       leaves,
       config.synthesisCharBudget,
       config.synthesisTolerance,
@@ -525,7 +545,7 @@ export async function conduct(rootDir: string, config: Config): Promise<Conducto
     graph,
     representations,
     verdicts,
-    classification,
+    capabilities: vocabulary,
     metrics,
     synthesis: roots,
     mainDocument,
@@ -564,7 +584,84 @@ type AnalysisDeps = {
   fileById: Map<string, FileNode>;
   componentByFile: Map<string, Component>;
   representations: Map<string, FileRepresentation>;
+  index: SymbolIndex;
 };
+
+/** Сколько объявлений зависимостей показывать Инженеру: контекст, а не справочник. */
+const USED_DECLARATIONS_LIMIT = 24;
+
+/**
+ * Что объявлено в файлах, которые разбираемый код импортирует.
+ *
+ * Добывается кодом: индекс уже знает имена и строки объявлений, граф — кто кого
+ * импортирует. Отсюда Инженер получает сигнатуру вызываемого вместо догадки
+ * о ней, и вопросов «что делает эта функция» становится меньше ещё до того,
+ * как их придётся разрешать отдельной фазой.
+ *
+ * Отбор намеренный: сначала то, что объявлено в прямых зависимостях, затем —
+ * остальное объявленное, что встретилось в коде. Порядок задан графом,
+ * а не алфавитом.
+ */
+function declarationsUsedBy(
+  nodes: FileNode[],
+  deps: AnalysisDeps,
+  limit: number,
+): UsedDeclaration[] {
+  const ownIds = new Set(nodes.map((node) => node.id));
+
+  const directTargets = new Set<string>();
+  for (const node of nodes) {
+    for (const targetId of deps.graph.dependencies.get(node.id) ?? []) {
+      if (!ownIds.has(targetId)) directTargets.add(targetId);
+    }
+  }
+
+  const result: UsedDeclaration[] = [];
+  const seen = new Set<string>();
+
+  for (const targetId of directTargets) {
+    const file = deps.fileById.get(targetId);
+    if (!file || file.isBinary) continue;
+
+    const loaded = deps.store.load(file);
+    if (!loaded) continue;
+
+    const lines = loaded.content.split('\n');
+
+    for (const [name, declarations] of deps.index.declarations) {
+      if (result.length >= limit) return result;
+
+      const here = declarations.find((item) => item.relPath === file.relPath);
+      if (!here || seen.has(`${file.relPath}:${here.line}:${name}`)) continue;
+
+      seen.add(`${file.relPath}:${here.line}:${name}`);
+      result.push({
+        name,
+        kind: kindOfDeclaration(here.text),
+        relPath: here.relPath,
+        fromLine: here.line,
+        toLine: here.line,
+        declaration: (lines[here.line - 1] ?? here.text).trim().slice(0, 160),
+      });
+    }
+  }
+
+  return result;
+}
+
+/** Вид объявления по строке: словарь нужен для чтения, не для логики. */
+function kindOfDeclaration(text: string): string {
+  const trimmed = text.trim();
+
+  if (/^(export\s+)?(default\s+)?(abstract\s+)?(async\s+)?function\b/.test(trimmed))
+    return 'функция';
+  if (/^(export\s+)?(default\s+)?(abstract\s+)?class\b/.test(trimmed)) return 'класс';
+  if (/^(export\s+)?(interface|type)\b/.test(trimmed)) return 'тип';
+  if (/^(export\s+)?(const|let|var)\b/.test(trimmed)) return 'значение';
+  if (/^\s*(def|func|fn)\b/.test(trimmed)) return 'функция';
+
+  return 'объявление';
+}
 
 async function analyseComponent(
   ctx: AuthorContext,
@@ -600,6 +697,8 @@ async function analyseComponent(
 
   const externals = [...new Set(nodes.flatMap((node) => deps.graph.externals.get(node.id) ?? []))];
 
+  const usedDeclarations = declarationsUsedBy(nodes, deps, USED_DECLARATIONS_LIMIT);
+
   // Куски: один файл целиком — один кусок, что и происходит в большинстве случаев.
   const pieces: { label: string; text: string }[] = [];
   for (const node of nodes) {
@@ -626,6 +725,7 @@ async function analyseComponent(
     relPaths,
     isCycle: component.isCycle,
     dependencies: dependencySummaries,
+    usedDeclarations,
     externals,
   };
 
@@ -684,7 +784,7 @@ async function analyseComponent(
           lineCount: loaded?.lineCount ?? 0,
           externals,
           reason: decision.reason,
-          previousQuestions: result.openQuestions,
+          previousQuestions: result.openQuestions.map((item) => item.question),
         },
         { questions: [], startWith: '', reason: '' },
       );
@@ -746,7 +846,21 @@ async function resolveQuestions(
     (candidate) => candidate.id === representation.componentId,
   );
 
-  const questions = representation.openQuestions.slice(0, ctx.config.resolveQuestionLimit);
+  /**
+   * Вопросы с кандидатами, проверенными по проекту.
+   *
+   * Выдуманный путь отбрасывается здесь же, как и любая ссылка на код:
+   * с ним Разрешитель пошёл бы читать несуществующий файл и вернулся
+   * с выдуманным ответом. Остаются только имена, которые в Бытии есть.
+   */
+  const questions = representation.openQuestions
+    .slice(0, ctx.config.resolveQuestionLimit)
+    .map((item) => ({
+      question: item.question,
+      candidates: (item.candidates ?? []).filter(
+        (candidate) => deps.fileByPath.has(candidate) || deps.index.declarations.has(candidate),
+      ),
+    }));
   const dropped = representation.openQuestions.length - questions.length;
 
   if (!component) {
@@ -761,7 +875,13 @@ async function resolveQuestions(
   const materials = gatherMaterials({
     component,
     representation,
-    questions,
+    questions: questions.map((item) => item.question),
+    /**
+     * Кандидаты идут отдельно от текста вопроса: индекс материалов строится
+     * по словам вопроса, а здесь — прямые адреса от того, кто эти вопросы
+     * поставил. Слить их в строку значило бы снова искать вслепую.
+     */
+    suggested: questions.flatMap((item) => item.candidates ?? []),
     graph: deps.graph,
     fileById: deps.fileById,
     fileByPath: deps.fileByPath,
@@ -791,7 +911,7 @@ async function resolveQuestions(
     {
       relPaths: representation.relPaths,
       purpose: representation.purpose,
-      questions,
+      questions: questions.map((item) => item.question),
       materials,
       source,
     },
@@ -826,9 +946,9 @@ async function resolveQuestions(
   });
 
   // Вопросы за пределами лимита тоже надо закрыть: иначе они молча исчезнут.
-  for (const question of representation.openQuestions.slice(questions.length)) {
+  for (const item of representation.openQuestions.slice(questions.length)) {
     answers.push({
-      question,
+      question: item.question,
       answered: false,
       answer:
         `Вопрос не разбирался: на файл разбирается не больше ` +

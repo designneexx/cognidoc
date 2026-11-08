@@ -18,6 +18,8 @@ export enum AuthorRole {
   Writer = 'writer',
   Anatomist = 'anatomist',
   RoleAnalyst = 'role-analyst',
+  /** Уточняет черновой перечень возможностей по отчётам Инженера. */
+  Vocabulary = 'vocabulary',
 }
 
 /**
@@ -45,6 +47,9 @@ const TIER_BY_ROLE: Record<AuthorRole, ModelTier> = {
   // Аналитик роли обобщает по всему файлу и по местам использования —
   // задача абстрагирующая, на быстрой модели вырождается в пересказ.
   [AuthorRole.RoleAnalyst]: 'heavy',
+  // Словарь по отчётам — одна задача на весь проект: свести 128 назначений
+  // в закрытый перечень. На быстрой модели синонимы снова расползутся.
+  [AuthorRole.Vocabulary]: 'heavy',
 };
 
 /**

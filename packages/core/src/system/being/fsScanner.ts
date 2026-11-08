@@ -119,12 +119,25 @@ const LOCK_FILES = new Set([
  * отдельно от lock-файлов пакетных менеджеров: те тоже не читаются, но по другой
  * причине — они машинные, а не транзиентные, и в репозитории лежат постоянно.
  */
+/**
+ * Временные файлы редакторов и резервные копии.
+ *
+ * `.bak` и родственные расширения попадают сюда не для аккуратности: в этом
+ * проекте `conductor.ts.bak` весил 13.7 тыс. токенов — больше любого живого
+ * файла. Такая копия описывалась как настоящая часть системы, попадала в
+ * навигацию и вытесняла из бюджета то, что действительно работает.
+ */
 function looksEditorArtifact(name: string): boolean {
   if (name.startsWith('.~lock.') && name.endsWith('#')) return true; // LibreOffice
   if (name.startsWith('~$')) return true; // Word, Excel
   if (name.startsWith('.#')) return true; // Emacs
-  return name.endsWith('.swp') || name.endsWith('~');
+  if (name.endsWith('.swp') || name.endsWith('~')) return true;
+
+  return BACKUP_ARTIFACTS.some((marker) => name.toLowerCase().endsWith(marker));
 }
+
+/** Хвосты имён, которые не бывают настоящими исходниками. */
+const BACKUP_ARTIFACTS = ['.bak', '.orig', '.rej', '.old', '.save', '.tmp'];
 
 /**
  * Секреты не попадают в LLM ни при каких условиях.

@@ -2,6 +2,7 @@ import { roleAnalystSpec } from '../../authors/roleAnalyst';
 import { consultOrFallback, type AuthorContext } from '../../authors/types';
 import type {
   Being,
+  Capability,
   DependencyGraph,
   EntityNode,
   EpistemicVerdict,
@@ -9,6 +10,7 @@ import type {
   FileRepresentation,
 } from '../../types';
 import type { SymbolIndex } from '../being/symbolIndex';
+import { acceptCapabilities } from '../emit/capabilities';
 import { dependenciesOf, dependentsOf, usagesOf } from '../graph/usages';
 import { itemDone, itemFailed, itemStarted } from '../io/logger';
 import { runPool } from './scheduler';
@@ -30,6 +32,8 @@ export type RolesInput = {
   graph: DependencyGraph;
   fileById: Map<string, FileNode>;
   usageLimit: number;
+  /** Закрытый перечень возможностей проекта. Узел выбирает имя из него. */
+  vocabulary: Capability[];
 };
 
 export type RolesResult = { described: number; tagged: number };
@@ -41,6 +45,33 @@ function normaliseTags(tags: string[]): string[] {
     .filter((tag) => tag.length > 1 && tag.length <= 40);
 
   return [...new Set(cleaned)].slice(0, 6);
+}
+
+/** Предел подписи: длинная строка ломает навигацию так же, как её отсутствие. */
+const LABEL_LIMIT = 70;
+
+/**
+ * Смысловое имя сущности.
+ *
+ * Модель иногда отвечает на «что делает» целым абзацем или, наоборот,
+ * повторяет имя из кода. Оба случая бесполезны в навигации: первое не
+ * помещается, второе не сообщает ничего нового. Поэтому длинное режется
+ * по границе слова, а совпавшее с именем в коде отбрасывается вовсе —
+ * читатель и так увидит исходное имя рядом.
+ */
+function normaliseLabel(label: string | undefined, name: string): string | undefined {
+  const text = (label ?? '').trim().replace(/\s+/g, ' ').replace(/[.;]$/, '');
+  if (text.length === 0) return undefined;
+
+  const lower = text.toLowerCase();
+  if (lower === name.toLowerCase()) return undefined;
+
+  if (text.length <= LABEL_LIMIT) return text;
+
+  const cut = text.slice(0, LABEL_LIMIT);
+  const space = cut.lastIndexOf(' ');
+
+  return `${space > LABEL_LIMIT / 2 ? cut.slice(0, space) : cut}…`;
 }
 
 function neighboursOf(
@@ -178,6 +209,10 @@ export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Pro
         dependents: neighboursOf(representation, input, 'dependents'),
         presupposes: verdict?.presupposes ?? [],
         placement: verdict?.reason ?? '',
+        capabilities: input.vocabulary.map((capability) => ({
+          name: capability.name,
+          rationale: capability.rationale,
+        })),
       },
       { nodes: [], whyDepends: '', howUsed: '', whatPresupposed: '' },
     );
@@ -192,6 +227,14 @@ export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Pro
 
       node.detail = enriched.detail;
       node.tags = normaliseTags(enriched.tags ?? []);
+      /**
+       * Имя не из словаря отбрасывается здесь, а не на фронте: сослаться на
+       * возможность, которой нет в перечне, некуда — страницы для неё не
+       * существует, и читатель увидел бы ярлык без перехода.
+       */
+      node.capabilities = acceptCapabilities(enriched.capabilities ?? [], input.vocabulary);
+      node.label = normaliseLabel(enriched.label, node.name);
+
       described++;
       if (node.tags.length > 0) tagged++;
     }

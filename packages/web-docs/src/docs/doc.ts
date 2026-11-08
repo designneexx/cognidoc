@@ -1,0 +1,165 @@
+/**
+ * Документация как данные.
+ *
+ * Единственный источник для всего приложения: core записывает один файл,
+ * фронт читает один файл. Markdown-страниц, относительных ссылок между ними
+ * и файлового дерева больше нет — вместе с ними нет и расхождения между тем,
+ * как документация разложена, и тем, как она устроена по смыслу.
+ */
+
+export type DocEvidence = { relPath: string; fromLine: number; toLine: number };
+export type DocClaim = { statement: string; evidence: DocEvidence[] };
+export type DocConnection = { question: string; answer: string; evidence: DocEvidence[] };
+export type DocNeighbour = { relPath: string; purpose: string };
+export type DocNode = {
+  name: string;
+  kind: string;
+  description: string;
+  /** Развёрнутое описание роли в системе. */
+  detail?: string;
+  /** Метки назначения: по ним видны узлы со схожим функционалом. */
+  tags: string[];
+  /**
+   * Возможности, которым служит сущность. Именно они, а не файл, задают
+   * категорию: у сущностей одного файла назначения бывают разные.
+   */
+  capabilities?: string[];
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  // new field
+  implementationDetails: string;
+  dependencies: EntityRelation[];
+  dependents: EntityRelation[];
+};
+
+export type EntityRelation = {
+  name: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  usages: { relPath: string; line: number; text: string }[];
+};
+
+export type DocPage = {
+  relPath: string;
+  name: string;
+  /** Человеческое имя части: «Автор-инженер», а не путь к файлу. */
+  title: string;
+  groups: string[];
+  kind: string;
+  layer: number;
+  purpose: string;
+  responsibilities: string[];
+  entities: string[];
+  nodes: DocNode[];
+  whyDepends?: string;
+  howUsed?: string;
+  whatPresupposed?: string;
+  placement?: string;
+  presupposes: string[];
+  dependsOn: DocNeighbour[];
+  usedBy: DocNeighbour[];
+  externals: string[];
+  claims: DocClaim[];
+  connections: DocConnection[];
+  cycleWith: string[];
+};
+
+/** Сущность в составе категории: адрес и назначение. */
+export type DocCategoryNode = {
+  key: string;
+  name: string;
+  kind: string;
+  description: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  tags: string[];
+  /** Смысловое имя: что сущность делает, на языке читателя. */
+  label?: string;
+  /** На чём держится отнесение к категории. */
+  basis?: 'path' | 'content' | 'insufficient';
+};
+
+export type DocCategory = {
+  name: string;
+  rationale: string;
+  parent?: string;
+  children: string[];
+  /** Описание категории, написанное Синтетиком при свёртке группы. */
+  summary: string;
+  keyPoints: string[];
+  /** Ограничения и риски возможности. */
+  constraints: string[];
+  /** Части, отнесённые непосредственно сюда. */
+  parts: string[];
+  /** Всё, что вошло в категорию, включая части подкатегорий. */
+  coveredParts: string[];
+  /** Сущности возможности: то, ради чего категория существует. */
+  nodes: DocCategoryNode[];
+};
+
+export type Documentation = {
+  project: string;
+  purpose: string;
+  generatedAt: string;
+  overview: string;
+  summary: { files: number; groups: number; layers: number; verifiedClaims: number };
+  categories: DocCategory[];
+  roots: string[];
+  pages: Record<string, DocPage>;
+};
+
+const LOADED = import.meta.glob('../../../../philosophy-represenation/documentation.json', {
+  import: 'default',
+  eager: true,
+}) as Record<string, Documentation>;
+
+/** Документации может не быть: проект ещё не разбирали. Это не ошибка. */
+export const DOC: Documentation | undefined = Object.values(LOADED)[0];
+
+console.log(LOADED);
+
+export function findPage(relPath: string): DocPage | undefined {
+  return DOC?.pages[relPath];
+}
+
+export function allPages(): DocPage[] {
+  return Object.values(DOC?.pages ?? {});
+}
+
+export function categoryRoute(name: string): string {
+  return `/category/${encodeURIComponent(name)}`;
+}
+
+export function findCategory(name: string): DocCategory | undefined {
+  return DOC?.categories.find((category) => category.name === name);
+}
+
+/** Подкатегории по имени родителя. */
+export function childrenOf(name?: string): DocCategory[] {
+  return (DOC?.categories ?? []).filter((category) => category.parent === name);
+}
+
+/** Якорь сущности на странице файла: по нему ведёт ссылка из навигации. */
+export function nodeAnchor(name: string): string {
+  return `node-${encodeURIComponent(name)}`;
+}
+
+export function routeOf(relPath: string): string {
+  return `/page/${encodeURIComponent(relPath)}`;
+}
+
+/** Человеческие имена ролей: kind приходит от Эпистемолога по-английски. */
+const KIND_LABELS: Record<string, string> = {
+  foundation: 'основание',
+  contract: 'контракт',
+  mechanism: 'механизм',
+  composition: 'сборка',
+  periphery: 'периферия',
+};
+
+export function kindLabel(kind: string): string {
+  return KIND_LABELS[kind] ?? kind;
+}

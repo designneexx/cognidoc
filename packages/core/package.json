@@ -27,7 +27,6 @@
     "dist"
   ],
   "dependencies": {
-    "@cognidoc/core": "^0.1.0",
     "openai": "^7.4.0",
     "uuid": "^14.0.1",
     "winston": "^3.17.0"

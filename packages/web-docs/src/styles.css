@@ -7,6 +7,13 @@
   --accent: #9a5b2c;
   --accent-soft: #f3e9e0;
   --code-bg: #f3f1ed;
+  /*
+   * Цвета связей на графе. Отдельно от акцента, потому что их три и они
+   * должны различаться между собой, а не с интерфейсом: акцент один,
+   * а направлений у связи два.
+   */
+  --edge-outer: #4a6fa5;
+  --edge-incoming: #2f7a52;
   --header-h: 52px;
   color-scheme: light;
 }
@@ -21,6 +28,9 @@
     --accent: #d99a63;
     --accent-soft: #2c2520;
     --code-bg: #26242b;
+    /* Те же смыслы, светлее: на тёмном фоне тёмно-синий не читается. */
+    --edge-outer: #7fa8d9;
+    --edge-incoming: #6cbb8e;
     color-scheme: dark;
   }
 }
@@ -133,6 +143,80 @@ pre {
 .sidebar__empty {
   color: var(--muted);
   font-size: 13px;
+}
+
+/* ─────────────────────────────────────────────── категории в сайдбаре ── */
+
+/*
+ * Плоский список: одна категория — одна страница. Прежде категория
+ * раскрывалась в десятки строк и вытесняла соседей из навигации, хотя
+ * дерева в данных нет. Сущности живут на странице категории.
+ */
+
+.sidebar__section + .sidebar__section {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar__heading {
+  margin: 0 0 6px;
+  padding: 0 10px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sidebar__categories {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.sidebar__category {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+
+.sidebar__category:hover {
+  background: var(--code-bg);
+}
+
+.sidebar__category.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sidebar__category-name {
+  flex: 1;
+}
+
+.sidebar__category-count {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar__category.active .sidebar__category-count {
+  color: var(--accent);
+}
+
+.sidebar__total {
+  margin: 18px 10px 0;
+  color: var(--muted);
+  font-size: 11.5px;
 }
 
 .tree {
@@ -686,4 +770,462 @@ pre {
   .content {
     padding: 20px;
   }
+}
+
+/* ────────────────────────────────────────────── панель процесса ── */
+
+/*
+ * Процесс виден, потому что разговор может идти дольше прежнего: поиск
+ * в несколько кругов, проверка достаточности, разделы. Без этого блока
+ * ожидание неотличимо от зависания — та же проблема, что была у разбора,
+ * только теперь она касается любого вопроса.
+ */
+
+.proc {
+  margin: 12px 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.proc__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.proc__head:hover {
+  color: var(--text);
+}
+
+.proc__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+.proc__dot--working {
+  animation: proc-pulse 1.2s ease-in-out infinite;
+}
+
+.proc__dot--error {
+  background: #b3261e;
+}
+
+.proc__body {
+  padding: 0 12px 10px;
+  display: grid;
+  gap: 6px;
+}
+
+.proc__line {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  gap: 8px;
+  align-items: baseline;
+  color: var(--muted);
+}
+
+.proc__line--alert {
+  color: #b3261e;
+}
+
+.proc__mark {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.proc__note {
+  color: var(--text);
+}
+
+.proc__meta {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  white-space: nowrap;
+  opacity: 0.8;
+}
+
+.proc__paths {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.proc__path {
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  text-decoration: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--code-bg);
+}
+
+.proc__path:hover {
+  color: var(--accent);
+}
+
+.proc__paths-label {
+  grid-column: 2 / -1;
+  font-size: 11px;
+  opacity: 0.75;
+  margin-top: 4px;
+}
+
+@keyframes proc-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+/* Заголовок раздела приходит обычным текстом потока — отдельного вида не нужно. */
+.ask__turn h2 {
+  font-size: 1.05rem;
+  margin: 18px 0 6px;
+}
+
+/* Пока идёт поток, в конце ответа мигает каретка. */
+.ask__streaming > :last-child::after {
+  content: '▊';
+  margin-left: 2px;
+  color: var(--accent);
+  animation: deep-caret 1s steps(2, start) infinite;
+}
+
+/* ──────────────────────────────────────────────── граф категории ── */
+
+/*
+ * Граф — не украшение страницы, а её главное содержимое: он показывает сразу
+ * все сущности возможности. Поэтому canvas высокий, а панель подробностей
+ * стоит рядом, а не под ним: выбор узла не должен сдвигать страницу.
+ */
+
+.cat__graph {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 14px;
+  margin-top: 12px;
+  align-items: start;
+}
+
+.cat__canvas {
+  height: 440px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.cat__detail {
+  position: sticky;
+  top: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.cat__detail--empty {
+  color: var(--muted);
+}
+
+.cat__detail-kind {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.cat__detail h3 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+.cat__detail h3 a {
+  color: var(--accent);
+}
+
+.cat__detail-text {
+  margin: 0 0 10px;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.cat__detail-meta {
+  margin: 0;
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+/* Узел графа: подпись и вторая строка, без декоративной рамки-карточки. */
+.graph__node {
+  width: 168px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+  display: grid;
+  gap: 1px;
+  cursor: pointer;
+}
+
+/*
+ * Чужая возможность различается по роли, а не только знаком "не наша".
+ * Направление — главное, что о ней нужно знать: опираемся мы на неё
+ * или она на нас. Цвет границы и штрих заливки повторяют цвет связи.
+ */
+.graph__node--category {
+  background: var(--code-bg);
+}
+
+.graph__node--dependency,
+.graph__node--both {
+  border-left-color: var(--edge-outer);
+  border-left-style: dashed;
+}
+
+.graph__node--user {
+  border-left-color: var(--edge-incoming);
+  border-left-style: double;
+  border-left-width: 4px;
+}
+
+.graph__node--both {
+  border-left-color: var(--edge-outer);
+  box-shadow: inset 3px 0 0 var(--edge-incoming);
+}
+
+.graph__node--selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.graph__node-label {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.graph__node-sub {
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph__handle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/*
+ * Три вида связи — три разных вопроса читателя: «что внутри», «на что
+ * мы опираемся», «кто опирается на нас». Поэтому различаются и цветом,
+ * и начертанием: цвет без начертания не читается в тёмной теме и на
+ * уменьшенном масштабе, а начертание без цвета теряется в гуще линий.
+ */
+
+.graph__edge path {
+  stroke: var(--muted);
+  stroke-width: 1.2;
+}
+
+.graph__edge--outer path {
+  stroke: var(--edge-outer);
+  stroke-dasharray: 5 3;
+}
+
+.graph__edge--incoming path {
+  stroke: var(--edge-incoming);
+  stroke-dasharray: 1 3;
+  stroke-width: 1.6;
+}
+
+/* Наконечник повторяет цвет линии: по умолчанию он чёрный и рвёт смысл. */
+.graph__edge--outer .react-flow__arrowhead path,
+.graph__edge--incoming .react-flow__arrowhead path {
+  fill: currentColor;
+}
+
+.cat__legend {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 10px 0 0;
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cat__legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cat__legend-line {
+  width: 26px;
+  height: 0;
+  border-top: 1.6px solid var(--muted);
+}
+
+.cat__legend-line--outer {
+  border-top-style: dashed;
+  border-top-color: var(--edge-outer);
+}
+
+.cat__legend-line--incoming {
+  border-top-style: dotted;
+  border-top-width: 2px;
+  border-top-color: var(--edge-incoming);
+}
+
+.cat__legend-box {
+  width: 13px;
+  height: 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 2px;
+  background: var(--surface);
+}
+
+.sec h2 + .cat__hint + .cat__graph {
+  margin-top: 10px;
+}
+
+.cat__entities {
+  display: grid;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.cat__group-head {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-width: 1100px) {
+  .cat__graph {
+    grid-template-columns: 1fr;
+  }
+
+  .cat__detail {
+    position: static;
+  }
+}
+
+/* ─────────────────────────────────────────────── углублённый разбор ── */
+
+.deep__thesis {
+  font-size: 15px;
+  color: var(--text);
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin: 12px 0 16px;
+}
+
+.deep__plan {
+  margin: 0 0 20px;
+  padding-left: 22px;
+  display: grid;
+  gap: 6px;
+}
+
+.deep__plan-item {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.deep__plan-item--done {
+  color: var(--text);
+}
+
+.deep__question {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.deep__section {
+  margin-top: 24px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.deep__section h2 {
+  font-size: 1.1rem;
+  margin: 0 0 4px;
+}
+
+.deep__pending {
+  color: var(--muted);
+  font-size: 13px;
+  font-style: italic;
+}
+
+/* Поток дописывает текст на месте: мигающая каретка показывает, что он идёт. */
+.deep__section:last-of-type p:last-child::after {
+  content: '▊';
+  margin-left: 2px;
+  color: var(--accent);
+  animation: deep-caret 1s steps(2, start) infinite;
+}
+
+@keyframes deep-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* В режиме разбора поле ввода выше: туда присылают большие задачи. */
+.ask__input:placeholder-shown {
+  font-size: 14px;
+}
+
+/* Смысловое имя сущности в навигации: читается первым, */
+
+.nodes__label {
+  display: block;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+/* Исходное имя из кода — подпись под смысловым, рядом с путём. */
+.nodes__name {
+  display: inline;
+  color: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+  margin-right: 4px;
 }

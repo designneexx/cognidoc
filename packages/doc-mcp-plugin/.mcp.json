@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "cognidoc-docs": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["tsx", "${CLAUDE_PLUGIN_ROOT}/src/bin.ts"],
+      "env": {
+        "COGNIDOC_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}"
+      }
+    }
+  }
+}

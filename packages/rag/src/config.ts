@@ -19,6 +19,12 @@ export type RagConfig = {
   routerModel: string;
   /** Модель-ответчик: читает выбранные страницы целиком. */
   answerModel: string;
+  /**
+   * Модель углублённого разбора. Отдельно от ответчика: планирование и письмо
+   * длинных разделов — задача абстракции, и на быстрой модели разбор
+   * вырождается в пересказ отобранных страниц.
+   */
+  heavyModel: string;
 
   /** Сколько страниц отдавать ответчику. Больше — дороже и шумнее. */
   maxPages: number;
@@ -26,6 +32,35 @@ export type RagConfig = {
   contextCharBudget: number;
   /** Сколько прошлых реплик диалога учитывать. */
   historyTurns: number;
+  /** Потолок на одну единицу корпуса: без него крупная страница съедает весь контекст. */
+  maxUnitChars: number;
+  /**
+   * Бюджет быстрого ответа. Отделён от общего: окно модели позволяет больше,
+   * но режим обещает скорость и минимум, а платит за контекст тот, кто ждёт.
+   */
+  fastContextChars: number;
+
+  /** Сколько возможностей показывать планировщику: карта, а не перечень. */
+  mapCapabilities: number;
+  /** Сколько единиц корпуса допускается в один раздел углублённого разбора. */
+  deepUnitsPerSection: number;
+  /** Какой объём вопроса считать длинным и сжимать перед планированием. */
+  deepQuestionChars: number;
+  /** Сколько частей отдавать планировщику правок: остальное — только перечнем. */
+  planPages: number;
+
+  /**
+   * Сколько кругов поиска допускается на один вопрос.
+   *
+   * Больше двух почти всегда означает, что проверка достаточности ищет
+   * несуществующее: каждый круг — это вызовы и десятки секунд ожидания,
+   * а ответ не меняется. Один круг — быстрый режим без добора.
+   */
+  maxRounds: number;
+  /** Сколько кратких описаний отдавать проверке достаточности. Проверка, не чтение. */
+  gateBriefs: number;
+  /** Со скольких единиц вопроса «про всё сразу» ответ разбивается на разделы. */
+  sectionsMinPages: number;
 
   requestTimeoutMs: number;
 };
@@ -67,10 +102,30 @@ export function loadRagConfig(): RagConfig {
       'https://api.openai.com/v1',
     routerModel: env('RAG_ROUTER_MODEL') ?? fast,
     answerModel: env('RAG_ANSWER_MODEL') ?? env('LLM_MODEL_HEAVY') ?? fast,
+    heavyModel: env('RAG_HEAVY_MODEL') ?? env('LLM_MODEL_HEAVY') ?? fast,
 
     maxPages: intEnv('RAG_MAX_PAGES', 6),
-    contextCharBudget: intEnv('RAG_CONTEXT_CHARS', Infinity),
+    /**
+     * Бюджет контекста в символах. Конечный по умолчанию: при Infinity бюджет
+     * в планировщике становился бесконечным, и обрезка исходников не работала
+     * вовсе — модель получала первый файл целиком и ничего больше.
+     */
+    contextCharBudget: intEnv('RAG_CONTEXT_CHARS', 96_000),
     historyTurns: intEnv('RAG_HISTORY_TURNS', 4),
+    maxUnitChars: intEnv('RAG_MAX_UNIT_CHARS', 24_000),
+    fastContextChars: intEnv('RAG_FAST_CONTEXT_CHARS', 28_000),
+
+    /** Сколько возможностей показывать планировщику: карта, а не перечень. */
+    mapCapabilities: intEnv('RAG_MAP_CAPABILITIES', 40),
+    /** Сколько единиц корпуса допускается в один раздел углублённого разбора. */
+    deepUnitsPerSection: intEnv('RAG_DEEP_UNITS', 5),
+    /** Какой объём вопроса считать «длинным» и сжимать до плана. */
+    deepQuestionChars: intEnv('RAG_DEEP_QUESTION_CHARS', 12_000),
+    planPages: intEnv('RAG_PLAN_PAGES', 8),
+
+    maxRounds: Math.max(1, intEnv('RAG_MAX_ROUNDS', 2)),
+    gateBriefs: intEnv('RAG_GATE_BRIEFS', 12),
+    sectionsMinPages: intEnv('RAG_SECTIONS_MIN_PAGES', 4),
 
     requestTimeoutMs: intEnv('RAG_TIMEOUT_MS', 120_000),
   };

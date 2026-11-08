@@ -1,119 +1,85 @@
 import { useMemo, useState } from 'react';
-import { Link, NavLink } from 'react-router-dom';
-import {
-  allPages,
-  categoryRoute,
-  nodeAnchor,
-  childrenOf,
-  DOC,
-  routeOf,
-  type DocCategory,
-  type DocPage,
-} from '../docs/doc';
+import { NavLink } from 'react-router-dom';
+import { categoryRoute, childrenOf, DOC, type DocCategory } from '../docs/doc';
 
 /**
- * Навигация по частям системы.
+ * Навигация: ровно по одной странице на категорию.
  *
- * Дерево строится по вложенности категорий, а файлы в нём — листья последнего
- * уровня, а не его основа. Ни одного названия раздела здесь не зашито:
- * и состав, и вложенность приходят от Классификатора, то есть выводятся из
- * содержимого проекта.
+ * Прежде здесь было дерево: категория раскрывалась в список своих сущностей
+ * и частей системы. Дерева в данных не существует — все категории плоские,
+ * `parent` и `children` пусты, — а список узлов в раскрытом виде доходил до
+ * семидесяти строк и вытеснял из навигации соседние категории. Сущности
+ * никуда не делись: они на странице категории, вместе с графом связей,
+ * и это их единственное место.
+ *
+ * Технические категории вынесены вниз отдельным блоком. Они описывают
+ * обслуживание разработки, а не работу продукта, и в общем списке занимали
+ * место наравне с настоящими возможностями.
  */
 
-const MAX_DEPTH = 6;
+/** Категории, которые описывают обслуживание, а не продукт. */
+const TECHNICAL = new Set(['Тесты', 'Конфигурация и сборка']);
 
-function matches(page: DocPage, query: string): boolean {
+function matchesCategory(category: DocCategory, query: string): boolean {
   const needle = query.toLowerCase();
-  const relPathParts = page.relPath.toLowerCase().split('/');
 
   return (
-    page.title.toLowerCase().includes(needle) ||
-    page.relPath.toLowerCase().includes(needle) ||
-    page.purpose.toLowerCase().includes(needle) ||
-    page.name.toLowerCase().includes(needle) ||
-    relPathParts.includes(needle) ||
-    page.nodes.some((node) => node.name.toLowerCase().includes(needle))
+    category.name.toLowerCase().includes(needle) ||
+    category.rationale.toLowerCase().includes(needle) ||
+    category.summary.toLowerCase().includes(needle) ||
+    (category.nodes ?? []).some(
+      (node) =>
+        node.name.toLowerCase().includes(needle) ||
+        (node.label ?? '').toLowerCase().includes(needle) ||
+        node.description.toLowerCase().includes(needle),
+    )
   );
 }
 
-/**
- * Файл в навигации. Его сущности — вложенный уровень: файл это ящик,
- * а пользуются содержимым, поэтому до содержимого должен быть один клик.
- */
-function PageLink({ page }: { page: DocPage }) {
-  const link = (
-    <NavLink to={routeOf(page.relPath)} className="group__page" title={page.purpose} end>
-      {page.title}
-      <span className="group__path">{page.relPath}</span>
-    </NavLink>
-  );
-
-  if (page.nodes.length === 0) return <li>{link}</li>;
+function CategoryEntry({ category }: { category: DocCategory }) {
+  const count = (category.nodes ?? []).length;
 
   return (
     <li>
-      <details className="nodes">
-        <summary>{link}</summary>
-        <ul className="nodes__list">
-          {page.nodes.map((node) => (
-            <li key={node.name}>
-              <Link
-                to={`${routeOf(page.relPath)}#${nodeAnchor(node.name)}`}
-                className="nodes__item"
-                title={node.description}
-              >
-                {node.name}
-                <span className="nodes__kind">{node.kind}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </details>
+      <NavLink
+        to={categoryRoute(category.name)}
+        className="sidebar__category"
+        title={category.rationale || category.summary}
+      >
+        <span className="sidebar__category-name">{category.name}</span>
+        <span className="sidebar__category-count">{count}</span>
+      </NavLink>
     </li>
   );
 }
 
-/**
- * Узел дерева. Глубина ограничена: ссылки на родителя приходят от модели,
- * и защита от зацикливания здесь дешевле доверия.
- */
-function CategoryNode({ category, depth }: { category: DocCategory; depth: number }) {
-  const children = depth < MAX_DEPTH ? childrenOf(category.name) : [];
-  const pages = category.parts
-    .map((relPath) => DOC?.pages[relPath])
-    .filter((page): page is DocPage => page !== undefined);
+function Section({ title, items }: { title: string; items: DocCategory[] }) {
+  if (items.length === 0) return null;
 
   return (
-    <details className="group" open={depth === 0}>
-      <summary className="group__name">
-        <NavLink to={categoryRoute(category.name)} className="group__link">
-          {category.name}
-        </NavLink>
-        <span className="group__count">{category.coveredParts.length}</span>
-      </summary>
-
-      <div className="group__body">
-        {children.map((child) => (
-          <CategoryNode key={child.name} category={child} depth={depth + 1} />
+    <div className="sidebar__section">
+      {title ? <p className="sidebar__heading">{title}</p> : null}
+      <ul className="sidebar__categories">
+        {items.map((category) => (
+          <CategoryEntry key={category.name} category={category} />
         ))}
-
-        {pages.length > 0 ? (
-          <ul className="group__pages">
-            {pages.map((page) => (
-              <PageLink key={page.relPath} page={page} />
-            ))}
-          </ul>
-        ) : null}
-      </div>
-    </details>
+      </ul>
+    </div>
   );
 }
 
 export function Sidebar() {
   const [query, setQuery] = useState('');
-  const pages = useMemo(allPages, []);
   const roots = useMemo(() => childrenOf(undefined), []);
-  const found = query ? pages.filter((page) => matches(page, query)) : [];
+  const needle = query.trim();
+
+  const found = useMemo(
+    () => (needle ? roots.filter((category) => matchesCategory(category, needle)) : roots),
+    [needle, roots],
+  );
+
+  const product = found.filter((category) => !TECHNICAL.has(category.name));
+  const technical = found.filter((category) => TECHNICAL.has(category.name));
 
   return (
     <nav className="sidebar">
@@ -133,20 +99,25 @@ export function Sidebar() {
       <input
         className="sidebar__search"
         type="search"
-        placeholder="Поиск по частям"
+        placeholder="Поиск по возможностям"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
 
-      {query ? (
-        <ul className="group__pages">
-          {found.slice(0, 60).map((page) => (
-            <PageLink key={page.relPath} page={page} />
-          ))}
-        </ul>
+      {found.length === 0 ? (
+        <p className="sidebar__empty">Ничего не найдено. Всего возможностей: {roots.length}.</p>
       ) : (
-        roots.map((category) => <CategoryNode key={category.name} category={category} depth={0} />)
+        <>
+          <Section title="" items={product} />
+          <Section title="Обслуживание" items={technical} />
+        </>
       )}
+
+      {DOC ? (
+        <p className="sidebar__total">
+          {DOC.summary.groups} возможностей · {DOC.summary.files} частей
+        </p>
+      ) : null}
     </nav>
   );
 }

@@ -25,11 +25,29 @@ program
   .description('Задать вопрос из терминала')
   .argument('<question>', 'вопрос о проекте')
   .option('-d, --dir <path>', 'корень проекта', findProjectRoot())
-  .action(async (question: string, options: { dir: string }) => {
+  .option('-q, --quiet', 'только текст ответа, без отчёта о процессе')
+  .action(async (question: string, options: { dir: string; quiet?: boolean }) => {
     const wiki = await createWiki(options.dir);
-    const result = await wiki.ask(question);
 
-    process.stdout.write(`\n${result.answer}\n\nИсточники: ${result.sources.join(', ')}\n`);
+    // В терминале события процесса идут в stderr: текст ответа остаётся
+    // пригодным для перенаправления в файл, а не смешивается с отчётом.
+    await wiki.chat(question, (event) => {
+      if (options.quiet) {
+        if (event.type === 'delta') process.stdout.write(event.text);
+        return;
+      }
+
+      if (event.type === 'stage') process.stderr.write(`· ${event.note}\n`);
+      if (event.type === 'missing') {
+        const what = event.items.map((item) => item.what).join('; ');
+        process.stderr.write(`⚠ не хватает: ${what}\n`);
+      }
+      if (event.type === 'delta') process.stdout.write(event.text);
+      if (event.type === 'error') process.stderr.write(`\n⚠ ${event.message}\n`);
+      if (event.type === 'done') {
+        process.stderr.write(`\n\nИсточники: ${event.sources.join(', ')}\n`);
+      }
+    });
   });
 
 program.parseAsync(process.argv).catch((error: unknown) => {
