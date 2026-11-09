@@ -85,6 +85,41 @@ function nameIsThere(node: EntityNode, being: Being, store: FileStore): boolean 
 }
 
 /**
+ * Строка ничего не объявляет, а только пересылает имя из другого файла.
+ *
+ * `export type { MissingItem } from './chat/events'` — это не объявление типа,
+ * а точка входа в пакет. Модель, увидев имя в строке, заводила узел, и в корпусе
+ * набралось 48 таких: у `index.ts` каждого пакета по десятку. Хуже того, они
+ * заводили ДУБЛИ: у `MissingItem` три узла — настоящее объявление в `events.ts`
+ * и два пересылающих, — и на графе три одинаковые подписи, из которых связи
+ * есть только у одной. Читатель кликал наугад и решал, что граф сломан.
+ */
+function isForwardingLine(line: string): boolean {
+  const text = line.trim();
+  if (text.length === 0) return false;
+  if (text.startsWith('import ')) return true;
+
+  return /^export\s+(type\s+)?(\{[^}]*\}|\*)/.test(text) && /\bfrom\s*['"]/.test(text);
+}
+
+/** Все процитированные строки — пересылка: объявления тут нет. */
+function citesOnlyForwarding(node: EntityNode, being: Being, store: FileStore): boolean {
+  const file = being.files.find((item) => item.relPath === node.relPath);
+  if (!file) return false;
+
+  const loaded = store.load(file);
+  if (!loaded) return false;
+
+  const lines = loaded.content
+    .split('\n')
+    .slice(node.fromLine - 1, node.toLine)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  return lines.length > 0 && lines.every(isForwardingLine);
+}
+
+/**
  * Отсев: узел остаётся, только если он действительно есть в коде.
  *
  * Вынесено наружу и проверяется тестами отдельно от похода к модели —
@@ -102,6 +137,8 @@ export function acceptNodes(
   return nodes.filter((node) => {
     if (!known.has(node.relPath)) return false;
     if (!checkEvidence(asClaim(node), being, store).ok) return false;
+    // Пересылка имени объявлением не является: узел завёл бы дубль.
+    if (citesOnlyForwarding(node, being, store)) return false;
 
     return nameIsThere(node, being, store);
   });

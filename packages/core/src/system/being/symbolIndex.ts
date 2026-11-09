@@ -173,6 +173,18 @@ function declaredName(line: string): string | null {
  *
  * Читает через FileStore, который к этому моменту всё уже прочёл ради разбора:
  * повторного обращения к диску не происходит, и стоит это ничего.
+ *
+ * Лимит упоминаний — на файл, а не на имя целиком. Прежде он был общим:
+ * первые N упоминаний имени в порядке обхода файлов, остальные отбрасывались.
+ * На этом проекте терялось 75% упоминаний (6281 из 25228), и у 39% имён лимит
+ * был выбран полностью. Следствие было не косметическим: у типа, объявленного
+ * в файле, до которого обход дошёл поздно, все упоминания оказывались
+ * отброшены — и поле `dependencies` у него выходило пустым. Так `AnatomyInput`
+ * лишился пяти своих зависимостей при том, что они лежат в его же объявлении.
+ *
+ * Пофайловый предел решает это и остаётся ограничением: один файл не может
+ * завалить индекс тысячей упоминаний одного имени, но каждый файл получает
+ * свою долю и свои факты сохраняет.
  */
 export function buildSymbolIndex(
   being: Being,
@@ -182,10 +194,30 @@ export function buildSymbolIndex(
   const declarations = new Map<string, Declaration[]>();
   const usages = new Map<string, Usage[]>();
 
-  const add = <T>(map: Map<string, T[]>, name: string, value: T, limit: number): void => {
+  /**
+   * Сколько упоминаний одного имени уже взято из файла: по этой карте
+   * действует предел на файл. Ключ — имя, значение — файл → счётчик.
+   */
+  const perFile = new Map<string, Map<string, number>>();
+
+  const add = <T>(map: Map<string, T[]>, name: string, value: T): void => {
     const bucket = map.get(name);
-    if (!bucket) map.set(name, [value]);
-    else if (bucket.length < limit) bucket.push(value);
+
+    if (bucket) bucket.push(value);
+    else map.set(name, [value]);
+  };
+
+  /** Есть ли ещё место для этого имени из этого файла. */
+  const hasRoom = (name: string, relPath: string, limit: number): boolean => {
+    const byFile = perFile.get(name) ?? new Map<string, number>();
+    perFile.set(name, byFile);
+
+    const taken = byFile.get(relPath) ?? 0;
+    if (taken >= limit) return false;
+
+    byFile.set(relPath, taken + 1);
+
+    return true;
   };
 
   const textFiles: FileNode[] = being.files.filter((file) => !file.isBinary);
@@ -205,7 +237,7 @@ export function buildSymbolIndex(
     lines.forEach((line, index) => {
       const name = declaredName(line);
       if (name) {
-        add(declarations, name, { relPath: file.relPath, line: index + 1, text: line.trim() }, 8);
+        add(declarations, name, { relPath: file.relPath, line: index + 1, text: line.trim() });
       }
     });
   }
@@ -225,12 +257,9 @@ export function buildSymbolIndex(
           .some((declaration) => declaration.relPath === relPath && declaration.line === index + 1);
         if (declaredHere) continue;
 
-        add(
-          usages,
-          name,
-          { relPath, line: index + 1, text: line.trim().slice(0, 200) },
-          options.usageLimit,
-        );
+        if (!hasRoom(name, relPath, options.usageLimit)) continue;
+
+        add(usages, name, { relPath, line: index + 1, text: line.trim().slice(0, 200) });
       }
     });
   }

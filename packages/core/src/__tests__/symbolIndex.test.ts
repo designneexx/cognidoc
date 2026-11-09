@@ -129,3 +129,78 @@ describe('индекс: объявление или вызов', () => {
     ]);
   });
 });
+
+describe('индекс: предел упоминаний', () => {
+  /**
+   * Предел действует на файл, а не на имя целиком.
+   *
+   * Прежде он был общим: первые N упоминаний имени в порядке обхода файлов.
+   * Файл, до которого обход дошёл поздно, терял все свои упоминания — и тип,
+   * объявленный в нём, оставался без зависимостей. На этом проекте терялось
+   * 75% упоминаний, и `AnatomyInput` лишился всех пяти своих зависимостей,
+   * хотя они лежат в его же объявлении.
+   */
+  const use = (name: string, times: number) => Array.from({ length: times }, () => name).join('\n');
+
+  function limited(files: Record<string, string>, usageLimit: number) {
+    const project = makeProject(files);
+    cleanup = project.cleanup;
+
+    const being = scanBeing(project.rootDir, { hardFileCharLimit: 400_000 });
+    const store = new FileStore(24_000, 12_000);
+
+    return buildSymbolIndex(being, store, { usageLimit });
+  }
+
+  it('сохраняет упоминания в каждом файле, а не только в первых по обходу', () => {
+    const index = limited(
+      {
+        'a-first.ts': `export type Target = { a: string };\n${use('Target', 10)}`,
+        'z-last.ts': `export type Target2 = Target;\nimport './a-first';\n${use('Target', 3)}`,
+      },
+      2,
+    );
+
+    const files = new Set((index.usages.get('Target') ?? []).map((usage) => usage.relPath));
+
+    // Файл, обойдённый последним, свои упоминания сохранил.
+    expect(files.has('z-last.ts')).toBe(true);
+  });
+
+  it('не даёт одному файлу занять весь предел', () => {
+    const index = limited(
+      {
+        'src/decl.ts': 'export type Target = { a: string };',
+        'src/loud.ts': use('Target', 50),
+      },
+      3,
+    );
+
+    const inLoud = (index.usages.get('Target') ?? []).filter(
+      (usage) => usage.relPath === 'src/loud.ts',
+    );
+
+    expect(inLoud.length).toBeLessThanOrEqual(3);
+  });
+
+  it('сохраняет строки объявления как упоминания: без них у типа пустые зависимости', () => {
+    const index = limited(
+      {
+        'src/types.ts': 'export type Being = { id: string };\nexport type Node = { id: string };',
+        'src/anatomy.ts': [
+          'export type AnatomyInput = {',
+          '  being: Being;',
+          '  node: Node;',
+          '};',
+        ].join('\n'),
+      },
+      6,
+    );
+
+    const lines = (index.usages.get('Being') ?? [])
+      .filter((usage) => usage.relPath === 'src/anatomy.ts')
+      .map((usage) => usage.line);
+
+    expect(lines).toContain(2);
+  });
+});

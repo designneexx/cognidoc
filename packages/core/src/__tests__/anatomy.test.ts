@@ -79,6 +79,97 @@ describe('acceptNodes', () => {
   });
 });
 
+describe('пересылка имени', () => {
+  /**
+   * `export type { MissingItem } from './chat/events'` — точка входа в пакет,
+   * а не объявление. Модель заводила по ней узел, и у одного имени появлялось
+   * три узла: настоящее объявление и два пересылающих. На графе они выглядели
+   * одинаково, а связи были только у одного — читатель решал, что граф сломан.
+   */
+  let project: { rootDir: string; cleanup: () => void };
+  let being: Being;
+  let store: FileStore;
+
+  beforeEach(() => {
+    project = makeProject({
+      'src/events.ts': SOURCE,
+      'src/index.ts': [
+        "export { load, LIMIT } from './events';", // 1
+        "export type { Thing } from './events';", // 2
+        '',
+        "import { load } from './events';", // 4
+        'export const usable = load;', // 5
+      ].join('\n'),
+    });
+    being = scanBeing(project.rootDir, { hardFileCharLimit: 400_000 });
+    store = new FileStore(24_000, 12_000);
+  });
+
+  afterEach(() => project.cleanup());
+
+  it('не создаёт узел по строке реэкспорта', () => {
+    const kept = acceptNodes(
+      [node({ name: 'LIMIT', kind: 'константа', relPath: 'src/index.ts', fromLine: 1, toLine: 1 })],
+      being,
+      store,
+      ['src/index.ts'],
+    );
+
+    expect(kept).toEqual([]);
+  });
+
+  it('не создаёт узел по строке импорта', () => {
+    const kept = acceptNodes(
+      [node({ name: 'load', relPath: 'src/index.ts', fromLine: 4, toLine: 4 })],
+      being,
+      store,
+      ['src/index.ts'],
+    );
+
+    expect(kept).toEqual([]);
+  });
+
+  it('оставляет настоящее объявление в том же пакете', () => {
+    const kept = acceptNodes(
+      [
+        node({
+          name: 'usable',
+          kind: 'константа',
+          relPath: 'src/index.ts',
+          fromLine: 5,
+          toLine: 5,
+        }),
+      ],
+      being,
+      store,
+      ['src/index.ts'],
+    );
+
+    expect(kept.map((item) => item.name)).toEqual(['usable']);
+  });
+
+  it('не мешает объявлению, которое цитируется вместе с пересылкой', () => {
+    // Строки 4-5: импорт и объявление рядом. Объявление остаётся, потому что
+    // объявляет не только пересылка.
+    const kept = acceptNodes(
+      [
+        node({
+          name: 'usable',
+          kind: 'константа',
+          relPath: 'src/index.ts',
+          fromLine: 4,
+          toLine: 5,
+        }),
+      ],
+      being,
+      store,
+      ['src/index.ts'],
+    );
+
+    expect(kept.map((item) => item.name)).toEqual(['usable']);
+  });
+});
+
 describe('таблица стилей как часть', () => {
   /**
    * У CSS нет того, к чему обращаются снаружи: `:root`, `body` и `.sidebar`

@@ -31,6 +31,7 @@ export type GraphNode = {
   line?: number;
   category?: string;
   description?: string;
+  detail?: string;
   /**
    * Роль чужой категории на этом графе.
    *
@@ -173,6 +174,11 @@ export function buildCategoryGraph(
   const dependencies = new Map<string, number>();
   /** Категории, которые опираются на нас: сколько связей к нам идёт. */
   const users = new Map<string, number>();
+  const pageNodeMap = new Map<string, DocNode>(
+    Object.values(pages).flatMap((item) =>
+      item.nodes.map((node) => [entityNodeId(node.relPath, node.name), node]),
+    ),
+  );
 
   let inner = 0;
   let outer = 0;
@@ -194,6 +200,7 @@ export function buildCategoryGraph(
 
   for (const item of own) {
     const id = entityNodeId(item.relPath, item.name);
+    const pageNode = pageNodeMap.get(id);
 
     nodes.push({
       id,
@@ -204,6 +211,7 @@ export function buildCategoryGraph(
       name: item.name,
       line: item.fromLine,
       description: item.description,
+      detail: pageNode?.detail || item.description,
     });
 
     const page = pages[item.relPath];
