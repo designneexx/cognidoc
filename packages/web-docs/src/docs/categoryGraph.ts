@@ -205,7 +205,7 @@ export function buildCategoryGraph(
     nodes.push({
       id,
       kind: 'entity',
-      label: shorten(item.label ?? item.name, 34),
+      label: item.label ?? item.name,
       sublabel: item.label ? item.name : item.kind,
       relPath: item.relPath,
       name: item.name,

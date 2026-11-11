@@ -102,34 +102,36 @@ function entityKey(entity: EntityNode): string {
   return JSON.stringify([entity.relPath, entity.name, entity.fromLine, entity.toLine]);
 }
 
-function deepRelationsOf(
+/**
+ * Прямые связи узла — один шаг, а не всё достижимое.
+ *
+ * Прежде здесь стоял обход в ширину до исчерпания: собиралось транзитивное
+ * замыкание, и «зависимостию» считалось всё, до чего можно дойти по цепочке.
+ * На корпусе проекта это давало у `conduct` 169 записей при медиане 1: в
+ * графе категории такой узел рисовал 169 линий, и читать его было невозможно.
+ *
+ * Транзитивное замыкание — не ошибка счёта, а другой факт: «через что связано»
+ * вместо «от чего зависит». Смешивать их в одном поле нельзя, потому что
+ * читатель не может отличить прямую зависимость от дальней: на экране они
+ * выглядят одинаково. Прямые связи остаются здесь; цепочку при нужде можно
+ * пройти по ним же, шаг за шагом.
+ */
+function directRelationsOf(
   node: EntityNode,
   entities: EntityNode[],
   input: RolesInput,
   direction: 'dependencies' | 'dependents',
 ): { entity: EntityNode; usages: ReturnType<typeof usagesOf> }[] {
   const findRelations = direction === 'dependencies' ? dependenciesOf : dependentsOf;
-  const visited = new Set([entityKey(node)]);
-  const pending = [node];
+  const seen = new Set([entityKey(node)]);
   const result: { entity: EntityNode; usages: ReturnType<typeof usagesOf> }[] = [];
 
-  while (pending.length > 0) {
-    const current = pending.shift()!;
+  for (const relation of findRelations(node, entities, input.index, input.being, input.graph)) {
+    const key = entityKey(relation.entity);
+    if (seen.has(key)) continue;
 
-    for (const relation of findRelations(
-      current,
-      entities,
-      input.index,
-      input.being,
-      input.graph,
-    )) {
-      const key = entityKey(relation.entity);
-      if (visited.has(key)) continue;
-
-      visited.add(key);
-      result.push(relation);
-      pending.push(relation.entity);
-    }
+    seen.add(key);
+    result.push(relation);
   }
 
   return result;
@@ -151,7 +153,7 @@ export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Pro
 
     const nodes = representation.nodes ?? [];
     for (const node of nodes) {
-      node.dependencies = deepRelationsOf(node, allEntities, input, 'dependencies').map(
+      node.dependencies = directRelationsOf(node, allEntities, input, 'dependencies').map(
         ({ entity, usages }) => ({
           name: entity.name,
           relPath: entity.relPath,
@@ -169,7 +171,7 @@ export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Pro
         }),
       );
 
-      node.dependents = deepRelationsOf(node, allEntities, input, 'dependents').map(
+      node.dependents = directRelationsOf(node, allEntities, input, 'dependents').map(
         ({ entity, usages }) => ({
           name: entity.name,
           relPath: entity.relPath,

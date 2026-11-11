@@ -5,14 +5,15 @@ import {
   Handle,
   Position,
   ReactFlow,
+  ReactFlowInstance,
   type Edge,
   type Node,
   type NodeProps,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { CategoryGraph, GraphNode } from '../docs/categoryGraph';
+import type { CategoryGraph, GraphEdge, GraphNode } from '../docs/categoryGraph';
 import { categoryRoute, nodeAnchor, routeOf } from '../docs/doc';
 import { paintSources } from '../docs/graphColors';
 import { assignPorts, handleId, portOffset, portsOf } from '../docs/graphPorts';
@@ -44,9 +45,14 @@ function edgeClass(kind: CategoryGraph['edges'][number]['kind'], dimmed: boolean
 function layout(graph: CategoryGraph, selected: string | null): { nodes: Node[]; edges: Edge[] } {
   const paint = paintSources(graph);
   const ports = assignPorts(graph);
+  const layoutEdges = graph.edges.map((edge) => ({
+    ...edge,
+    source: edge.target,
+    target: edge.source,
+  }));
 
   const g = new graphlib.Graph({ multigraph: true });
-  g.setGraph({ rankdir: 'LR', nodesep: 26, ranksep: 96, marginx: 20, marginy: 20 });
+  g.setGraph({ rankdir: 'BT', nodesep: 26, ranksep: 96, marginx: 20, marginy: 20 });
   g.setDefaultEdgeLabel(() => ({}));
 
   for (const node of graph.nodes) {
@@ -56,7 +62,7 @@ function layout(graph: CategoryGraph, selected: string | null): { nodes: Node[];
     });
   }
 
-  for (const edge of graph.edges) g.setEdge(edge.source, edge.target, {}, edge.id);
+  for (const edge of layoutEdges) g.setEdge(edge.source, edge.target, {}, edge.id);
 
   dagreLayout(g);
 
@@ -107,7 +113,10 @@ function layout(graph: CategoryGraph, selected: string | null): { nodes: Node[];
        * возможностью цвет не берётся: у них свой смысл в начертании,
        * и третий цветовой слой поверх него только запутал бы.
        */
-      ...(color ? { style: { stroke: color } } : {}),
+      style: {
+        ...(color ? { style: { stroke: color } } : {}),
+        strokeWidth: 3
+      },
       // Стрелка нужна: без неё направление зависимости угадывается по цвету.
       markerEnd: {
         type: 'arrowclosed',
@@ -167,8 +176,8 @@ function UnitNode({ data, selected }: NodeProps) {
 
       <span className="graph__node-label">{node.label}</span>
       <span className="graph__node-sub">{node.sublabel}</span>
-      <span className="graph__node-sub">Внутренних зависимостей: {incoming}</span>
-      <span className="graph__node-sub">Внешних зависимостей: {outgoing}</span>
+      <span className="graph__node-sub">Внешних зависимостей: {incoming}</span>
+      <span className="graph__node-sub">Внутренних зависимостей: {outgoing}</span>
 
       {Array.from({ length: outgoing }, (_, index) => (
         <Handle
@@ -223,6 +232,8 @@ function detailHref(node: GraphNode): string {
   return `${routeOf(path)}${anchor}`;
 }
 
+
+
 /**
  * Граф и карточка вместе: выбор узла живёт здесь, потому что подсвечивает
  * и связи на канвасе, и содержимое карточки. Разнести состояние по двум
@@ -232,6 +243,8 @@ export function CategoryGraphView({ graph }: { graph: CategoryGraph }) {
   const navigate = useNavigate();
   const [selected, setSelected] = useState<string | null>(null);
   const laid = useMemo(() => layout(graph, selected), [graph, selected]);
+  const ref = useRef<HTMLDivElement>(null)
+  const flowRef = useRef<ReactFlowInstance>(null)
 
   if (graph.nodes.length === 0) {
     return <p className="cat__hint">У этой возможности нет описанных сущностей.</p>;
@@ -253,21 +266,40 @@ export function CategoryGraphView({ graph }: { graph: CategoryGraph }) {
     setSelected((current) => (current === id ? null : id));
   };
 
+const onEdgeClick = (_event: unknown, edge: Edge): void => {
+  const target = laid.nodes.find((node) => node.id === edge.target);
+  if (!target) return;
+
+  const height = target.id.startsWith('category:')
+    ? NODE_HEIGHT - 8
+    : NODE_HEIGHT;
+
+  flowRef.current?.setCenter(
+    target.position.x + NODE_WIDTH / 2,
+    target.position.y + height / 2,
+    { zoom: 1.5, duration: 500 },
+  );
+};
+
   return (
     <div className="cat__graph">
-      <div className="cat__canvas">
+      <div className="cat__canvas" ref={ref}>
         <ReactFlow
           nodes={laid.nodes}
           edges={laid.edges}
           nodeTypes={NODE_TYPES}
           onNodeClick={(_event, node) => onNodeClick(node.id)}
           onPaneClick={() => setSelected(null)}
+          onEdgeClick={onEdgeClick}
           fitView
           fitViewOptions={{ padding: 0.15 }}
           proOptions={{ hideAttribution: true }}
           nodesDraggable
           nodesConnectable={false}
           elementsSelectable
+          onInit={instance => {
+            flowRef.current = instance;
+          }}
         >
           <Background gap={18} size={1} />
           <Controls showInteractive={false} />
@@ -275,6 +307,12 @@ export function CategoryGraphView({ graph }: { graph: CategoryGraph }) {
       </div>
 
       <GraphDetail graph={graph} selected={selected} />
+
+      <button onClick={() => {
+        ref.current?.requestFullscreen();
+      }} type="submit">
+        На весь экран
+      </button>
     </div>
   );
 }
