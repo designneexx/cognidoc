@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { planTask } from '../ask/api';
 import { runChat, type ChatEvent, type ChatUsage, type Hit, type MissingItem } from '../ask/chat';
-import type { ChatTurn, ProcLine, Process } from '../ask/turn';
+import type { AnswerPipeline, AnswerSection, ChatTurn, ProcLine, Process } from '../ask/turn';
 
 import { Bubble, Intro, MODE_LABELS, MODE_PLACEHOLDERS, type Mode } from './AskParts';
 
@@ -101,6 +101,22 @@ export function AskWiki() {
     let text = '';
     let process: Process = { lines: [], working: true, error: false };
     let timer: ReturnType<typeof setTimeout> | undefined;
+    /** Разделы ответа: суть и тело отдельно, см. `AnswerSection`. */
+    const sections: AnswerSection[] = [];
+    let pipeline: AnswerPipeline | undefined;
+
+    /** Разделы меняются на месте: копия нужна, иначе React не увидит правку. */
+    const flushSections = (): void => {
+      updateLast((message) => ({
+        ...message,
+        process,
+        sections: sections.map((section) => ({ ...section })),
+      }));
+    };
+
+    const flushPipeline = (): void => {
+      updateLast((message) => ({ ...message, process, pipeline }));
+    };
 
     /**
      * Сброс в состояние.
@@ -146,6 +162,59 @@ export function AskWiki() {
       if (event.type === 'delta') {
         text += event.text;
         schedule();
+        return;
+      }
+
+      /**
+       * Раздел приходит тремя событиями: начало, суть, готовый текст.
+       *
+       * Суть показывается сразу — карточка свёрнута, и кроме неё читателю
+       * ничего не видно. Тело остаётся в состоянии и раскрывается по клику.
+       * Пока раздел пишется, текст в `content` растёт как обычно: читатель
+       * видит, что работа идёт, и может открыть подробности, не дожидаясь.
+       */
+      if (event.type === 'section-summary') {
+        const section = sections.find((item) => item.index === event.index);
+        if (section) section.summary = event.summary;
+        else
+          sections.push({
+            index: event.index,
+            title: '',
+            summary: event.summary,
+            body: '',
+            writing: true,
+          });
+
+        flushSections();
+        return;
+      }
+
+      if (event.type === 'section-done') {
+        const section = sections.find((item) => item.index === event.index);
+
+        if (section) {
+          section.title = event.title;
+          section.summary = event.summary;
+          section.body = event.body;
+          section.writing = false;
+        } else {
+          sections.push({
+            index: event.index,
+            title: event.title,
+            summary: event.summary,
+            body: event.body,
+            writing: false,
+          });
+        }
+
+        flushSections();
+        return;
+      }
+
+      /** Граф пайплайна: приходит целиком, до текста ответа. */
+      if (event.type === 'pipeline') {
+        pipeline = { nodes: event.nodes, edges: event.edges };
+        flushPipeline();
         return;
       }
 

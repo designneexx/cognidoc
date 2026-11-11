@@ -3,6 +3,7 @@ import { renderCatalog, renderInventory, type CorpusSource } from '../corpus/loa
 import type { ChatMessage, Llm } from '../llm';
 import type { CorpusMap } from '../retrieve/map';
 import type { ChatEvent, Emit } from './events';
+import { buildPipeline, wantsPipeline } from './pipeline';
 import { checkSufficiency } from './stages/gate';
 import { decompose } from './stages/plan';
 import { addPaths, searchRound } from './stages/search';
@@ -175,6 +176,24 @@ export async function runChat(params: ChatParams): Promise<void> {
     if (!alive()) return;
 
     const pages = materialPages(questionState).slice(0, params.config.maxPages);
+
+    /**
+     * Граф пайплайна — до письма, а не после.
+     *
+     * Он строится по отобранному материалу и связям между сущностями, то есть
+     * по факту из документации, а не по тексту ответа. Отдать его раньше
+     * значит показать читателю порядок работы, пока модель ещё пишет слова:
+     * граф отвечает на «что происходит» быстрее, чем это успеет сказать текст.
+     */
+    if (wantsPipeline(questionState.question, questionState.plan?.expects)) {
+      const pipeline = buildPipeline({ pages, allPages: params.source.pages });
+
+      if (pipeline.nodes.length >= 2) {
+        send({ type: 'stage', stage: 'write', note: 'Строю граф пайплайна' });
+        send({ type: 'pipeline', nodes: pipeline.nodes, edges: pipeline.edges });
+      }
+    }
+
     const shape = shapeOf(questionState, pages, params.config);
 
     if (shape.kind === 'single') {

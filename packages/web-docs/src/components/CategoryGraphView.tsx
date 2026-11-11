@@ -5,15 +5,15 @@ import {
   Handle,
   Position,
   ReactFlow,
-  ReactFlowInstance,
   type Edge,
   type Node,
   type NodeProps,
+  type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { CategoryGraph, GraphEdge, GraphNode } from '../docs/categoryGraph';
+import type { CategoryGraph, GraphNode } from '../docs/categoryGraph';
 import { categoryRoute, nodeAnchor, routeOf } from '../docs/doc';
 import { paintSources } from '../docs/graphColors';
 import { assignPorts, handleId, portOffset, portsOf } from '../docs/graphPorts';
@@ -115,7 +115,7 @@ function layout(graph: CategoryGraph, selected: string | null): { nodes: Node[];
        */
       style: {
         ...(color ? { style: { stroke: color } } : {}),
-        strokeWidth: 3
+        strokeWidth: 3,
       },
       // Стрелка нужна: без неё направление зависимости угадывается по цвету.
       markerEnd: {
@@ -232,8 +232,6 @@ function detailHref(node: GraphNode): string {
   return `${routeOf(path)}${anchor}`;
 }
 
-
-
 /**
  * Граф и карточка вместе: выбор узла живёт здесь, потому что подсвечивает
  * и связи на канвасе, и содержимое карточки. Разнести состояние по двум
@@ -243,8 +241,8 @@ export function CategoryGraphView({ graph }: { graph: CategoryGraph }) {
   const navigate = useNavigate();
   const [selected, setSelected] = useState<string | null>(null);
   const laid = useMemo(() => layout(graph, selected), [graph, selected]);
-  const ref = useRef<HTMLDivElement>(null)
-  const flowRef = useRef<ReactFlowInstance>(null)
+  const ref = useRef<HTMLDivElement>(null);
+  const flowRef = useRef<ReactFlowInstance>(null);
 
   if (graph.nodes.length === 0) {
     return <p className="cat__hint">У этой возможности нет описанных сущностей.</p>;
@@ -266,20 +264,17 @@ export function CategoryGraphView({ graph }: { graph: CategoryGraph }) {
     setSelected((current) => (current === id ? null : id));
   };
 
-const onEdgeClick = (_event: unknown, edge: Edge): void => {
-  const target = laid.nodes.find((node) => node.id === edge.target);
-  if (!target) return;
+  const onEdgeClick = (_event: unknown, edge: Edge): void => {
+    const target = laid.nodes.find((node) => node.id === edge.target);
+    if (!target) return;
 
-  const height = target.id.startsWith('category:')
-    ? NODE_HEIGHT - 8
-    : NODE_HEIGHT;
+    const height = target.id.startsWith('category:') ? NODE_HEIGHT - 8 : NODE_HEIGHT;
 
-  flowRef.current?.setCenter(
-    target.position.x + NODE_WIDTH / 2,
-    target.position.y + height / 2,
-    { zoom: 1.5, duration: 500 },
-  );
-};
+    flowRef.current?.setCenter(target.position.x + NODE_WIDTH / 2, target.position.y + height / 2, {
+      zoom: 1.5,
+      duration: 500,
+    });
+  };
 
   return (
     <div className="cat__graph">
@@ -297,7 +292,7 @@ const onEdgeClick = (_event: unknown, edge: Edge): void => {
           nodesDraggable
           nodesConnectable={false}
           elementsSelectable
-          onInit={instance => {
+          onInit={(instance) => {
             flowRef.current = instance;
           }}
         >
@@ -308,9 +303,12 @@ const onEdgeClick = (_event: unknown, edge: Edge): void => {
 
       <GraphDetail graph={graph} selected={selected} />
 
-      <button onClick={() => {
-        ref.current?.requestFullscreen();
-      }} type="submit">
+      <button
+        onClick={() => {
+          ref.current?.requestFullscreen();
+        }}
+        type="submit"
+      >
         На весь экран
       </button>
     </div>

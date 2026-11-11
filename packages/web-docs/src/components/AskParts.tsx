@@ -2,7 +2,10 @@ import { Link } from 'react-router-dom';
 import type { PlanResult } from '../ask/api';
 import type { ChatTurn } from '../ask/turn';
 import { findPage, routeOf } from '../docs/doc';
+import { AnswerSections } from './AnswerSections';
+import { DiffView } from './DiffView';
 import { MarkdownView } from './MarkdownView';
+import { PipelineGraph } from './PipelineGraph';
 import { ProcessPanel } from './ProcessPanel';
 
 /**
@@ -62,29 +65,84 @@ export function Sources({ paths }: { paths: readonly string[] }) {
   );
 }
 
+/**
+ * План правки: шаги, изменения и — если не вышло — причина.
+ *
+ * Порядок задан полезностью. Шаги идут первыми и обязательны: именно по ним
+ * видно, где и что менять, и они остаются, даже когда операции составить
+ * не удалось. Diff вторым: он показывает саму правку. Список операций
+ * последним и кратко — это техническая сводка, а не руководство.
+ */
 export function PlanView({ plan }: { plan: PlanResult }) {
   return (
-    <div>
-      <h3>Операции</h3>
-      {plan.operations.length === 0 ? (
-        <p>План не содержит операций.</p>
+    <div className="plan">
+      <h3>Что менять</h3>
+
+      {plan.steps.length === 0 ? (
+        <p className="plan__missing">
+          Пошагового руководства нет: модель не смогла назвать, где вносить правку.
+        </p>
       ) : (
-        <ol>
-          {plan.operations.map((operation, index) => (
-            <li key={index}>
-              <strong>{operation.op}</strong>: <code>{operation.target}</code>
-              {operation.reason ? ` — ${operation.reason}` : null}
+        <ol className="steps">
+          {plan.steps.map((step) => (
+            <li className="steps__item" key={`${step.order}-${step.file}`}>
+              <p className="steps__head">
+                <span className="steps__order">{step.order}</span>
+                {step.title}
+              </p>
+              <p className="steps__where">
+                <code>{step.file}</code>
+                {step.entity ? ` · ${step.entity}` : ''}
+                {step.place ? ` · ${step.place}` : ''}
+              </p>
+              <p className="steps__action">{step.action}</p>
+              {step.why ? <p className="steps__why">Почему: {step.why}</p> : null}
             </li>
           ))}
         </ol>
       )}
-      <p>
-        Идентификатор плана: <code>{plan.id}</code>
+
+      {plan.diffs.length > 0 ? (
+        <>
+          <h3>Изменения</h3>
+          <DiffView diffs={plan.diffs} />
+        </>
+      ) : null}
+
+      {plan.missing.length > 0 ? (
+        <div className="plan__missing">
+          Чего не хватило для полного плана:
+          <ul>
+            {plan.missing.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {plan.operations.length > 0 ? (
+        <details className="plan__ops">
+          <summary>Операции для применения ({plan.operations.length})</summary>
+          <ol>
+            {plan.operations.map((operation, index) => (
+              <li key={index}>
+                <strong>{operation.op}</strong>: <code>{operation.target}</code>
+                {operation.reason ? ` — ${operation.reason}` : null}
+              </li>
+            ))}
+          </ol>
+        </details>
+      ) : (
+        <p className="plan__missing">
+          Готовых изменений для применения нет — только руководство выше. Пошаговый план остаётся
+          полезным: по нему правку можно сделать вручную.
+        </p>
+      )}
+
+      <p className="steps__why">
+        План хранится в памяти сервиса и исчезнет после перезапуска. Полный адрес:{' '}
+        <code>{plan.url}</code>
       </p>
-      <p>
-        Адрес полного плана: <code>{plan.url}</code>
-      </p>
-      <p>План хранится в памяти сервиса и исчезнет после его перезапуска.</p>
     </div>
   );
 }
@@ -99,6 +157,7 @@ export function Bubble({
   onToggleProcess: () => void;
 }) {
   const streaming = message.streaming === true && message.process?.working === true;
+  const hasSections = (message.sections?.length ?? 0) > 0;
 
   return (
     <div className={`ask__turn ask__turn--${message.role}`}>
@@ -106,7 +165,14 @@ export function Bubble({
         <ProcessPanel value={message.process} open={processOpen} onToggle={onToggleProcess} />
       ) : null}
 
-      {message.content ? (
+      {/* Граф идёт до текста: он отвечает на «что происходит» быстрее слов. */}
+      {message.pipeline ? (
+        <PipelineGraph nodes={message.pipeline.nodes} edges={message.pipeline.edges} />
+      ) : null}
+
+      {hasSections ? (
+        <AnswerSections sections={message.sections ?? []} />
+      ) : message.content ? (
         <div className={streaming ? 'ask__streaming' : undefined}>
           <MarkdownView markdown={message.content} />
         </div>

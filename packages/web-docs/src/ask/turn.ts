@@ -24,6 +24,30 @@ export type Process = {
   usage?: { calls: number; chars: number; pages: number; rounds: number } | undefined;
 };
 
+/**
+ * Раздел ответа: суть и тело отдельно.
+ *
+ * Читатель уже знает часть системы, и пересказ ему не нужен — нужен ответ.
+ * Поэтому по умолчанию видна только суть: одно-два предложения, ближайшие
+ * к вопросу. Тело раскрывается по клику, когда подробности действительно
+ * требуются. Так длинный разбор перестаёт быть стеной текста, в которой
+ * нужное лежит в конце.
+ */
+export type AnswerSection = {
+  index: number;
+  title: string;
+  summary: string;
+  body: string;
+  /** Пишется ли раздел прямо сейчас: до первого абзаца показывать нечего. */
+  writing: boolean;
+};
+
+/** Граф пайплайна в ответе: части системы в порядке работы. */
+export type AnswerPipeline = {
+  nodes: import('./chat').PipelineNode[];
+  edges: import('./chat').PipelineEdge[];
+};
+
 export type ChatTurn = {
   role: 'user' | 'assistant';
   content: string;
@@ -32,4 +56,14 @@ export type ChatTurn = {
   process?: Process;
   plan?: PlanResult;
   streaming?: boolean;
+  /**
+   * Разделы ответа, когда их больше одного.
+   *
+   * Отдельно от `content`: разделы приходят событиями с сутью и телом,
+   * и склеивать их в один markdown значит потерять границу между тем,
+   * что видно сразу, и тем, что раскрывается.
+   */
+  sections?: AnswerSection[];
+  /** Граф пайплайна, если вопрос был про порядок работы. */
+  pipeline?: AnswerPipeline;
 };

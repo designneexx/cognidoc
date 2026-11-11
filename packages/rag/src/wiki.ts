@@ -1,11 +1,10 @@
-import type { Instructions } from '@cognidoc/apply';
 import type { ChatEvent } from './chat/events';
 import { runChat } from './chat/session';
 import { loadRagConfig, type RagConfig } from './config';
 import { loadCorpus, type CorpusSource } from './corpus/load';
 import { renderInventory } from './corpus/load';
 import { createLlm, type ChatMessage, type Llm } from './llm';
-import { buildPlan } from './plan';
+import { buildPlan, type PlanBuildResult } from './planner/plan';
 import { buildCorpusMap, type CorpusMap } from './retrieve/map';
 
 /**
@@ -28,8 +27,11 @@ export type Wiki = {
     emit: (event: ChatEvent) => void,
     options?: { history?: ChatMessage[]; isAlive?: () => boolean },
   ): Promise<void>;
-  /** Составить инструкции по правке проекта под задачу. Отдельно от разговора. */
-  plan(task: string): Promise<Instructions>;
+  /**
+   * Составить план правки: пошаговое руководство и, если удастся,
+   * полное новое содержимое файлов. Отдельно от разговора.
+   */
+  plan(task: string): Promise<PlanBuildResult>;
   reload(): Promise<number>;
   size(): number;
 };
@@ -65,7 +67,7 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
       });
     },
 
-    async plan(task: string): Promise<Instructions> {
+    async plan(task: string): Promise<PlanBuildResult> {
       if (source.pages.length === 0) {
         throw new Error('Представление не сгенерировано: планировать правки не по чему.');
       }

@@ -3,6 +3,8 @@ import type { Instructions } from '@cognidoc/apply';
 import express from 'express';
 import type { ChatEvent } from './chat/events';
 import { log } from './logger';
+import { languageOf, type FileDiff } from './planner/diff';
+import type { PlanBuildResult } from './planner/plan';
 import { askRequestSchema, planRequestSchema } from './schemas/routing';
 import { createWiki } from './wiki';
 
@@ -18,6 +20,41 @@ import { createWiki } from './wiki';
  */
 
 const BODY_LIMIT = '1mb';
+
+/**
+ * Что фронт получает о плане.
+ *
+ * Шаги идут первыми и обязательны: именно они отвечают «где и что менять».
+ * Diff — вторым: он показывает правку, если её удалось составить. Операции
+ * сводятся к короткому списку, потому что полное содержимое файлов уже
+ * разложено по diff и дублировать его в сводке незачем.
+ */
+export type PlanResponse = {
+  summary: string;
+  steps: InstructionStep[];
+  operations: { op: string; target: string; reason: string }[];
+  diffs: FileDiff[];
+  /** Чего не хватило при отборе: честная причина неполного плана. */
+  missing: string[];
+};
+
+function toPlanResponse(result: PlanBuildResult): PlanResponse {
+  const { instructions } = result;
+
+  return {
+    summary: instructions.summary,
+    steps: instructions.steps,
+    operations: instructions.operations.map((item) => ({
+      op: item.op,
+      target: item.op === 'install' ? item.packages.join(', ') : item.path,
+      reason: item.reason ?? '',
+    })),
+    diffs: result.diffs.map((diff) => ({ ...diff, language: languageOf(diff.path) })),
+    missing: result.missing,
+  };
+}
+
+type InstructionStep = Instructions['steps'][number];
 
 export async function startServer(projectDir: string, port: number): Promise<void> {
   const wiki = await createWiki(projectDir);
@@ -40,7 +77,7 @@ export async function startServer(projectDir: string, port: number): Promise<voi
    * строки. Хранилище намеренно невечное: план — это предложение, а не
    * артефакт, и пережить перезапуск сервиса ему незачем.
    */
-  const builds = new Map<string, Instructions>();
+  const builds = new Map<string, PlanResponse>();
 
   app.post('/api/plan', async (request, response) => {
     const parsed = planRequestSchema.safeParse(request.body);
@@ -51,21 +88,17 @@ export async function startServer(projectDir: string, port: number): Promise<voi
     }
 
     try {
-      const instructions = await wiki.plan(parsed.data.task);
+      const result = await wiki.plan(parsed.data.task);
       const id = randomUUID();
-      builds.set(id, instructions);
+      const payload = toPlanResponse(result);
+      builds.set(id, payload);
 
-      log.info(`план ${id}: ${instructions.operations.length} операций`);
+      log.info(`план ${id}: ${payload.steps.length} шагов, ${payload.operations.length} операций`);
 
       response.json({
         id,
         url: `${request.protocol}://${request.get('host')}/build/${id}`,
-        summary: instructions.summary,
-        operations: instructions.operations.map((item) => ({
-          op: item.op,
-          target: item.op === 'install' ? item.packages.join(', ') : item.path,
-          reason: item.reason ?? '',
-        })),
+        ...payload,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
@@ -75,14 +108,14 @@ export async function startServer(projectDir: string, port: number): Promise<voi
   });
 
   app.get('/build/:id', (request, response) => {
-    const instructions = builds.get(request.params.id);
+    const payload = builds.get(request.params.id);
 
-    if (!instructions) {
+    if (!payload) {
       response.status(404).json({ error: 'плана с таким идентификатором нет' });
       return;
     }
 
-    response.json(instructions);
+    response.json(payload);
   });
 
   /**

@@ -43,6 +43,12 @@ const WRITE_SYSTEM = [
   '(чтобы не повторяться) и материал — описания частей, их сущностей и, где есть,',
   'исходный текст файлов, проверенные против кода.',
   '',
+  'ФОРМАТ РАЗДЕЛА — обязателен и проверяется:',
+  'Первое предложение — СУТЬ: один-два предложения, отвечающие на вопрос раздела',
+  'прямо. Без вступлений, без «в этом разделе рассмотрим». Читатель по умолчанию',
+  'увидит ТОЛЬКО его, поэтому оно должно быть самодостаточным.',
+  'Затем пустая строка. Затем подробности.',
+  '',
   'Правила, нарушение которых делает раздел бесполезным:',
   '- отвечай на вопрос своего раздела и в первую очередь на него;',
   '- опирайся только на материал. Чего в нём нет — того ты не утверждаешь;',
@@ -54,12 +60,24 @@ const WRITE_SYSTEM = [
   '- называй пути в обратных кавычках: читатель должен иметь возможность проверить;',
   '- не пересказывай материал списком. Объясняй, почему устроено так;',
   '- никаких вступлений и общих слов. Каждый абзац несёт факт, путь или связь;',
+  '',
+  'ЕСЛИ ВОПРОС ПРО ИЗМЕНЕНИЕ КОДА — раздел обязан сказать, где и что менять:',
+  '- файл — в обратных кавычках, полным путём;',
+  '- сущность — имя функции, класса или метода, где вносится правка;',
+  '- место — строки или, если строки не видны, начало и конец участка словами',
+  '  («в теле `run`, после проверки материала»);',
+  '- что именно сделать и почему здесь, а не в другом месте.',
+  'Общие рассуждения «нужно добавить обработку» без адреса — не ответ:',
+  'читатель не сможет по нему ничего сделать. Если адреса в материале нет,',
+  'так и скажи одной фразой и назови, чего не хватает.',
+  '',
   '- недостаток формулируй от документации, а не от собеседника: не «вы не',
   '  предоставили» и не «в этой выборке нет», а «в документации не описано» —',
   '  и только если этого действительно нет в показанном материале;',
   '- markdown, без заголовка первого уровня: заголовок раздела уже задан.',
   '',
   'Длина — по потребности вопроса, но не больше 900 слов на раздел.',
+  'Суть — не больше 250 знаков: карточка свёрнута, длинное в неё не влезет.',
 ].join('\n');
 
 const RELATED_PER_HIT = 2;
@@ -261,6 +279,49 @@ function previousText(written: { title: string; tail: string }[]): string {
   ].join('\n\n');
 }
 
+/**
+ * Где кончается суть.
+ *
+ * Модель пишет раздел по формату: первое предложение-выжимка, пустая строка,
+ * подробности. Но полагаться на послушность нельзя, поэтому граница ищется
+ * по трём признакам по очереди: пустая строка, конец первого предложения,
+ * предел длины. Первые два — замысел, третий — страховка: без него раздел
+ * без пустой строки ушёл бы в карточку целиком и она развернулась бы.
+ */
+const SUMMARY_LIMIT = 320;
+
+export function splitSummary(text: string): { summary: string; body: string } {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return { summary: '', body: '' };
+
+  const blank = trimmed.indexOf('\n\n');
+  if (blank > 0 && blank <= SUMMARY_LIMIT) {
+    return {
+      summary: trimmed.slice(0, blank).trim(),
+      body: trimmed.slice(blank).trim(),
+    };
+  }
+
+  // Пустой строки нет: берём первое предложение, если оно не гигантское.
+  const sentence = /^.{20,}?[.!?](?=\s|$)/s.exec(trimmed);
+  if (sentence && sentence[0].length <= SUMMARY_LIMIT) {
+    return {
+      summary: sentence[0].trim(),
+      body: trimmed.slice(sentence[0].length).trim(),
+    };
+  }
+
+  if (trimmed.length <= SUMMARY_LIMIT) return { summary: trimmed, body: '' };
+
+  const cut = trimmed.slice(0, SUMMARY_LIMIT);
+  const space = cut.lastIndexOf(' ');
+
+  return {
+    summary: `${space > SUMMARY_LIMIT * 0.6 ? cut.slice(0, space) : cut}…`,
+    body: trimmed,
+  };
+}
+
 export async function writeSections(params: {
   plan: SectionsPlan;
   state: ChatState;
@@ -284,8 +345,6 @@ export async function writeSections(params: {
       stage: 'write',
       note: `Пишу раздел ${index + 1} из ${params.plan.sections.length}: ${section.title}`,
     });
-    // Заголовок идёт обычным текстом: читатель видит один растущий документ.
-    params.emit({ type: 'delta', text: `\n\n## ${index + 1}. ${section.title}\n\n` });
 
     const pages = materialOf({
       section,
@@ -329,10 +388,46 @@ export async function writeSections(params: {
 
     account(params.state, messages);
 
-    const answer = await params.llm.stream({ model: params.config.heavyModel, messages }, (delta) =>
-      params.emit({ type: 'delta', text: delta }),
+    /**
+     * Поток идёт в состояние как есть, но суть отделяется на лету.
+     *
+     * Как только первый абзац закрыт, отдаём `section-summary`: карточка
+     * раздела показывает выжимку сразу, не дожидаясь конца раздела. Без
+     * этого читатель ждал бы весь текст — а он и есть то, что сворачивается.
+     */
+    let accumulated = '';
+    let summarySent = false;
+
+    const answer = await params.llm.stream(
+      { model: params.config.heavyModel, messages },
+      (delta) => {
+        accumulated += delta;
+        params.emit({ type: 'delta', text: delta, section: index });
+
+        if (summarySent) return;
+
+        const split = splitSummary(accumulated);
+        // Первый абзац закрыт — выжимка готова, тело уже началось.
+        if (split.body.length > 0 || accumulated.length > SUMMARY_LIMIT) {
+          summarySent = true;
+          params.emit({ type: 'section-summary', index, summary: split.summary });
+        }
+      },
     );
 
+    const split = splitSummary(answer);
+
+    if (!summarySent && split.summary) {
+      params.emit({ type: 'section-summary', index, summary: split.summary });
+    }
+
+    params.emit({
+      type: 'section-done',
+      index,
+      title: section.title,
+      summary: split.summary,
+      body: split.body || split.summary,
+    });
     params.emit({ type: 'section', index, title: section.title, phase: 'end' });
 
     for (const page of pages) sources.add(page.path);

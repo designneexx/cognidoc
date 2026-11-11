@@ -25,6 +25,14 @@ export type RawNode = {
   name: string;
   kind: string;
   description: string;
+  /**
+   * Смысловое имя: что сущность делает, на языке читателя.
+   *
+   * Проставляется Аналитиком роли и приходит в documentation.json. Поле
+   * необязательное: у сущностей, до которых разбор не дошёл, его нет,
+   * и подставлять вместо него `name` должен вызывающий, а не схема.
+   */
+  label?: string;
   relPath: string;
   fromLine: number;
   toLine: number;

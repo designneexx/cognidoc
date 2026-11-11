@@ -20,6 +20,21 @@ export type MissingItem = { what: string; candidates: string[]; queries: string[
 
 export type ChatUsage = { calls: number; chars: number; pages: number; rounds: number };
 
+/** Шаг пайплайна: только исполняемое, типы и константы сюда не попадают. */
+export type PipelineNode = {
+  id: string;
+  label: string;
+  kind: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  description: string;
+  /** 0 — самые самодостаточные; дальше по возрастанию зависимости. */
+  layer: number;
+};
+
+export type PipelineEdge = { id: string; source: string; target: string };
+
 export type ChatEvent =
   | { type: 'stage'; stage: ChatStage; note: string }
   | { type: 'queries'; queries: string[] }
@@ -34,7 +49,13 @@ export type ChatEvent =
       sections?: { title: string; question: string }[];
     }
   | { type: 'section'; index: number; title: string; phase: 'start' | 'end' }
-  | { type: 'delta'; text: string }
+  /** Суть раздела: приходит раньше тела, чтобы карточка была не пустой. */
+  | { type: 'section-summary'; index: number; summary: string }
+  /** Раздел целиком: суть и тело отдельно, как их разделил сервер. */
+  | { type: 'section-done'; index: number; title: string; summary: string; body: string }
+  /** Граф пайплайна: порядок работы частей, построен кодом, а не моделью. */
+  | { type: 'pipeline'; nodes: PipelineNode[]; edges: PipelineEdge[] }
+  | { type: 'delta'; text: string; section?: number }
   | { type: 'done'; sources: string[]; truncated: string[]; usage: ChatUsage }
   | { type: 'error'; message: string };
 

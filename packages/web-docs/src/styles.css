@@ -1251,3 +1251,360 @@ pre {
   font-family: ui-monospace, Consolas, monospace;
   margin-right: 4px;
 }
+
+
+/* ───────────────────────────── разделы ответа и граф пайплайна ── */
+
+/*
+ * Раздел ответа — карточка с сутью и телом.
+ *
+ * Суть видна всегда: это ответ на вопрос, а не вступление к нему. Тело
+ * раскрывается кликом. Прежде ответ приходил стеной текста, и нужное лежало
+ * в конце — теперь его видно сразу, а глубина остаётся доступной.
+ */
+.answer {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+
+.answer__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.answer__expand {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+
+.answer__expand:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.answer__section {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.answer__section--open {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+
+.answer__section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 12px 6px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.answer__section-head:disabled {
+  cursor: default;
+}
+
+.answer__section-index {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.answer__section-title {
+  flex: 1;
+}
+
+.answer__section-badge {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.answer__section-toggle {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.answer__section-summary {
+  padding: 0 12px 10px 34px;
+  font-size: 14px;
+}
+
+.answer__section-summary p {
+  margin: 0;
+}
+
+.answer__section-body {
+  padding: 10px 12px 12px 34px;
+  border-top: 1px dashed var(--border);
+  font-size: 14px;
+}
+
+/* ───────────────────────────────────── граф пайплайна в ответе ── */
+
+.flow {
+  margin: 12px 0 4px;
+}
+
+.flow__hint {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.flow__canvas {
+  height: 420px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.flow__node {
+  width: 190px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+  display: grid;
+  gap: 1px;
+  cursor: pointer;
+}
+
+.flow__node:hover {
+  border-color: var(--accent);
+}
+
+.flow__node-label {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.flow__node-path {
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flow__edge path {
+  stroke: var(--muted);
+  stroke-width: 1.4;
+  opacity: 0.8;
+}
+
+
+/* ─────────────────────────────── diff правки, как в обзоре MR ── */
+
+/*
+ * Показывается только изменённый участок, с номерами строк и контекстом.
+ * Файл целиком не нужен: правка в нём утонула бы.
+ */
+.diff {
+  display: grid;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.diff__file {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #1e1e1e;
+}
+
+.diff__path {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.diff__stat {
+  display: flex;
+  gap: 8px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.diff__plus {
+  color: #6cbb8e;
+}
+
+.diff__minus {
+  color: #d98b8b;
+}
+
+.diff__new {
+  color: var(--muted);
+}
+
+.diff__hunk + .diff__hunk {
+  border-top: 1px solid #333;
+}
+
+.diff__header {
+  margin: 0;
+  padding: 4px 12px;
+  background: #252526;
+  color: #7f8c93;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+}
+
+.diff__pre {
+  margin: 0;
+  padding: 6px 0;
+  overflow-x: auto;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.diff__line {
+  display: flex;
+  gap: 0;
+  white-space: pre;
+}
+
+.diff__line--removed {
+  background: rgba(217, 139, 139, 0.14);
+}
+
+.diff__line--added {
+  background: rgba(108, 187, 142, 0.14);
+}
+
+.diff__num {
+  flex: none;
+  width: 42px;
+  padding-right: 8px;
+  text-align: right;
+  color: #5a6169;
+  user-select: none;
+}
+
+.diff__mark {
+  flex: none;
+  width: 18px;
+  text-align: center;
+  color: #7f8c93;
+  user-select: none;
+}
+
+.diff__line--removed .diff__mark {
+  color: #d98b8b;
+}
+
+.diff__line--added .diff__mark {
+  color: #6cbb8e;
+}
+
+.diff__code {
+  flex: 1;
+  padding-right: 12px;
+}
+
+/* ─────────────────────────────────────── шаги плана ── */
+
+.steps {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  counter-reset: step;
+}
+
+.steps__item {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 10px 14px;
+  background: var(--surface);
+}
+
+.steps__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.steps__order {
+  flex: none;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.steps__where {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+.steps__action {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.steps__why {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.plan__missing {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.plan__missing ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
