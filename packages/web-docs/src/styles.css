@@ -1252,7 +1252,6 @@ pre {
   margin-right: 4px;
 }
 
-
 /* ───────────────────────────── разделы ответа и граф пайплайна ── */
 
 /*
@@ -1424,7 +1423,6 @@ pre {
   opacity: 0.8;
 }
 
-
 /* ─────────────────────────────── diff правки, как в обзоре MR ── */
 
 /*
@@ -1541,7 +1539,6 @@ pre {
   white-space: pre;
 }
 
-
 .steps__why {
   margin: 0;
   color: var(--muted);
@@ -1573,8 +1570,12 @@ pre {
   font-size: 14px;
 }
 
-.plan__summary > :first-child { margin-top: 0; }
-.plan__summary > :last-child { margin-bottom: 0; }
+.plan__summary > :first-child {
+  margin-top: 0;
+}
+.plan__summary > :last-child {
+  margin-bottom: 0;
+}
 
 .plan__files {
   display: flex;
@@ -1586,7 +1587,9 @@ pre {
   font-size: 12.5px;
 }
 
-.plan__files > span + span { margin-left: 8px; }
+.plan__files > span + span {
+  margin-left: 8px;
+}
 
 .plan__file {
   display: inline-block;
@@ -1605,7 +1608,9 @@ pre {
   padding-top: 8px;
 }
 
-.steps__diff .diff__file { background: #1e1e1e; }
+.steps__diff .diff__file {
+  background: #1e1e1e;
+}
 
 /* Пока грузится чанк просмотрщика: держим высоту, чтобы текст не прыгал. */
 .diff__placeholder {

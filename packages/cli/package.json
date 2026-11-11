@@ -6,7 +6,8 @@
     "lint:write": "eslint src --fix",
     "build": "node esbuild.config.mjs",
     "dev": "npm run build -- --watch",
-    "pack": "npm pack"
+    "pack": "npm pack",
+    "tsc": "tsc"
   },
   "keywords": [
     "cli",

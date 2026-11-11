@@ -100,7 +100,6 @@ export function refineCapabilities(
   additions: { name: string; rationale: string }[],
 ): Capability[] {
   const confirmed = new Set(confirmedNames.map(normaliseName));
-  const byName = new Map(drafts.map((capability) => [normaliseName(capability.name), capability]));
   const used = new Set(drafts.map((capability) => capability.id));
   const result: Capability[] = [];
 

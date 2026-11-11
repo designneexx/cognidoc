@@ -1,7 +1,7 @@
-import { type ConfigOverrides } from '@cognidoc/core';
-import { Command } from 'commander';
 import { relative, resolve, sep } from 'node:path';
+import { type ConfigOverrides } from '@cognidoc/core';
 import { watch as watchFiles } from 'chokidar';
+import { Command } from 'commander';
 import { type EditOptions } from './edit';
 
 export const REPRESENTATION_DIR = 'philosophy-represenation';
@@ -83,9 +83,9 @@ function shouldIgnoreWatchPath(rootDir: string, path: string): boolean {
   const relativePath = relative(rootDir, path);
   if (!relativePath) return false;
 
-  return relativePath.split(sep).some(
-    (part) => part === 'node_modules' || part === '.git' || part === REPRESENTATION_DIR,
-  );
+  return relativePath
+    .split(sep)
+    .some((part) => part === 'node_modules' || part === '.git' || part === REPRESENTATION_DIR);
 }
 
 async function watchProject(args: GenerateArgs, generate: Handlers['generate']): Promise<void> {
@@ -105,7 +105,9 @@ async function watchProject(args: GenerateArgs, generate: Handlers['generate']):
       if (!ready) {
         rejectReady(error);
       } else {
-        process.stderr.write(`Ошибка наблюдения за файлами: ${error instanceof Error ? error.message : String(error)}\n`);
+        process.stderr.write(
+          `Ошибка наблюдения за файлами: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
         process.exitCode = 1;
       }
     });

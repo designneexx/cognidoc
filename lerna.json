@@ -1,18 +1,22 @@
 {
-    "packages": [
-        "packages/core",
-        "packages/cli"
-    ],
-    "version": "independent",
-    "npmClient": "npm",
-    "command": {
-      "publish": {
-        "message": "publish"
-      }
-    },
-    "bootstrap": {
-      "npmClientArgs": [
-        "--no-package-lock"
-      ]
+  "packages": [
+    "packages/core",
+    "packages/cli",
+    "packages/web-docs",
+    "packages/doc-mcp-plugin",
+    "packages/rag",
+    "packages/apply"
+  ],
+  "version": "independent",
+  "npmClient": "npm",
+  "command": {
+    "publish": {
+      "message": "publish"
     }
+  },
+  "bootstrap": {
+    "npmClientArgs": [
+      "--no-package-lock"
+    ]
+  }
 }

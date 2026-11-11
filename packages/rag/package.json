@@ -14,7 +14,8 @@
     "serve": "tsx src/bin.ts serve",
     "ask": "tsx src/bin.ts ask",
     "lint:check": "eslint src",
-    "lint:write": "eslint src --fix"
+    "lint:write": "eslint src --fix",
+    "tsc": "tsc"
   },
   "dependencies": {
     "@cognidoc/apply": "^0.1.0",

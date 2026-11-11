@@ -109,8 +109,12 @@ export function createLlm(config: RagConfig): Llm {
   });
 
   /** Потолок ответа: один и тот же для полного и потокового вызова. */
-  function limitOf(params: CompleteParams): { max_tokens: number } | Record<string, never> {
-    return params.maxTokens && params.maxTokens > 0 ? { max_completion_tokens: params.maxTokens } : {};
+  function limitOf(
+    params: CompleteParams,
+  ): { max_completion_tokens: number } | Record<string, never> {
+    return params.maxTokens && params.maxTokens > 0
+      ? { max_completion_tokens: params.maxTokens }
+      : {};
   }
 
   function stopOf(reason: string | null | undefined): StopReason {

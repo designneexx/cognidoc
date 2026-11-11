@@ -9,7 +9,8 @@
   },
   "scripts": {
     "lint:check": "eslint src",
-    "lint:write": "eslint src --fix"
+    "lint:write": "eslint src --fix",
+    "tsc": "tsc"
   },
   "dependencies": {
     "pathe": "^2.0.3",

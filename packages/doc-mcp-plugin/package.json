@@ -13,7 +13,8 @@
   "scripts": {
     "serve": "tsx src/bin.ts",
     "lint:check": "eslint src",
-    "lint:write": "eslint src --fix"
+    "lint:write": "eslint src --fix",
+    "tsc": "tsc"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
