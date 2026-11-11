@@ -415,7 +415,7 @@ export async function writeSections(params: {
       },
     );
 
-    const split = splitSummary(answer);
+    const split = splitSummary(answer.text);
 
     if (!summarySent && split.summary) {
       params.emit({ type: 'section-summary', index, summary: split.summary });
@@ -431,7 +431,7 @@ export async function writeSections(params: {
     params.emit({ type: 'section', index, title: section.title, phase: 'end' });
 
     for (const page of pages) sources.add(page.path);
-    written.push({ title: section.title, tail: tailOf(answer) });
+    written.push({ title: section.title, tail: tailOf(answer.text) });
   }
 
   return [...sources];

@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { dirname, join } from 'pathe';
+import { applyPatch } from './patch';
 import { assertSafePackageName, resolveInside } from './safety';
 import type { Instructions, Operation } from './schema';
 
@@ -38,7 +39,6 @@ export type ExecuteReport = {
 function describe(operation: Operation): string {
   return operation.op === 'install' ? operation.packages.join(', ') : operation.path;
 }
-
 /** Копия прежнего содержимого рядом с прогоном: откат без git. */
 async function backup(absPath: string, relPath: string, backupDir: string): Promise<void> {
   if (!existsSync(absPath)) return;
@@ -53,21 +53,64 @@ async function applyWrite(
   options: ExecuteOptions,
   backupDir: string,
 ): Promise<string> {
+  return applyText(operation.path, operation, operation.content, options, backupDir);
+}
+
+/**
+ * Замена участка в существующем файле.
+ *
+ * Файла нет — это отказ, а не создание: правка ссылается на текст, которого
+ * не существует, и записать вместо него один новый фрагмент значит потерять
+ * всё, ради чего файл создавался. Пусть модель пришлёт `write`.
+ */
+async function applyPatchOperation(
+  operation: Extract<Operation, { op: 'patch' }>,
+  options: ExecuteOptions,
+  backupDir: string,
+): Promise<string> {
   const absPath = resolveInside(options.projectDir, operation.path);
+
+  if (!existsSync(absPath)) {
+    throw new Error('файла нет — правка участком требует существующего файла');
+  }
+
+  const before = await readFile(absPath, 'utf8');
+  const outcome = applyPatch(before, operation.find, operation.replace);
+
+  if (!outcome.ok) throw new Error(outcome.reason);
+
+  return applyText(operation.path, operation, outcome.text, options, backupDir, before);
+}
+
+/** Запись готового текста: общая часть полной записи и замены участка. */
+async function applyText(
+  path: string,
+  operation: Operation,
+  next: string,
+  options: ExecuteOptions,
+  backupDir: string,
+  known?: string,
+): Promise<string> {
+  const absPath = resolveInside(options.projectDir, path);
   const existed = existsSync(absPath);
 
   if (existed) {
-    const current = await readFile(absPath, 'utf8');
-    if (current === operation.content) return 'без изменений';
+    const current = known ?? (await readFile(absPath, 'utf8'));
+    if (current === next) return 'без изменений';
   }
 
-  if (options.dryRun) return existed ? 'перезаписал бы' : 'создал бы';
+  if (options.dryRun) {
+    if (!existed) return 'создал бы';
+    return operation.op === 'patch' ? 'заменил бы участок' : 'перезаписал бы';
+  }
 
-  await backup(absPath, operation.path, backupDir);
+  await backup(absPath, path, backupDir);
   await mkdir(dirname(absPath), { recursive: true });
-  await writeFile(absPath, operation.content, 'utf8');
+  await writeFile(absPath, next, 'utf8');
 
-  return existed ? 'перезаписан' : 'создан';
+  if (!existed) return 'создан';
+
+  return operation.op === 'patch' ? 'участок заменён' : 'перезаписан';
 }
 
 async function applyDelete(
@@ -108,6 +151,7 @@ function applyOne(
   backupDir: string,
 ): Promise<string> {
   if (operation.op === 'write') return applyWrite(operation, options, backupDir);
+  if (operation.op === 'patch') return applyPatchOperation(operation, options, backupDir);
   if (operation.op === 'delete') return applyDelete(operation, options, backupDir);
 
   return applyInstall(operation, options);

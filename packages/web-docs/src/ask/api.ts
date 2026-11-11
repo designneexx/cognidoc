@@ -32,30 +32,33 @@ export type PlanStep = {
   place: string;
   action: string;
   why: string;
+  /**
+   * Фрагмент кода, который нужно поставить на месте.
+   *
+   * Главное, что видит человек, когда операцию применить нельзя: по нему
+   * правку делают руками. Без него шаг «добавь проверку» на крупном файле
+   * бесполезен — а крупный файл в контекст целиком и не попадает.
+   */
+  code?: string;
 };
 
-export type DiffLine = {
-  kind: 'context' | 'removed' | 'added';
-  text: string;
-  oldLine?: number;
-  newLine?: number;
-};
-
-export type DiffHunk = {
-  header: string;
-  oldStart: number;
-  newStart: number;
-  lines: DiffLine[];
-};
-
-/** Изменения одного файла: только правленые участки, как в обзоре MR. */
+/**
+ * Правка одного файла: пара «было / стало».
+ *
+ * Сравнение считает фронт, а не сервер. Серверу для этого пришлось бы
+ * держать разбор diff-формата, подсветку и нумерацию строк — всё, что нужно
+ * только показу. Здесь же достаточно двух текстов, а всё остальное умеет
+ * `@git-diff-view`.
+ */
 export type FileDiff = {
   path: string;
+  /** Текущий текст файла. Пустая строка — файл создаётся. */
+  before: string;
+  /** Предлагаемый текст. */
+  after: string;
+  /** Файл новый: сравнивать не с чем, но показать его всё равно надо. */
   added: boolean;
-  content?: string;
-  hunks: DiffHunk[];
-  addedLines: number;
-  removedLines: number;
+  /** Язык подсветки, определённый по расширению на сервере. */
   language?: string;
 };
 
@@ -70,6 +73,22 @@ export type PlanResult = {
   missing: string[];
 };
 
+/**
+ * События планировщика.
+ *
+ * Составление плана длится десятки секунд, и готовый ответ в конце — это
+ * десятки секунд пустого экрана. Шаг приходит, как только модель его
+ * дописала, поэтому читатель начинает читать план раньше, чем тот готов.
+ */
+export type PlanEvent =
+  | { type: 'stage'; stage: 'select' | 'write' | 'diff'; note: string }
+  | { type: 'selection'; edit: string[]; read: string[]; missing: string[] }
+  | { type: 'reading'; path: string; chars: number; truncated: boolean }
+  | { type: 'summary'; text: string }
+  | { type: 'step'; step: PlanStep }
+  | { type: 'done'; id: string; url: string; plan: Omit<PlanResult, 'id' | 'url'> }
+  | { type: 'error'; message: string };
+
 /** Сервис не поднят — это отдельный случай, и подсказка нужна конкретная. */
 function offlineMessage(): string {
   return (
@@ -82,20 +101,66 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function post(url: string, payload: unknown): Promise<unknown> {
+/** Событие приходит из сети: доверять его форме нельзя, проверяем на границе. */
+function toPlanEvent(raw: string): PlanEvent | undefined {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+
+  if (!isRecord(parsed) || typeof parsed.type !== 'string') return undefined;
+
+  return parsed as PlanEvent;
+}
+
+/** Разбирает буфер потока на события, оставляя недописанный остаток. */
+function drain(buffer: string): { events: PlanEvent[]; rest: string } {
+  const events: PlanEvent[] = [];
+  const blocks = buffer.split('\n\n');
+  const rest = blocks.pop() ?? '';
+
+  for (const block of blocks) {
+    for (const line of block.split('\n')) {
+      if (!line.startsWith('data:')) continue;
+
+      const event = toPlanEvent(line.slice(5).trim());
+      if (event) events.push(event);
+    }
+  }
+
+  return { events, rest };
+}
+
+/**
+ * План правки потоком.
+ *
+ * EventSource не подходит: он умеет только GET, а задача — тело запроса.
+ * Поэтому тот же приём, что у разговора: fetch, читатель тела, разбор
+ * блоков `data:`.
+ */
+export async function planTask(
+  task: string,
+  onEvent: (event: PlanEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
   let response: Response;
 
   try {
-    response = await fetch(url, {
+    response = await fetch('/api/plan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ task }),
+      ...(signal ? { signal } : {}),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') return;
     throw new Error(offlineMessage());
   }
 
-  if (!response.ok) {
+  if (!response.ok || !response.body) {
     const details: unknown = await response.json().catch(() => ({}));
     const message =
       isRecord(details) && typeof details.error === 'string'
@@ -104,32 +169,21 @@ async function post(url: string, payload: unknown): Promise<unknown> {
     throw new Error(message);
   }
 
-  return response.json();
-}
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
 
-export async function planTask(task: string): Promise<PlanResult> {
-  const result = await post('/api/plan', { task });
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
 
-  if (
-    !isRecord(result) ||
-    typeof result.id !== 'string' ||
-    typeof result.url !== 'string' ||
-    typeof result.summary !== 'string' ||
-    !Array.isArray(result.steps) ||
-    !Array.isArray(result.operations) ||
-    !Array.isArray(result.diffs) ||
-    !Array.isArray(result.missing)
-  ) {
-    throw new Error('Сервис вернул план в неизвестном формате');
+    buffer += decoder.decode(value, { stream: true });
+    const { events, rest } = drain(buffer);
+    buffer = rest;
+
+    for (const event of events) onEvent(event);
   }
 
-  return {
-    id: result.id,
-    url: result.url,
-    summary: result.summary,
-    steps: result.steps as PlanStep[],
-    operations: result.operations as PlanOperation[],
-    diffs: result.diffs as FileDiff[],
-    missing: result.missing as string[],
-  };
+  // Последний блок мог прийти без завершающей пустой строки.
+  for (const event of drain(`${buffer}\n\n`).events) onEvent(event);
 }

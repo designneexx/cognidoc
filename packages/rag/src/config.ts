@@ -48,6 +48,28 @@ export type RagConfig = {
   deepQuestionChars: number;
   /** Сколько частей отдавать планировщику правок: остальное — только перечнем. */
   planPages: number;
+  /**
+   * Размер одного куска исходника в запросе планировщика.
+   *
+   * Входное окно конечно, а файл правки может быть больше его целиком. Прежде
+   * такой файл обрезался и отдавался модели молча — она писала правку по
+   * началу файла и не знала об остальном. Теперь кусок, который не влезает,
+   * разрезается на фрагменты по этому размеру, и на каждый идёт свой вызов.
+   */
+  planChunkChars: number;
+  /** Строк перекрытия между фрагментами: шов не должен разрезать функцию. */
+  planOverlapLines: number;
+  /** Сколько фрагментов допускается на один файл: дальше — честно в «не хватило». */
+  planMaxFragments: number;
+  /**
+   * Потолок ответа модели в символах.
+   *
+   * Выходное окно ограничено так же, как входное, и это было второй причиной
+   * пустых операций: ответ обрывался на пределе, JSON не закрывался, и весь
+   * план разом превращался в ничто. Теперь потолок известен заранее и на него
+   * рассчитан размер запроса.
+   */
+  outputCharBudget: number;
 
   /**
    * Сколько кругов поиска допускается на один вопрос.
@@ -122,6 +144,10 @@ export function loadRagConfig(): RagConfig {
     /** Какой объём вопроса считать «длинным» и сжимать до плана. */
     deepQuestionChars: intEnv('RAG_DEEP_QUESTION_CHARS', 12_000),
     planPages: intEnv('RAG_PLAN_PAGES', 8),
+    planChunkChars: intEnv('RAG_PLAN_CHUNK_CHARS', 22_000),
+    planOverlapLines: intEnv('RAG_PLAN_OVERLAP', 10),
+    planMaxFragments: intEnv('RAG_PLAN_MAX_FRAGMENTS', 12),
+    outputCharBudget: intEnv('RAG_OUTPUT_CHARS', 26_000),
 
     maxRounds: Math.max(1, intEnv('RAG_MAX_ROUNDS', 2)),
     gateBriefs: intEnv('RAG_GATE_BRIEFS', 12),

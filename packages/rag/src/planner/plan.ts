@@ -1,11 +1,15 @@
-import { instructionsSchema, type Instructions, type PlanStep } from '@cognidoc/apply';
+import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply';
 import type { RagConfig } from '../config';
 import type { CorpusSource } from '../corpus/load';
-import type { CorpusPage } from '../corpus/types';
 import type { Llm } from '../llm';
-import { allocateByNeed } from '../retrieve/budget';
-import { diffOf, type FileDiff } from './diff';
+import { attempt, type Attempt } from './attempt';
+import { diffsOf, type FileDiff } from './diff';
+import type { PlanEmitter } from './events';
+import { withFallbackSteps } from './fallback';
+import { demoteWholeWrites } from './merge';
+import { renderFragment, renderMaterial, type Chunked, type Material } from './render';
 import { selectFiles, type FileSelection } from './select';
+import { PLAN_SYSTEM } from './system';
 
 /**
  * Планировщик правок.
@@ -16,171 +20,21 @@ import { selectFiles, type FileSelection } from './select';
  * причиной. Это руководство остаётся полезным, даже когда второй вопрос
  * не решён.
  *
- * Второй: полное новое содержимое файлов. Оно нужно, чтобы правку можно было
- * применить, но получается далеко не всегда: исходник обрезан, связь не видна,
- * контекст не влез. Прежде неудача здесь означала пустой ответ — теперь
- * остаётся план.
+ * Второй: операции, по которым правку можно применить. Здесь и была главная
+ * поломка: материал отдавался одним запросом, крупный файл в него не влезал,
+ * обрезался — и дальше всё зависело от того, заметит ли это модель. Чаще не
+ * замечала: присылала полное содержимое по началу файла либо не слала
+ * операций вовсе. Человек видел ноль изменений при ненулевом плане.
  *
- * Исходники отбираются как в разговоре: модель по оглавлению выбирает файлы,
- * которые придётся менять, и файлы для чтения. Лексика идёт вторым эшелоном,
- * если модель не ответила.
- */
-
-const SYSTEM = [
-  'Ты готовишь правку проекта. Код ты не применяешь — его применит инструмент.',
-  '',
-  'Отвечай строго объектом JSON:',
-  '{"version":1,"summary":"...","steps":[...],"operations":[...]}',
-  '',
-  'STEPS — пошаговое руководство. Обязательно, даже если операции не выйдут:',
-  '{"order":1,"title":"что сделать","file":"относительный/путь","entity":"имя функции",',
-  ' "place":"строки 40–55 или «после проверки бюджета»","action":"что именно изменить",',
-  '"why":"почему так и что сломается без этого"}',
-  '',
-  'Правила для steps:',
-  '- каждый шаг — одно действие в одном месте. «Добавить проверку и обновить тип»',
-  '  — это два шага;',
-  '- file — полный путь из оглавления, дословно;',
-  '- entity — функция, класс или метод, где вносится правка. Если правка в типе',
-  '  или конфиге, назови его;',
-  '- place — где внутри сущности. По строкам, если строки видны; словами, если нет;',
-  '- action — глагол и предмет: «добавь проверку `if (!raw) return`», а не',
-  '  «нужна обработка ошибок»;',
-  '- why — что сломается без правки. Если объяснить нечего, оставь пустым,',
-  '  но не пиши «для улучшения качества»;',
-  '- порядок — сверху вниз: сначала то, без чего остальное не сработает.',
-  '',
-  'OPERATIONS — полное новое содержимое файлов:',
-  '- {"op":"write","path":"путь","content":"ПОЛНОЕ содержимое","reason":"зачем"}',
-  '- {"op":"delete","path":"путь","reason":"зачем"}',
-  '- {"op":"install","packages":["имя"],"dev":false,"reason":"зачем"}',
-  '',
-  'Правила, нарушение которых делает инструкцию негодной:',
-  '- content — файл целиком, от первой до последней строки. Не фрагмент и не diff.',
-  '  Файл будет записан ровно тем, что ты пришлёшь, и обрезанный текст уничтожит',
-  '  остаток кода;',
-  '- если в конце исходника стоит пометка об обрезке — НЕ переписывай этот файл.',
-  '  Шаг в steps всё равно добавь: по нему правку сделает человек;',
-  '- если исходника нужного файла не показали — не угадывай. Опиши правку в steps;',
-  '- операции могут быть пустыми, steps — нет. Пустой steps при непустом summary',
-  '  означает, что ты не нашёл, что менять: так и напиши в summary.',
-  '- соблюдай стиль и соглашения, видимые в показанных исходниках.',
-].join('\n');
-
-const DESCRIPTION_CAP = 2_000;
-
-/** Файл для модели: описание роли и исходник. Тот же принцип, что в разговоре. */
-function renderFile(page: CorpusPage, budget: number): string {
-  const raw = page.raw ?? '';
-  const description = page.text.slice(0, Math.min(DESCRIPTION_CAP, Math.floor(budget * 0.35)));
-  const sourceShare = budget - description.length;
-  const source = raw.length <= sourceShare ? raw : `${raw.slice(0, sourceShare)}\n…[обрезано]`;
-
-  return [
-    `### ${page.path}`,
-    page.summary ? `Назначение: ${page.summary}\n` : '',
-    description,
-    '',
-    'ИСХОДНИК:',
-    '```',
-    source,
-    '```',
-  ].join('\n');
-}
-
-/** Материал: что менять — целиком, что читать — описанием и началом исходника. */
-function renderMaterial(
-  source: CorpusSource,
-  selection: FileSelection,
-  budget: number,
-): { text: string; truncated: string[] } {
-  const byPath = new Map(source.pages.map((page) => [page.path, page]));
-  const edit = selection.edit.map((path) => byPath.get(path)).filter(isPage);
-  const read = selection.read.map((path) => byPath.get(path)).filter(isPage);
-
-  // Меняемые файлы получают больший бюджет: без их текста правку не составить.
-  const editBudget = Math.floor(budget * 0.78);
-  const needs = edit.map((page) => (page.raw ?? page.text).length + DESCRIPTION_CAP);
-  const limits = allocateByNeed(needs, editBudget);
-  const truncated: string[] = [];
-
-  const parts = edit.map((page, index) => {
-    const limit = limits[index] ?? 0;
-    const rendered = renderFile(page, limit);
-
-    if (rendered.includes('…[обрезано]')) truncated.push(page.path);
-
-    return rendered;
-  });
-
-  const readShare = Math.max(0, budget - editBudget) / Math.max(1, read.length);
-
-  for (const page of read) {
-    parts.push(
-      `### ${page.path}\nНазначение: ${page.summary}\n\n${(page.raw ?? '').slice(0, Math.floor(readShare))}`,
-    );
-  }
-
-  return { text: parts.join('\n\n---\n\n'), truncated };
-}
-
-function isPage(page: CorpusPage | undefined): page is CorpusPage {
-  return page !== undefined;
-}
-
-function parseInstructions(raw: string): Instructions {
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-
-  if (start === -1 || end === -1) throw new Error('модель вернула не JSON');
-
-  const parsed = instructionsSchema.safeParse(JSON.parse(raw.slice(start, end + 1)));
-
-  if (!parsed.success) {
-    const where = parsed.error.issues
-      .slice(0, 5)
-      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
-      .join('; ');
-
-    throw new Error(`план не соответствует формату — ${where}`);
-  }
-
-  return parsed.data;
-}
-
-/**
- * Страховка: без шагов план бесполезен, даже если операции есть.
+ * Теперь потолки известны с двух сторон — вход и выход. Файл, который
+ * не влезает целиком, режется на фрагменты с перекрытием, и на каждый идёт
+ * свой вызов. Обрыв по выходу обнаруживается по `finish_reason` и повторяется
+ * по одному файлу, а не молча съедается разбором.
  *
- * Модель иногда пишет только операции, считая шаги лишними. Но операции —
- * это «файл целиком», по ним не видно, что именно поменялось; шаги — это
- * объяснение. Если их нет, они выводятся из операций: путь и причина уже
- * есть, остаётся назвать это шагом.
+ * Ответ приходит потоком. Собранный целиком план — это десятки секунд тишины,
+ * и тишина неотличима от зависания; шаги же идут по одному, и читатель
+ * начинает читать раньше, чем модель закончила.
  */
-function withFallbackSteps(plan: Instructions): Instructions {
-  if (plan.steps.length > 0) return plan;
-
-  const steps: PlanStep[] = plan.operations.map((operation, index) => ({
-    order: index + 1,
-    title:
-      operation.op === 'install'
-        ? `Установить ${operation.packages.join(', ')}`
-        : operation.op === 'delete'
-          ? `Удалить файл`
-          : `Изменить файл`,
-    file: operation.op === 'install' ? 'package.json' : operation.path,
-    entity: '',
-    place: '',
-    action:
-      operation.op === 'install'
-        ? `Добавить зависимости: ${operation.packages.join(', ')}`
-        : operation.op === 'delete'
-          ? 'Удалить файл целиком'
-          : 'Заменить содержимое файла на предложенное',
-    why: operation.reason ?? '',
-  }));
-
-  return { ...plan, steps };
-}
 
 export type PlanBuildResult = {
   instructions: Instructions;
@@ -197,13 +51,38 @@ export type PlanBuildResult = {
   truncated: string[];
 };
 
-export async function buildPlan(params: {
+export type PlanParams = {
   task: string;
   source: CorpusSource;
   inventory: string;
+  /**
+   * Корень проекта: по нему читается текущий текст файлов для diff.
+   *
+   * Из корпуса его брать нельзя — там исходник обрезан на 40 тысячах знаков
+   * и помечен как обрезанный, и сравнение показало бы удаление всего хвоста.
+   */
+  projectDir: string;
   llm: Llm;
   config: RagConfig;
-}): Promise<PlanBuildResult> {
+  /** Куда отдавать ход работы. Без него план считается молча. */
+  emit?: PlanEmitter;
+};
+
+function budgetOf(params: PlanParams): number {
+  return Math.max(
+    8_000,
+    params.config.contextCharBudget - params.inventory.length - PLAN_SYSTEM.length,
+  );
+}
+
+/** Потолок выхода в токенах: символы делим на плотность русского текста. */
+function maxTokensOf(config: RagConfig): number {
+  return Math.max(1_000, Math.floor(config.outputCharBudget / 2.2));
+}
+
+async function chooseFiles(params: PlanParams): Promise<FileSelection> {
+  params.emit?.({ type: 'stage', stage: 'select', note: 'Выбираю файлы, которые придётся менять' });
+
   const selection = await selectFiles({
     task: params.task,
     source: params.source,
@@ -211,68 +90,264 @@ export async function buildPlan(params: {
     config: params.config,
   });
 
-  const budget = Math.max(
-    8_000,
-    params.config.contextCharBudget - params.inventory.length - SYSTEM.length,
-  );
+  params.emit?.({
+    type: 'selection',
+    edit: selection.edit,
+    read: selection.read,
+    missing: selection.missing,
+  });
 
-  const { text, truncated } = renderMaterial(params.source, selection, budget);
+  return selection;
+}
 
-  const missing = [...selection.missing];
+/** Что показать в сводке, если модель не дала ничего осмысленного. */
+function fallbackSummary(missing: string[]): string {
+  return missing.length > 0
+    ? `Правку не удалось спланировать: ${missing.join('; ')}.`
+    : 'Правку не удалось спланировать: модель не назвала, что менять.';
+}
 
+/** Запрос: задача, перечень проекта, чего не нашли и материал. */
+function requestText(params: PlanParams, missing: string[], material: string): string {
+  return [
+    `Задача: ${params.task}`,
+    '',
+    'ПЕРЕЧЕНЬ ВСЕХ ЧАСТЕЙ ПРОЕКТА:',
+    params.inventory,
+    '',
+    missing.length > 0
+      ? `ЧЕГО НЕ НАШЛОСЬ ПРИ ОТБОРЕ:\n${missing.map((item) => `- ${item}`).join('\n')}\n`
+      : '',
+    'ИСХОДНИКИ:',
+    '',
+    material,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * Накопленный план по всем вызовам.
+ *
+ * Шаги показываются по мере написания, но один и тот же шаг может прийти
+ * дважды — например, при повторном вызове после обрыва. Здесь он проходит
+ * ровно один раз: читатель не должен видеть дубль, и итог тоже.
+ */
+type Draft = {
+  summary: string;
+  steps: PlanStep[];
+  operations: Operation[];
+  dropped: Dropped[];
+  notes: string[];
+};
+
+function createDraft(): Draft {
+  return { summary: '', steps: [], operations: [], dropped: [], notes: [] };
+}
+
+function absorb(draft: Draft, result: Attempt, notes: string[] = []): void {
+  for (const step of result.instructions.steps) {
+    const duplicate = draft.steps.some(
+      (item) =>
+        item.file === step.file &&
+        item.title === step.title &&
+        item.action.slice(0, 80) === step.action.slice(0, 80),
+    );
+
+    if (!duplicate) draft.steps.push(step);
+  }
+
+  draft.operations.push(...result.instructions.operations);
+  draft.dropped.push(...result.dropped);
+  draft.notes.push(...notes);
+}
+
+/**
+ * Один вызов модели: шаги и сводка уходят в поток, ответ возвращается.
+ *
+ * Общая точка для всех запросов — и для сводного, и для повторов по файлам,
+ * и для фрагментов. Разные обёртки над одним и тем же разбором разошлись бы
+ * на первом же краевом случае.
+ */
+async function callPlan(params: PlanParams, draft: Draft, content: string): Promise<Attempt> {
+  const shown = new Set<string>();
+
+  return attempt({
+    llm: params.llm,
+    model: params.config.answerModel,
+    system: PLAN_SYSTEM,
+    content,
+    maxTokens: maxTokensOf(params.config),
+    onStep: (step) => {
+      const key = `${step.file}|${step.order}|${step.title}`;
+      if (shown.has(key)) return;
+
+      shown.add(key);
+      params.emit?.({ type: 'step', step });
+    },
+    onSummary: (text) => {
+      if (draft.summary) return;
+
+      draft.summary = text;
+      params.emit?.({ type: 'summary', text });
+    },
+  });
+}
+
+/**
+ * Повтор по одному файлу после обрыва.
+ *
+ * Потолок вывода не даёт попросить план сразу по всем файлам, когда их много:
+ * ответ упирается в предел и обрывается на середине JSON. Повтор с меньшим
+ * материалом — единственный способ получить вторую половину, не теряя первую:
+ * уже написанные шаги остаются, к ним добавляются недостающие.
+ *
+ * Повторяются только файлы, о которых модель ничего не сказала. Это и есть
+ * признак обрыва: ранние файлы в ответе есть, поздние — нет, потому что текст
+ * кончился на них. Повторять всё подряд значило бы дважды платить за уже
+ * полученное и рисковать дублями.
+ */
+function filesUncovered(draft: Draft, files: { path: string; text: string }[]): typeof files {
+  const mentioned = new Set(draft.steps.map((step) => step.file));
+
+  for (const operation of draft.operations) {
+    if (operation.op !== 'install') mentioned.add(operation.path);
+  }
+
+  return files.filter((file) => !mentioned.has(file.path));
+}
+
+async function retryPerFile(
+  params: PlanParams,
+  draft: Draft,
+  files: { path: string; text: string }[],
+  missing: string[],
+  stop: string,
+): Promise<void> {
+  if (stop !== 'length' || files.length === 0) return;
+
+  const left = filesUncovered(draft, files);
+  if (left.length === 0) return;
+
+  params.emit?.({
+    type: 'stage',
+    stage: 'write',
+    note: `Ответ оборвался — повторяю по файлам (${left.length})`,
+  });
+
+  for (const file of left) {
+    const result = await callPlan(params, draft, requestText(params, missing, file.text));
+    absorb(draft, result, [
+      ...(result.stop === 'length' ? [`${file.path}: ответ снова оборван по пределу вывода`] : []),
+    ]);
+  }
+}
+
+/** Файл по частям: каждый фрагмент — отдельный вызов, шаги нумеруются по порядку. */
+async function planChunked(
+  params: PlanParams,
+  draft: Draft,
+  chunk: Chunked,
+  missing: string[],
+): Promise<void> {
+  for (const fragment of chunk.fragments) {
+    params.emit?.({
+      type: 'stage',
+      stage: 'write',
+      note: `Файл ${chunk.path}: часть ${fragment.index + 1} из ${chunk.fragments.length}`,
+    });
+
+    const content = requestText(params, missing, renderFragment(chunk, fragment));
+    const result = await callPlan(params, draft, content);
+    const { operations, notes } = demoteWholeWrites(result.instructions.operations, fragment);
+
+    absorb(draft, { ...result, instructions: { ...result.instructions, operations } }, [
+      ...notes,
+      ...(result.stop === 'length'
+        ? [`${chunk.path}: ответ по части ${fragment.index + 1} оборван по пределу вывода`]
+        : []),
+    ]);
+  }
+}
+
+/** Причина, по которой операций нет, — в «missing», а не в тишине. */
+function whyNoOperations(draft: Draft, material: Material, stop: string): string[] {
+  if (draft.operations.length > 0) return draft.notes;
+
+  const reasons = [...draft.notes];
+
+  if (stop === 'length') {
+    reasons.push('ответ модели оборван по пределу вывода — план пришёл не весь');
+  }
+  if (draft.steps.length === 0) {
+    reasons.push('модель не прислала ни шагов, ни операций: материал не дал адреса правки');
+  }
+  if (material.chunked.length > 0) {
+    reasons.push(
+      `крупные файлы разобраны по частям: ${material.chunked.map((item) => item.path).join(', ')}`,
+    );
+  }
+
+  return reasons;
+}
+
+export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
+  const selection = await chooseFiles(params);
+  const material = renderMaterial(params.source, selection, budgetOf(params), params.config);
+
+  const missing = [...selection.missing, ...material.missing];
   if (selection.edit.length === 0) {
     missing.push('по оглавлению не нашлось файла, который нужно менять');
   }
 
-  const raw = await params.llm.complete({
-    model: params.config.answerModel,
-    json: true,
-    messages: [
-      { role: 'system', content: SYSTEM },
-      {
-        role: 'user',
-        content: [
-          `Задача: ${params.task}`,
-          '',
-          'ПЕРЕЧЕНЬ ВСЕХ ЧАСТЕЙ ПРОЕКТА:',
-          params.inventory,
-          '',
-          missing.length > 0
-            ? `ЧЕГО НЕ НАШЛОСЬ ПРИ ОТБОРЕ:\n${missing.map((item) => `- ${item}`).join('\n')}\n`
-            : '',
-          'ИСХОДНИКИ:',
-          '',
-          text,
-        ]
-          .filter(Boolean)
-          .join('\n'),
-      },
-    ],
-  });
+  for (const page of params.source.pages) {
+    if (!selection.edit.includes(page.path)) continue;
+
+    params.emit?.({
+      type: 'reading',
+      path: page.path,
+      chars: (page.raw ?? '').length,
+      truncated: material.chunked.some((item) => item.path === page.path),
+    });
+  }
+
+  params.emit?.({ type: 'stage', stage: 'write', note: 'Пишу план: шаги, места, правки' });
+
+  const draft = createDraft();
+  const content = requestText(
+    params,
+    missing,
+    [...material.files.map((file) => file.text), ...material.context].join('\n\n---\n\n'),
+  );
+
+  const first = await callPlan(params, draft, content);
+  absorb(draft, first);
+
+  await retryPerFile(params, draft, material.files, missing, first.stop);
+
+  for (const chunk of material.chunked) {
+    await planChunked(params, draft, chunk, missing);
+  }
+
+  params.emit?.({ type: 'stage', stage: 'diff', note: 'Считаю изменения по файлам' });
+
+  const instructions: Instructions = {
+    version: 1,
+    summary: draft.summary || fallbackSummary(missing),
+    steps: draft.steps.map((step, index) => ({ ...step, order: index + 1 })),
+    operations: draft.operations,
+  };
+
+  const filled = withFallbackSteps(instructions);
 
   return {
-    instructions: withFallbackSteps(parseInstructions(raw)),
-    diffs: diffsOf(params.source, withFallbackSteps(parseInstructions(raw))),
-    missing,
-    truncated,
+    instructions: filled,
+    diffs: diffsOf(params.projectDir, filled.operations),
+    missing: [
+      ...missing,
+      ...whyNoOperations(draft, material, first.stop),
+      ...draft.dropped.map((item) => `${item.where}: ${item.reason}`),
+    ],
+    truncated: material.chunked.map((item) => item.path),
   };
-}
-
-/**
- * Diff по каждой операции записи.
- *
- * Текущий текст берётся из корпуса: он уже прочитан при загрузке, и читать
- * файл с диска второй раз незачем. Если файла в корпусе нет — операция
- * создаёт новый, и он показывается целиком.
- */
-function diffsOf(source: CorpusSource, plan: Instructions): FileDiff[] {
-  const byPath = new Map(source.pages.map((page) => [page.path, page]));
-
-  return plan.operations.flatMap((operation) => {
-    if (operation.op !== 'write') return [];
-
-    const current = byPath.get(operation.path)?.raw ?? '';
-
-    return [diffOf(operation.path, current, operation.content)];
-  });
 }

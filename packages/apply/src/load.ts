@@ -1,13 +1,15 @@
 import { readFile } from 'node:fs/promises';
-import { instructionsSchema, type Instructions } from './schema';
+import { parseInstructionsLenient, type Dropped } from './normalise';
+import type { Instructions } from './schema';
 
 /**
  * Загрузка инструкций из файла или по ссылке.
  *
  * Источник не доверенный в обоих случаях: файл мог быть сгенерирован той же
- * моделью, что и ответ по ссылке. Разбор строгий — схема не прощает лишних
- * полей формы и обрывов, потому что частично понятая инструкция применяется
- * частично, а это худший из исходов.
+ * моделью, что и ответ по ссылке. Разбор терпим к форме, но не к смыслу:
+ * непрошедшая операция отбрасывается с причиной, а не роняет весь план.
+ * Прежде одна операция без `content` обнуляла всё, включая верные шаги, —
+ * и человек видел «инструкции не соответствуют формату» вместо плана.
  */
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -31,7 +33,16 @@ async function fetchText(url: string): Promise<string> {
   return text;
 }
 
-export async function loadInstructions(source: string): Promise<Instructions> {
+/**
+ * Загрузка инструкций: терпимо к форме, строго к содержанию.
+ *
+ * Возвращает и то, что отброшено. Молча проглоченная операция — это правка,
+ * которую просили, но не сделали; показать причину важнее, чем сохранить
+ * аккуратный вид отчёта.
+ */
+export async function loadInstructions(
+  source: string,
+): Promise<{ instructions: Instructions; dropped: Dropped[] }> {
   const text = isUrl(source) ? await fetchText(source) : await readFile(source, 'utf8');
 
   let parsed: unknown;
@@ -41,16 +52,17 @@ export async function loadInstructions(source: string): Promise<Instructions> {
     throw new Error(`источник вернул не JSON: ${source}`);
   }
 
-  const result = instructionsSchema.safeParse(parsed);
+  const { instructions, dropped } = parseInstructionsLenient(parsed);
 
-  if (!result.success) {
-    const where = result.error.issues
-      .slice(0, 5)
-      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
-      .join('; ');
+  /**
+   * Ни одной применимой операции — это не «план с оговорками», а отказ.
+   * Отказ лучше показать явно: применять нечего.
+   */
+  if (instructions.operations.length === 0 && instructions.steps.length === 0) {
+    const why = dropped.map((item) => `${item.where}: ${item.reason}`).join('; ');
 
-    throw new Error(`инструкции не соответствуют формату — ${where}`);
+    throw new Error(`инструкции не содержат ничего применимого — ${why || 'пустой ответ'}`);
   }
 
-  return result.data;
+  return { instructions, dropped };
 }

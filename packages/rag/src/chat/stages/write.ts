@@ -259,5 +259,5 @@ export async function writeSingle(params: {
     params.emit({ type: 'delta', text: delta }),
   );
 
-  return { truncated, text: answer };
+  return { truncated, text: answer.text };
 }

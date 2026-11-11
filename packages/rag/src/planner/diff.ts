@@ -1,133 +1,51 @@
-import { structuredPatch } from 'diff';
+import { readFileSync } from 'node:fs';
+import { applyPatch } from '@cognidoc/apply';
+import { join } from 'pathe';
 
 /**
- * Изменения файла в виде, пригодном для показа.
+ * Изменения файла в том виде, в каком их ждёт просмотрщик.
  *
- * Читателю не нужен весь файл: он просил поправить одну функцию, и показать
- * ей ради этого шестьсот строк — значит спрятать правку в шуме. Нужны только
- * изменённые участки с контекстом — так, как это делает ревью в merge request
- * или боковая панель diff в редакторе.
+ * Раньше сервер считал diff сам и отдавал готовые hunk'и. Это работало,
+ * но заставляло держать на бэкенде разбор изменений, языковую разметку
+ * и расчёт номеров строк — всё это нужно только показу, а показ происходит
+ * в браузере. Теперь сервер отдаёт два полных текста, а diff строит фронт:
+ * библиотека `@git-diff-view` умеет и сравнение, и подсветку, и свёртку
+ * неизменённых участков лучше, чем самодельная реализация.
  *
- * Формат повторяет unified diff: строки с префиксом ` ` — контекст, `-` —
- * удалено, `+` — добавлено. Префикс не косметика: по нему фронт выбирает цвет
- * и подсветку, не разбирая diff самостоятельно.
+ * Тексты берутся с диска, а не из корпуса. Корпус обрезает исходник
+ * на 40 000 знаках и дописывает пометку об обрезке: в diff она попала бы
+ * как настоящая строка кода и весомо исказила бы сравнение — «удалили»
+ * всё, что не поместилось.
+ *
+ * Правка участком считается здесь же, а не на фронте: применять её будет
+ * команда в терминале, и показ обязан идти через тот же код. Иначе человек
+ * подтверждает одно, а на диск ложится другое.
  */
-
-export type DiffLine = {
-  /** ` ` — контекст, `-` — удалено, `+` — добавлено. */
-  kind: 'context' | 'removed' | 'added';
-  text: string;
-  /** Номер строки в старом файле; у добавленных его нет. */
-  oldLine?: number;
-  /** Номер строки в новом файле; у удалённых его нет. */
-  newLine?: number;
-};
-
-export type DiffHunk = {
-  header: string;
-  oldStart: number;
-  newStart: number;
-  lines: DiffLine[];
-};
 
 export type FileDiff = {
   path: string;
-  /** Создаётся с нуля: старого содержимого нет. */
+  /** Текущий текст файла. Пустая строка — файл создаётся. */
+  before: string;
+  /** Предлагаемый текст. */
+  after: string;
+  /** Файл новый: сравнивать не с чем, но показать его всё равно надо. */
   added: boolean;
-  /** Новый файл целиком: для создаваемых файлов diff бессмысленен. */
-  content?: string;
-  hunks: DiffHunk[];
-  /** Сколько строк добавлено и удалено — для сводки в списке операций. */
-  addedLines: number;
-  removedLines: number;
-  /** Язык подсветки: вычисляется по расширению, на фронте не угадывается. */
-  language?: string;
 };
 
-/** Сколько контекста показывать вокруг правки: две строки — как в ревью. */
-const CONTEXT = 2;
-
-/**
- * Diff одного файла.
- *
- * `oldText` — текущее содержимое. Пустая строка означает новый файл: тогда
- * показывается он целиком, потому что сравнивать не с чем.
- */
-export function diffOf(path: string, oldText: string, newText: string): FileDiff {
-  if (oldText.length === 0) {
-    return {
-      path,
-      added: true,
-      content: newText,
-      hunks: [],
-      addedLines: newText.split('\n').length,
-      removedLines: 0,
-    };
-  }
-
-  if (oldText === newText) {
-    return { path, added: false, hunks: [], addedLines: 0, removedLines: 0 };
-  }
-
-  const patch = structuredPatch(path, path, oldText, newText, '', '', { context: CONTEXT });
-
-  let addedLines = 0;
-  let removedLines = 0;
-  const hunks: DiffHunk[] = [];
-
-  for (const hunk of patch.hunks) {
-    let oldLine = hunk.oldStart;
-    let newLine = hunk.newStart;
-    const lines: DiffLine[] = [];
-
-    for (const raw of hunk.lines) {
-      const marker = raw[0];
-      const text = raw.slice(1);
-
-      if (marker === '-') {
-        removedLines++;
-        lines.push({ kind: 'removed', text, oldLine });
-        oldLine++;
-        continue;
-      }
-
-      if (marker === '+') {
-        addedLines++;
-        lines.push({ kind: 'added', text, newLine });
-        newLine++;
-        continue;
-      }
-
-      lines.push({ kind: 'context', text, oldLine, newLine });
-      oldLine++;
-      newLine++;
-    }
-
-    hunks.push({
-      header: `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`,
-      oldStart: hunk.oldStart,
-      newStart: hunk.newStart,
-      lines,
-    });
-  }
-
-  return { path, added: false, hunks, addedLines, removedLines };
-}
-
-/** Язык подсветки по расширению: без него код показывается серым текстом. */
+/** Язык подсветки по расширению: знание о языках живёт рядом с показом. */
 export function languageOf(path: string): string {
   const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
 
   const known: Record<string, string> = {
-    ts: 'tsx',
+    ts: 'typescript',
     tsx: 'tsx',
-    js: 'jsx',
+    js: 'javascript',
     jsx: 'jsx',
-    mjs: 'jsx',
-    cjs: 'jsx',
+    mjs: 'javascript',
+    cjs: 'javascript',
     json: 'json',
     css: 'css',
-    html: 'markup',
+    html: 'xml',
     md: 'markdown',
     py: 'python',
     go: 'go',
@@ -135,7 +53,65 @@ export function languageOf(path: string): string {
     rs: 'rust',
     rb: 'ruby',
     php: 'php',
+    sh: 'bash',
+    yml: 'yaml',
+    yaml: 'yaml',
   };
 
-  return known[ext] ?? 'tsx';
+  return known[ext] ?? 'plaintext';
+}
+
+function readCurrent(projectDir: string, relPath: string): string {
+  try {
+    return readFileSync(join(projectDir, relPath), 'utf8');
+  } catch {
+    // Файла нет: операция его создаёт. Пустой текст — правильный ответ.
+    return '';
+  }
+}
+
+/**
+ * Собирает diff-пару для одной операции записи.
+ *
+ * Текущий текст читается с диска при составлении плана: файл мог измениться
+ * после того, как сгенерировали документацию, и сравнение с устаревшим
+ * корпусом показало бы правку, которой нет.
+ */
+export function diffOf(projectDir: string, path: string, newText: string): FileDiff {
+  const before = readCurrent(projectDir, path);
+
+  return {
+    path,
+    before,
+    after: newText,
+    added: before.length === 0,
+  };
+}
+
+/** Diff-пара по всем операциям, меняющим текст файла. */
+export function diffsOf(
+  projectDir: string,
+  operations: { op: string; path?: string; content?: string; find?: string; replace?: string }[],
+): FileDiff[] {
+  return operations.flatMap((operation) => {
+    if (!operation.path) return [];
+
+    if (operation.op === 'write') {
+      return [diffOf(projectDir, operation.path, operation.content ?? '')];
+    }
+
+    if (operation.op !== 'patch') return [];
+
+    const before = readCurrent(projectDir, operation.path);
+    const patched = applyPatch(before, operation.find ?? '', operation.replace ?? '');
+
+    /**
+     * Правка участком, который не нашёлся, показывается как отсутствие
+     * изменений: рисовать diff по несостоявшейся замене значит показать
+     * правку, которой не будет. Причина при этом уже лежит в `missing`.
+     */
+    if (!patched.ok) return [];
+
+    return [{ path: operation.path, before, after: patched.text, added: false }];
+  });
 }

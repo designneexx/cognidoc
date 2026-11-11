@@ -4,6 +4,7 @@ import express from 'express';
 import type { ChatEvent } from './chat/events';
 import { log } from './logger';
 import { languageOf, type FileDiff } from './planner/diff';
+import type { PlanEvent } from './planner/events';
 import type { PlanBuildResult } from './planner/plan';
 import { askRequestSchema, planRequestSchema } from './schemas/routing';
 import { createWiki } from './wiki';
@@ -25,9 +26,10 @@ const BODY_LIMIT = '1mb';
  * Что фронт получает о плане.
  *
  * Шаги идут первыми и обязательны: именно они отвечают «где и что менять».
- * Diff — вторым: он показывает правку, если её удалось составить. Операции
- * сводятся к короткому списку, потому что полное содержимое файлов уже
- * разложено по diff и дублировать его в сводке незачем.
+ * Diff — вторым: это пара «было / стало», из которой фронт сам строит
+ * сравнение. Считать diff здесь незачем: показ правки — дело браузера,
+ * а серверу для этого пришлось бы держать разбор формата, подсветку
+ * и нумерацию строк, которые больше нигде не нужны.
  */
 export type PlanResponse = {
   summary: string;
@@ -76,9 +78,25 @@ export async function startServer(projectDir: string, port: number): Promise<voi
    * Ссылка нужна, чтобы CLI не пересылал мегабайт JSON в аргументе командной
    * строки. Хранилище намеренно невечное: план — это предложение, а не
    * артефакт, и пережить перезапуск сервиса ему незачем.
+   *
+   * Хранятся инструкции целиком, а не `PlanResponse`. Фронт показывает
+   * операции сводкой — «что изменится», — и в ней нет ни пути, ни содержимого;
+   * применить такую сводку нельзя. Разница обнаружилась бы в худший момент:
+   * человек жмёт «применить», а CLI отбрасывает всё как неполное.
    */
-  const builds = new Map<string, PlanResponse>();
+  const builds = new Map<string, Instructions>();
 
+  /**
+   * План правки потоком.
+   *
+   * Поток, а не готовый JSON: составление плана — это отбор файлов, чтение
+   * исходников и один длинный ответ модели. Готовый ответ приходит через
+   * десятки секунд, и всё это время клиент не знает, работает сервис или
+   * повис. События те же, что у разговора, — `data: {...}\n\n`.
+   *
+   * Итоговый план уходит одним событием `done`: он же кладётся в хранилище
+   * и раздаётся по ссылке, чтобы CLI мог его применить.
+   */
   app.post('/api/plan', async (request, response) => {
     const parsed = planRequestSchema.safeParse(request.body);
 
@@ -87,35 +105,72 @@ export async function startServer(projectDir: string, port: number): Promise<voi
       return;
     }
 
+    response.status(200);
+    response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    response.setHeader('Cache-Control', 'no-cache, no-transform');
+    response.setHeader('Connection', 'keep-alive');
+    response.setHeader('X-Accel-Buffering', 'no');
+    response.flushHeaders();
+
+    let alive = true;
+    const keepAlive = setInterval(() => {
+      if (alive) response.write(': keep-alive\n\n');
+    }, 15_000);
+
+    response.on('close', () => {
+      alive = false;
+      clearInterval(keepAlive);
+    });
+
+    const send = (
+      event:
+        | PlanEvent
+        | { type: 'done'; id: string; url: string; plan: PlanResponse }
+        | { type: 'error'; message: string },
+    ): void => {
+      if (alive && !response.writableEnded) response.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+
     try {
-      const result = await wiki.plan(parsed.data.task);
+      const result = await wiki.plan(parsed.data.task, send);
       const id = randomUUID();
       const payload = toPlanResponse(result);
-      builds.set(id, payload);
+      const url = `${request.protocol}://${request.get('host')}/build/${id}`;
 
-      log.info(`план ${id}: ${payload.steps.length} шагов, ${payload.operations.length} операций`);
+      builds.set(id, result.instructions);
 
-      response.json({
-        id,
-        url: `${request.protocol}://${request.get('host')}/build/${id}`,
-        ...payload,
-      });
+      log.info(
+        `план ${id}: ${payload.steps.length} шагов, ${payload.diffs.length} изменённых файлов`,
+      );
+
+      send({ type: 'done', id, url, plan: payload });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
       log.error(`план не составлен: ${message}`);
-      response.status(502).json({ error: message });
+      send({ type: 'error', message });
+    } finally {
+      clearInterval(keepAlive);
+      if (!response.writableEnded) response.end();
     }
   });
 
+  /**
+   * Готовый план по ссылке.
+   *
+   * Нужен CLI: применять правку надо из терминала, а не из браузера, и
+   * передавать мегабайт JSON аргументом командной строки нельзя. Отдаётся
+   * ровно тот формат, который читает `loadInstructions`, — с путями
+   * и содержимым, иначе применять будет нечего.
+   */
   app.get('/build/:id', (request, response) => {
-    const payload = builds.get(request.params.id);
+    const instructions = builds.get(request.params.id);
 
-    if (!payload) {
+    if (!instructions) {
       response.status(404).json({ error: 'плана с таким идентификатором нет' });
       return;
     }
 
-    response.json(payload);
+    response.json(instructions);
   });
 
   /**

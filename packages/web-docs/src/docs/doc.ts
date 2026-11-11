@@ -111,15 +111,57 @@ export type Documentation = {
   pages: Record<string, DocPage>;
 };
 
-const LOADED = import.meta.glob('../../../../philosophy-represenation/documentation.json', {
+/**
+ * Файл документации подключается ссылкой, а не содержимым.
+ *
+ * `import ... from '...json'` и `import.meta.glob(..., { eager: true })`
+ * втягивают весь JSON в бандл: на этом проекте — почти семь мегабайт в общем
+ * куске, который браузер обязан скачать и разобрать до первого экрана,
+ * причём независимо от того, откроют ли документацию вовсе.
+ *
+ * `query: '?url'` отдаёт только адрес файла. Сам JSON приезжает отдельным
+ * запросом в `loadDocumentation()` — до первого рендера, но вне JS-бандла.
+ * Браузер при этом ещё и кэширует его отдельно от кода.
+ */
+const SOURCE = import.meta.glob('../../../../philosophy-represenation/documentation.json', {
+  query: '?url',
   import: 'default',
   eager: true,
-}) as Record<string, Documentation>;
+}) as Record<string, string>;
 
-/** Документации может не быть: проект ещё не разбирали. Это не ошибка. */
-export const DOC: Documentation | undefined = Object.values(LOADED)[0];
+/**
+ * Документация. Появляется после `loadDocumentation()`; до этого —
+ * `undefined`, и интерфейс честно показывает «не создана».
+ */
+export let DOC: Documentation | undefined;
 
-console.log(LOADED);
+let loading: Promise<void> | undefined;
+
+/**
+ * Загружает документацию один раз.
+ *
+ * Ошибка загрузки не пробрасывается: отсутствие представления — штатное
+ * состояние проекта, который ещё не разбирали, а не сбой приложения.
+ * Показать пустой экран из-за этого было бы хуже, чем показать обзор
+ * с подписью «документация не создана».
+ */
+export function loadDocumentation(): Promise<void> {
+  loading ??= (async () => {
+    const url = Object.values(SOURCE)[0];
+    if (!url) return;
+
+    try {
+      const response = await fetch(url);
+      if (!response.ok) return;
+
+      DOC = (await response.json()) as Documentation;
+    } catch {
+      // Сеть или битый файл: интерфейс остаётся в состоянии «не создана».
+    }
+  })();
+
+  return loading;
+}
 
 export function findPage(relPath: string): DocPage | undefined {
   return DOC?.pages[relPath];

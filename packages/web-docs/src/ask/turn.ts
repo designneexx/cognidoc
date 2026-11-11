@@ -1,4 +1,4 @@
-import type { PlanResult } from './api';
+import type { PlanResult, PlanStep } from './api';
 
 /**
  * Типы того, что видит читатель в диалоге.
@@ -48,6 +48,27 @@ export type AnswerPipeline = {
   edges: import('./chat').PipelineEdge[];
 };
 
+/**
+ * План, который ещё пишется.
+ *
+ * Отдельно от готового `PlanResult`: у него нет ни ссылки, ни операций, ни
+ * diff — только то, что сервис успел прислать. Разрезать эти два состояния
+ * по одному типу значило бы держать в готовом плане десяток необязательных
+ * полей и в каждом месте проверять, заполнены ли они.
+ *
+ * Diff здесь не появляется по частям: он считается по всему файлу целиком,
+ * когда ответ модели уже получен. До этого показывать нечего.
+ */
+export type PlanDraft = {
+  summary: string;
+  steps: PlanStep[];
+  /** Какие файлы отобраны: по ним видно, что план не наугад. */
+  edit: string[];
+  read: string[];
+  missing: string[];
+  writing: boolean;
+};
+
 export type ChatTurn = {
   role: 'user' | 'assistant';
   content: string;
@@ -55,6 +76,8 @@ export type ChatTurn = {
   /** Процесс: что искали, что читали, чего не хватило. Остаётся после ответа. */
   process?: Process;
   plan?: PlanResult;
+  /** План, который ещё составляется: шаги дописываются по мере готовности. */
+  planDraft?: PlanDraft;
   streaming?: boolean;
   /**
    * Разделы ответа, когда их больше одного.

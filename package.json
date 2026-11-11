@@ -22,7 +22,8 @@
     "docs:cli": "npm run dev --workspace @cognidoc/cli",
     "docs:build": "npm run build --workspace @cognidoc/web-docs",
     "ask": "npm run ask --workspace @cognidoc/rag --",
-    "vitest": "vitest"
+    "vitest": "vitest",
+    "apply:doc": "auto-js-doc-gen edit http://localhost:4455/build/0ca5b06d-f1ac-4f02-839e-973c65768f37 --yes"
   },
   "workspaces": [
     "packages/core",

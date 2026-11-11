@@ -68,6 +68,9 @@ function stubLlm(handlers: Handlers = {}): Llm & { roles: string[]; sent: string
   return {
     roles,
     sent,
+    async completeFull(params): Promise<{ text: string; stop: 'stop' }> {
+      return { text: await this.complete(params), stop: 'stop' };
+    },
     async complete(params): Promise<string> {
       const system = params.messages[0]?.content ?? '';
       sent.push(params.messages.map((message) => message.content).join('\n'));
@@ -105,12 +108,12 @@ function stubLlm(handlers: Handlers = {}): Llm & { roles: string[]; sent: string
       roles.push('compress');
       return 'сжатый вопрос';
     },
-    async stream(params, onDelta): Promise<string> {
+    async stream(params, onDelta): Promise<{ text: string; stop: 'stop' }> {
       roles.push('answer');
       sent.push(params.messages.map((message) => message.content).join('\n'));
       const text = handlers.answer?.(onDelta) ?? 'ответ';
 
-      return text;
+      return { text, stop: 'stop' };
     },
   };
 }

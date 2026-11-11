@@ -1476,72 +1476,6 @@ pre {
   color: var(--muted);
 }
 
-.diff__hunk + .diff__hunk {
-  border-top: 1px solid #333;
-}
-
-.diff__header {
-  margin: 0;
-  padding: 4px 12px;
-  background: #252526;
-  color: #7f8c93;
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 11px;
-}
-
-.diff__pre {
-  margin: 0;
-  padding: 6px 0;
-  overflow-x: auto;
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-
-.diff__line {
-  display: flex;
-  gap: 0;
-  white-space: pre;
-}
-
-.diff__line--removed {
-  background: rgba(217, 139, 139, 0.14);
-}
-
-.diff__line--added {
-  background: rgba(108, 187, 142, 0.14);
-}
-
-.diff__num {
-  flex: none;
-  width: 42px;
-  padding-right: 8px;
-  text-align: right;
-  color: #5a6169;
-  user-select: none;
-}
-
-.diff__mark {
-  flex: none;
-  width: 18px;
-  text-align: center;
-  color: #7f8c93;
-  user-select: none;
-}
-
-.diff__line--removed .diff__mark {
-  color: #d98b8b;
-}
-
-.diff__line--added .diff__mark {
-  color: #6cbb8e;
-}
-
-.diff__code {
-  flex: 1;
-  padding-right: 12px;
-}
-
 /* ─────────────────────────────────────── шаги плана ── */
 
 .steps {
@@ -1589,6 +1523,25 @@ pre {
   font-size: 14px;
 }
 
+/*
+ * Код шага: главное, что остаётся, когда операцию применить нельзя.
+ * Прокрутка по горизонтали, а не перенос: перенесённая строка кода читается
+ * как другая строка, и правка по ней воспроизводится неверно.
+ */
+.steps__code {
+  margin: 6px 0;
+  padding: 9px 12px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+
 .steps__why {
   margin: 0;
   color: var(--muted);
@@ -1607,4 +1560,59 @@ pre {
 .plan__missing ul {
   margin: 6px 0 0;
   padding-left: 18px;
+}
+
+/* ──────────────────────────────────── сводка и черновик плана ── */
+
+.plan__summary {
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  background: var(--surface);
+  font-size: 14px;
+}
+
+.plan__summary > :first-child { margin-top: 0; }
+.plan__summary > :last-child { margin-bottom: 0; }
+
+.plan__files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.plan__files > span + span { margin-left: 8px; }
+
+.plan__file {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+/* Код правки — часть шага, а не отдельный экран. */
+.steps__diff {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.steps__diff .diff__file { background: #1e1e1e; }
+
+/* Пока грузится чанк просмотрщика: держим высоту, чтобы текст не прыгал. */
+.diff__placeholder {
+  height: 120px;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.03) 0 40px,
+    rgba(255, 255, 255, 0.06) 40px 80px
+  );
 }

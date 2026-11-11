@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
-import type { PlanResult } from '../ask/api';
-import type { ChatTurn } from '../ask/turn';
+import type { FileDiff, PlanResult, PlanStep } from '../ask/api';
+import type { ChatTurn, PlanDraft } from '../ask/turn';
 import { findPage, routeOf } from '../docs/doc';
 import { AnswerSections } from './AnswerSections';
 import { DiffView } from './DiffView';
@@ -66,16 +66,167 @@ export function Sources({ paths }: { paths: readonly string[] }) {
 }
 
 /**
- * План правки: шаги, изменения и — если не вышло — причина.
+ * Изменения файла, относящиеся к шагу.
  *
- * Порядок задан полезностью. Шаги идут первыми и обязательны: именно по ним
- * видно, где и что менять, и они остаются, даже когда операции составить
- * не удалось. Diff вторым: он показывает саму правку. Список операций
- * последним и кратко — это техническая сводка, а не руководство.
+ * Сопоставление по пути: шаг называет файл, diff — тоже. Точнее связать их
+ * нельзя и не нужно: правок в одном файле обычно одна-две, и показать обе
+ * рядом со шагом полезнее, чем прятать их в общий блок.
+ */
+function diffFor(diffs: FileDiff[], path: string): FileDiff[] {
+  return diffs.filter((diff) => diff.path === path);
+}
+
+/**
+ * Карточка шага: что, где и — если получилось — каким кодом.
+ *
+ * Код стоит внутри шага, а не отдельным блоком ниже. Смысл шага — «здесь
+ * поменять вот так»; разносить это на два экрана значит заставлять читателя
+ * сопоставлять их в уме.
+ */
+function StepCard({ step, diffs }: { step: PlanStep; diffs: FileDiff[] }) {
+  const own = diffFor(diffs, step.file);
+
+  return (
+    <li className="steps__item">
+      <p className="steps__head">
+        <span className="steps__order">{step.order}</span>
+        {step.title}
+      </p>
+      <p className="steps__where">
+        <code>{step.file}</code>
+        {step.entity ? ` · ${step.entity}` : ''}
+        {step.place ? ` · ${step.place}` : ''}
+      </p>
+      <p className="steps__action">{step.action}</p>
+      {step.code ? (
+        <pre className="steps__code">
+          <code>{step.code}</code>
+        </pre>
+      ) : null}
+      {step.why ? <p className="steps__why">Почему: {step.why}</p> : null}
+      {own.length > 0 ? (
+        <div className="steps__diff">
+          <DiffView diffs={own} />
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/** Шагы, не привязанные к файлам: установка пакетов, удаление. */
+function OrphanDiffs({ diffs, steps }: { diffs: FileDiff[]; steps: PlanStep[] }) {
+  const claimed = new Set(steps.map((step) => step.file));
+  const rest = diffs.filter((diff) => !claimed.has(diff.path));
+
+  if (rest.length === 0) return null;
+
+  return (
+    <>
+      <h3>Изменения без отдельного шага</h3>
+      <DiffView diffs={rest} />
+    </>
+  );
+}
+
+function MissingList({ missing }: { missing: string[] }) {
+  if (missing.length === 0) return null;
+
+  return (
+    <div className="plan__missing">
+      Чего не хватило для полного плана:
+      <ul>
+        {missing.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * Черновик плана: он ещё пишется.
+ *
+ * Показывается то же, что у готового, но по частям: сводка появляется, как
+ * только модель её дописала, шаги — по одному. Код и операций здесь нет:
+ * они придут одним готовым планом, потому что diff считается по всему файлу
+ * целиком, а не по куску ответа.
+ */
+export function PlanDraftView({ draft }: { draft: PlanDraft }) {
+  return (
+    <div className="plan">
+      {draft.summary ? (
+        <p className="plan__summary">
+          <MarkdownView markdown={draft.summary} />
+        </p>
+      ) : draft.writing ? (
+        <p className="ask__pending">Составляю план…</p>
+      ) : null}
+
+      {draft.edit.length > 0 || draft.read.length > 0 ? (
+        <p className="plan__files">
+          {draft.edit.length > 0 ? (
+            <>
+              Меняю: <Files paths={draft.edit} />
+            </>
+          ) : null}
+          {draft.read.length > 0 ? (
+            <>
+              Читаю: <Files paths={draft.read} />
+            </>
+          ) : null}
+        </p>
+      ) : null}
+
+      {draft.steps.length > 0 ? (
+        <>
+          <h3>Что менять</h3>
+          <ol className="steps">
+            {draft.steps.map((step) => (
+              <StepCard key={`${step.order}-${step.file}`} step={step} diffs={[]} />
+            ))}
+          </ol>
+        </>
+      ) : null}
+
+      <MissingList missing={draft.missing} />
+
+      {draft.writing ? (
+        <p className="plan__missing">План дописывается: ниже появятся изменения по файлам.</p>
+      ) : null}
+    </div>
+  );
+}
+
+function Files({ paths }: { paths: readonly string[] }) {
+  return (
+    <>
+      {paths.map((path) => (
+        <code key={path} className="plan__file">
+          {path}
+        </code>
+      ))}
+    </>
+  );
+}
+
+/**
+ * План правки: шаги с кодом и — если не вышло — причина.
+ *
+ * Шаги идут первыми и обязательны: именно по ним видно, где и что менять,
+ * и они остаются, даже когда операции составить не удалось. Код встроен
+ * в шаг, а не вынесен в общий блок: правка относится к месту, о котором
+ * говорит шаг. Список операций последним и кратко — это техническая сводка,
+ * а не руководство.
  */
 export function PlanView({ plan }: { plan: PlanResult }) {
   return (
     <div className="plan">
+      {plan.summary ? (
+        <p className="plan__summary">
+          <MarkdownView markdown={plan.summary} />
+        </p>
+      ) : null}
+
       <h3>Что менять</h3>
 
       {plan.steps.length === 0 ? (
@@ -85,40 +236,14 @@ export function PlanView({ plan }: { plan: PlanResult }) {
       ) : (
         <ol className="steps">
           {plan.steps.map((step) => (
-            <li className="steps__item" key={`${step.order}-${step.file}`}>
-              <p className="steps__head">
-                <span className="steps__order">{step.order}</span>
-                {step.title}
-              </p>
-              <p className="steps__where">
-                <code>{step.file}</code>
-                {step.entity ? ` · ${step.entity}` : ''}
-                {step.place ? ` · ${step.place}` : ''}
-              </p>
-              <p className="steps__action">{step.action}</p>
-              {step.why ? <p className="steps__why">Почему: {step.why}</p> : null}
-            </li>
+            <StepCard key={`${step.order}-${step.file}`} step={step} diffs={plan.diffs} />
           ))}
         </ol>
       )}
 
-      {plan.diffs.length > 0 ? (
-        <>
-          <h3>Изменения</h3>
-          <DiffView diffs={plan.diffs} />
-        </>
-      ) : null}
+      <OrphanDiffs diffs={plan.diffs} steps={plan.steps} />
 
-      {plan.missing.length > 0 ? (
-        <div className="plan__missing">
-          Чего не хватило для полного плана:
-          <ul>
-            {plan.missing.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
+      <MissingList missing={plan.missing} />
 
       {plan.operations.length > 0 ? (
         <details className="plan__ops">
@@ -134,8 +259,9 @@ export function PlanView({ plan }: { plan: PlanResult }) {
         </details>
       ) : (
         <p className="plan__missing">
-          Готовых изменений для применения нет — только руководство выше. Пошаговый план остаётся
-          полезным: по нему правку можно сделать вручную.
+          Применить автоматически нечего: операции не составились. Причина — в списке выше;
+          если её там нет, значит модель не назвала ни одного участка, который можно заменить.
+          Правка по шагам остаётся ручной.
         </p>
       )}
 
@@ -178,6 +304,7 @@ export function Bubble({
         </div>
       ) : null}
 
+      {message.planDraft ? <PlanDraftView draft={message.planDraft} /> : null}
       {message.plan ? <PlanView plan={message.plan} /> : null}
       <Sources paths={message.sources ?? []} />
     </div>

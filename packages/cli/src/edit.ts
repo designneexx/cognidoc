@@ -35,10 +35,42 @@ function renderReport(report: ExecuteReport, apply: boolean): string {
     .join('\n');
 }
 
+/** Код шага печатается с отступом, но без переформатирования: это фрагмент. */
+function indent(code: string): string {
+  return code
+    .split('\n')
+    .map((line) => `     ${line}`)
+    .join('\n');
+}
+
 export async function runEdit(options: EditOptions): Promise<void> {
-  const instructions = await loadInstructions(options.source);
+  const { instructions, dropped } = await loadInstructions(options.source);
 
   process.stdout.write(`\n${instructions.summary}\n\n`);
+
+  if (instructions.steps.length > 0) {
+    process.stdout.write('Что менять:\n');
+    for (const step of instructions.steps) {
+      const where = [step.file, step.entity, step.place].filter(Boolean).join(' · ');
+      process.stdout.write(`  ${step.order}. ${step.title}\n     ${where}\n     ${step.action}\n`);
+      // Код печатается целиком: когда операцию применить нельзя, это
+      // единственное, по чему правку можно сделать руками.
+      if (step.code) process.stdout.write(`\n${indent(step.code)}\n\n`);
+      if (step.why) process.stdout.write(`     Почему: ${step.why}\n`);
+    }
+    process.stdout.write('\n');
+  }
+
+  /**
+   * Отброшенные операции показываются всегда, а не только при --verbose.
+   * Это просьбы, которые не будут выполнены: молчать о них значит выдать
+   * неполный результат за полный.
+   */
+  if (dropped.length > 0) {
+    process.stdout.write('Отброшено при разборе:\n');
+    for (const item of dropped) process.stdout.write(`  ✗ ${item.where} — ${item.reason}\n`);
+    process.stdout.write('\n');
+  }
 
   const report = await execute(instructions, {
     projectDir: options.projectDir,

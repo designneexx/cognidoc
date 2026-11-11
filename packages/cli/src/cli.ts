@@ -1,5 +1,7 @@
 import { type ConfigOverrides } from '@cognidoc/core';
 import { Command } from 'commander';
+import { relative, resolve, sep } from 'node:path';
+import { watch as watchFiles } from 'chokidar';
 import { type EditOptions } from './edit';
 
 export const REPRESENTATION_DIR = 'philosophy-represenation';
@@ -8,9 +10,11 @@ export const USAGE: string = `
 philosophy-doc-gen — представление о проекте, составленное командой авторских моделей
 
   philosophy-doc-gen generate --dir <каталог> [опции]
+  philosophy-doc-gen watch --dir <каталог> [опции]
 
 Команды:
   generate           разобрать проект и записать ${REPRESENTATION_DIR}/
+  watch              создать документацию и обновлять её при изменениях файлов
 
 Опции:
   --dir <каталог>    проект для разбора (по умолчанию текущий каталог)
@@ -75,6 +79,111 @@ function generateArgs(targetDir: string | undefined, options: GenerateOptions): 
   return { targetDir: options.dir || targetDir || process.cwd(), overrides, help: false };
 }
 
+function shouldIgnoreWatchPath(rootDir: string, path: string): boolean {
+  const relativePath = relative(rootDir, path);
+  if (!relativePath) return false;
+
+  return relativePath.split(sep).some(
+    (part) => part === 'node_modules' || part === '.git' || part === REPRESENTATION_DIR,
+  );
+}
+
+async function watchProject(args: GenerateArgs, generate: Handlers['generate']): Promise<void> {
+  const rootDir = resolve(args.targetDir);
+  const watcher = watchFiles(rootDir, {
+    ignoreInitial: true,
+    ignored: (path) => shouldIgnoreWatchPath(rootDir, path),
+  });
+
+  let ready = false;
+  const readyPromise = new Promise<void>((resolveReady, rejectReady) => {
+    watcher.once('ready', () => {
+      ready = true;
+      resolveReady();
+    });
+    watcher.on('error', (error: unknown) => {
+      if (!ready) {
+        rejectReady(error);
+      } else {
+        process.stderr.write(`Ошибка наблюдения за файлами: ${error instanceof Error ? error.message : String(error)}\n`);
+        process.exitCode = 1;
+      }
+    });
+  });
+
+  try {
+    await readyPromise;
+  } catch (error: unknown) {
+    await watcher.close();
+    throw error;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let running = false;
+  let pending = false;
+  let stopped = false;
+  let activeGeneration: Promise<void> | undefined;
+
+  const runGeneration = async (): Promise<void> => {
+    if (running) {
+      pending = true;
+      return;
+    }
+
+    running = true;
+    try {
+      do {
+        pending = false;
+        try {
+          await generate(args);
+        } catch (error: unknown) {
+          process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+          process.exitCode = 1;
+        }
+      } while (pending && !stopped);
+    } finally {
+      running = false;
+    }
+  };
+
+  activeGeneration = runGeneration();
+  await activeGeneration;
+  process.stdout.write(`Наблюдение за ${rootDir}. Для остановки нажмите Ctrl+C.\n`);
+
+  watcher.on('all', (event, changedPath) => {
+    if (stopped || !['add', 'change', 'unlink'].includes(event)) return;
+    if (shouldIgnoreWatchPath(rootDir, changedPath)) return;
+
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (stopped) return;
+      activeGeneration = runGeneration();
+      void activeGeneration;
+    }, 300);
+  });
+
+  await new Promise<void>((resolveStop) => {
+    const stop = (): void => {
+      if (stopped) return;
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      void (async () => {
+        await watcher.close();
+        await activeGeneration;
+        resolveStop();
+      })().catch((error: unknown) => {
+        process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+        process.exitCode = 1;
+        resolveStop();
+      });
+    };
+
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+  });
+}
+
 export function createProgram(handlers: Handlers): Command {
   const program = new Command();
   program
@@ -113,6 +222,15 @@ export function createProgram(handlers: Handlers): Command {
       if (value !== undefined) Object.assign(merged, { [key]: value });
     }
     await handlers.generate(generateArgs(targetDir, merged));
+  });
+
+  const watch = program
+    .command('watch')
+    .description('создать документацию и обновлять её при изменениях файлов')
+    .argument('[каталог]', 'проект для разбора');
+  addGenerateOptions(watch);
+  watch.action(async (targetDir: string | undefined, options: GenerateOptions) => {
+    await watchProject(generateArgs(targetDir, options), handlers.generate);
   });
 
   program

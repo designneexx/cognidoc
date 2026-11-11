@@ -1,7 +1,14 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { planTask } from '../ask/api';
+import { planTask, type PlanEvent } from '../ask/api';
 import { runChat, type ChatEvent, type ChatUsage, type Hit, type MissingItem } from '../ask/chat';
-import type { AnswerPipeline, AnswerSection, ChatTurn, ProcLine, Process } from '../ask/turn';
+import type {
+  AnswerPipeline,
+  AnswerSection,
+  ChatTurn,
+  PlanDraft,
+  ProcLine,
+  Process,
+} from '../ask/turn';
 
 import { Bubble, Intro, MODE_LABELS, MODE_PLACEHOLDERS, type Mode } from './AskParts';
 
@@ -304,6 +311,118 @@ export function AskWiki() {
       });
   }
 
+  /**
+   * План правки потоком.
+   *
+   * План собирается десятки секунд: отбор файлов, чтение исходников, один
+   * длинный ответ модели. Ждать его целиком — значит смотреть на пустую
+   * реплику; шаги приходят по одному, и читатель начинает читать раньше.
+   *
+   * Черновик живёт в `planDraft`, а не в `plan`: у него ещё нет ссылки
+   * и операций, и делать их необязательными в готовом типе незачем.
+   */
+  function streamPlan(task: string): Promise<void> {
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    let process: Process = { lines: [], working: true, error: false };
+    let draft: PlanDraft = {
+      summary: '',
+      steps: [],
+      edit: [],
+      read: [],
+      missing: [],
+      writing: true,
+    };
+
+    const flush = (): void => {
+      updateLast((message) => ({
+        ...message,
+        planDraft: {
+          ...draft,
+          steps: [...draft.steps],
+          edit: [...draft.edit],
+          read: [...draft.read],
+          missing: [...draft.missing],
+        },
+        process,
+      }));
+    };
+
+    const settle = (error: boolean): void => {
+      draft = { ...draft, writing: false };
+      process = {
+        ...process,
+        working: false,
+        error,
+        lines: process.lines.map((line) =>
+          line.kind === 'stage' ? { ...line, done: true } : line,
+        ),
+      };
+    };
+
+    const handle = (event: PlanEvent): void => {
+      switch (event.type) {
+        case 'stage':
+          process = withStage(process, event.note);
+          flush();
+          return;
+
+        case 'selection':
+          draft = { ...draft, edit: event.edit, read: event.read, missing: event.missing };
+          flush();
+          return;
+
+        case 'reading':
+          process = pushLine(process, {
+            kind: 'reading',
+            paths: [event.path],
+            chars: event.chars,
+          });
+          flush();
+          return;
+
+        case 'summary':
+          draft = { ...draft, summary: event.text };
+          flush();
+          return;
+
+        case 'step':
+          draft = { ...draft, steps: [...draft.steps, event.step] };
+          flush();
+          return;
+
+        case 'error':
+          draft = { ...draft, summary: draft.summary || `⚠️ ${event.message}` };
+          settle(true);
+          flush();
+          return;
+
+        case 'done':
+          settle(false);
+          updateLast((message) => ({
+            ...message,
+            content: event.plan.summary,
+            plan: { id: event.id, url: event.url, ...event.plan },
+            planDraft: undefined,
+            process,
+          }));
+          return;
+      }
+    };
+
+    return planTask(task, handle, controller.signal)
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
+        draft = { ...draft, summary: draft.summary || `⚠️ ${message}` };
+        settle(true);
+        flush();
+      })
+      .finally(() => {
+        abortRef.current = null;
+      });
+  }
+
   async function send(question: string): Promise<void> {
     if (pending) return;
 
@@ -316,7 +435,7 @@ export function AskWiki() {
       [mode]: [
         ...current[mode],
         { role: 'user', content: question },
-        { role: 'assistant', content: '', streaming: mode !== 'plan' },
+        { role: 'assistant', content: '' },
       ],
     }));
     setDraft('');
@@ -325,8 +444,7 @@ export function AskWiki() {
 
     try {
       if (mode === 'plan') {
-        const plan = await planTask(question);
-        updateLast(() => ({ role: 'assistant', content: plan.summary, plan }));
+        await streamPlan(question);
       } else {
         await streamAnswer(question, history);
       }
