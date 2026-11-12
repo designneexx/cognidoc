@@ -30,8 +30,9 @@ import type {
   Topology,
 } from '../../types';
 
-import { FileStore } from '../being/fileStore';
-import { scanBeing } from '../being/fsScanner';
+import type { FileSource } from '@cognidoc/contracts';
+import { FileStore, type FileReader } from '../being/fileStore';
+import { beingOf, createFsFileSource, preloadReader } from '../being/fsFileSource';
 import { buildSymbolIndex, type SymbolIndex } from '../being/symbolIndex';
 import { computeClaimMetrics, describeMetrics, isEstablished } from '../claims';
 import { DOCUMENTATION_FILE, pageRoute } from '../emit/documentation';
@@ -96,15 +97,34 @@ export type ConductorResult = {
   usage: ReturnType<Budget['snapshot']>;
 };
 
-export async function conduct(rootDir: string, config: Config): Promise<ConductorResult> {
+/**
+ * Внешние реализации портов.
+ *
+ * Необязательны: без них ядро работает с диском, как прежде. Источник файлов
+ * подменяется целиком — ядро не знает, что за ним стоит.
+ */
+export type ConductorPorts = {
+  fileSource?: FileSource;
+};
+
+export async function conduct(
+  rootDir: string,
+  config: Config,
+  ports: ConductorPorts = {},
+): Promise<ConductorResult> {
   const budget = new Budget(config.tokenBudget);
   const provider = config.dryRun ? createDryProvider() : createProvider(config, budget);
   configureProgress(PHASE_WEIGHTS);
 
   // ── Фаза 0. Бытие ───────────────────────────────────────────────────────
   phase(0, 'Бытие: файловая структура');
-  const being = scanBeing(rootDir, { hardFileCharLimit: config.hardFileCharLimit });
-  const store = new FileStore(config.maxFileChars, config.chunkChars);
+  const fileSource =
+    ports.fileSource ?? createFsFileSource(config.maxFileChars, config.chunkChars);
+  const being = beingOf(
+    await fileSource.scan(rootDir, { hardFileCharLimit: config.hardFileCharLimit }),
+  );
+  // Единственное ожидание источника: дальше системные модули читают из памяти.
+  const store: FileReader = await preloadReader(fileSource, being);
 
   const cache = new Cache(being.rootDir, config.useCache);
   const artifacts = new RunArtifacts(being.rootDir);
@@ -579,7 +599,7 @@ function componentLabel(component: Component, fileById: Map<string, FileNode>): 
 
 type AnalysisDeps = {
   being: Being;
-  store: FileStore;
+  store: FileReader;
   graph: DependencyGraph;
   fileById: Map<string, FileNode>;
   componentByFile: Map<string, Component>;
@@ -815,7 +835,7 @@ type ResolutionDeps = {
   fileByPath: Map<string, FileNode>;
   componentByFile: Map<string, Component>;
   representations: Map<string, FileRepresentation>;
-  store: FileStore;
+  store: FileReader;
   being: Being;
   index: ReturnType<typeof buildSymbolIndex>;
 };
@@ -1060,7 +1080,7 @@ function describeUnknown(error: unknown): string {
  */
 async function verifyAllClaims(
   ctx: AuthorContext,
-  deps: { candidates: ClaimCandidate[]; being: Being; store: FileStore },
+  deps: { candidates: ClaimCandidate[]; being: Being; store: FileReader },
 ): Promise<ClaimOutcome[]> {
   const { candidates, being, store } = deps;
 

@@ -1,0 +1,291 @@
+import type { BaseEmbedding } from 'llamaindex';
+import { describe, expect, it } from 'vitest';
+import type { CorpusPage } from '../corpus/types';
+import type { IndexStoreConfig } from '../index-store/config';
+import { generationOf, syncIndex, type SyncDeps, type SyncOptions } from '../index-store/sync';
+
+/**
+ * Публикация поколений проверяется без настоящей базы: интерес не в SQL, а в
+ * порядке публикации. Активное поколение меняется только после того, как новое
+ * полностью записано, а частично записанное не видно никогда.
+ *
+ * Пул подменён объектом с `query`/`connect`: настоящий `pg` здесь проверял бы
+ * поведение PostgreSQL, а не наш порядок действий.
+ */
+
+type State = {
+  active: string | undefined;
+  generatedAt: string | undefined;
+  model: string;
+  dimensions: number;
+  /** Что записано в «таблицу» поколений. */
+  collections: Map<string, unknown[]>;
+};
+
+function fakePool(state: State) {
+  const queries: string[] = [];
+
+  const client = {
+    async query(sql: string, params?: unknown[]): Promise<{ rows: unknown[]; rowCount: number }> {
+      queries.push(sql);
+
+      if (sql.includes('pg_advisory_lock') || sql.includes('pg_advisory_unlock')) {
+        return { rows: [], rowCount: 1 };
+      }
+
+      if (sql.includes('SELECT active_generation')) {
+        return {
+          rows: state.active
+            ? [
+                {
+                  active_generation: state.active,
+                  artifact_generated_at: state.generatedAt ? new Date(state.generatedAt) : null,
+                  embed_model: state.model,
+                  dimensions: state.dimensions,
+                },
+              ]
+            : [],
+          rowCount: state.active ? 1 : 0,
+        };
+      }
+
+      if (sql.includes('INSERT INTO cognidoc_index_state')) {
+        state.active = String(params?.[0 + 1]);
+        state.generatedAt = String(params?.[2]);
+        state.model = String(params?.[3]);
+        state.dimensions = Number(params?.[4]);
+
+        return { rows: [], rowCount: 1 };
+      }
+
+      return { rows: [], rowCount: 0 };
+    },
+    release(): void {},
+  };
+
+  return {
+    queries,
+    async query(sql: string, params?: unknown[]) {
+      return client.query(sql, params);
+    },
+    async connect() {
+      return client;
+    },
+  };
+}
+
+function config(overrides: Partial<IndexStoreConfig> = {}): IndexStoreConfig {
+  return {
+    projectId: 'proj',
+    databaseURL: 'postgres://localhost/test',
+    embedding: {
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      apiKey: 'k',
+      baseURL: undefined,
+    },
+    tableName: 'cognidoc_embeddings_1536',
+    chunkSize: 512,
+    chunkOverlap: 64,
+    topK: 24,
+    generationTtlMs: 0,
+    ...overrides,
+  };
+}
+
+/** Модель-заглушка: вектор фиксированной длины, без сети. */
+const embedding = {
+  async getTextEmbeddingsBatch(texts: string[]) {
+    return texts.map(() => [0.1, 0.2, 0.3]);
+  },
+} as unknown as BaseEmbedding;
+
+function pages(): CorpusPage[] {
+  return [
+    {
+      path: 'src/a.ts',
+      title: 'A',
+      summary: 'назначение',
+      text: 'страница про проверку доказательств',
+      brief: '',
+      nodes: [],
+      capabilities: ['Проверка'],
+      kind: 'page',
+    },
+  ];
+}
+
+/** Запись, которая падает на указанном вызове: так проверяется частичный сбой. */
+function deps(state: State, failOn?: number): SyncDeps & { written: string[]; cleared: string[] } {
+  const written: string[] = [];
+  const cleared: string[] = [];
+  let calls = 0;
+
+  return {
+    written,
+    cleared,
+    async write(collection, nodes) {
+      calls++;
+      if (failOn !== undefined && calls === failOn) throw new Error('сбой записи');
+
+      written.push(collection);
+      state.collections.set(collection, [...(state.collections.get(collection) ?? []), ...nodes]);
+    },
+    async clear(collection) {
+      cleared.push(collection);
+      state.collections.delete(collection);
+    },
+  };
+}
+
+function options(state: State, generatedAt: string): SyncOptions {
+  return {
+    config: config(),
+    pool: fakePool(state) as never,
+    pages: pages(),
+    generatedAt,
+    splitOptions: { chunkSize: 40, chunkOverlap: 4 },
+    emitter: embedding,
+  };
+}
+
+/**
+ * Пул разделяется между вызовом и проверкой: состояние живёт в `state`,
+ * поэтому проверять можно его, а не внутренности пула.
+ */
+function sharedOptions(state: State, generatedAt: string): SyncOptions {
+  const pool = fakePool(state);
+
+  return { ...options(state, generatedAt), pool: pool as never };
+}
+
+describe('поколения индекса', () => {
+  it('имя поколения содержит проект и отпечаток артефакта', () => {
+    const first = generationOf('proj', '2026-11-12T05:32:16.794Z');
+    const second = generationOf('proj', '2026-11-12T05:32:17.000Z');
+
+    expect(first).toContain('proj:');
+    expect(first).not.toBe(second);
+  });
+
+  it('публикует поколение и переключает указатель после записи', async () => {
+    const state: State = {
+      active: undefined,
+      generatedAt: undefined,
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      collections: new Map(),
+    };
+    const write = deps(state);
+
+    const result = await syncIndex(sharedOptions(state, '2026-11-12T05:32:16.794Z'), write);
+
+    expect(result?.generation).toBe(generationOf('proj', '2026-11-12T05:32:16.794Z'));
+    expect(write.written).toEqual([result?.generation]);
+    expect(state.active).toBe(result?.generation);
+  });
+
+  it('не переключает указатель, если запись упала: старое поколение остаётся активным', async () => {
+    const state: State = {
+      active: 'proj:old',
+      generatedAt: '2026-11-01T00:00:00.000Z',
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      collections: new Map([['proj:old', ['старое']]]),
+    };
+    const write = deps(state, 1);
+
+    await expect(
+      syncIndex(sharedOptions(state, '2026-11-12T05:32:16.794Z'), write),
+    ).rejects.toThrow('сбой записи');
+
+    expect(state.active).toBe('proj:old');
+    expect(state.collections.get('proj:old')).toEqual(['старое']);
+  });
+
+  it('не трогает активное поколение, если артефакт и модель не менялись', async () => {
+    const generatedAt = '2026-11-12T05:32:16.794Z';
+    const state: State = {
+      active: generationOf('proj', generatedAt),
+      generatedAt,
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      collections: new Map(),
+    };
+    const write = deps(state);
+
+    const result = await syncIndex(sharedOptions(state, generatedAt), write);
+
+    expect(result).toBeUndefined();
+    expect(write.written).toEqual([]);
+  });
+
+  it('переиндексирует при смене модели, даже если артефакт тот же', async () => {
+    const generatedAt = '2026-11-12T05:32:16.794Z';
+    const state: State = {
+      active: generationOf('proj', generatedAt),
+      generatedAt,
+      model: 'другая-модель',
+      dimensions: 1536,
+      collections: new Map(),
+    };
+    const write = deps(state);
+
+    const result = await syncIndex(sharedOptions(state, generatedAt), write);
+
+    expect(result).toBeDefined();
+  });
+
+  it('чистит старое поколение только после публикации нового', async () => {
+    const state: State = {
+      active: 'proj:old',
+      generatedAt: '2026-11-01T00:00:00.000Z',
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      collections: new Map([['proj:old', ['старое']]]),
+    };
+    const write = deps(state);
+
+    const result = await syncIndex(sharedOptions(state, '2026-11-12T05:32:16.794Z'), write);
+
+    expect(write.cleared).toContain('proj:old');
+    expect(state.collections.has('proj:old')).toBe(false);
+    expect(state.collections.has(result!.generation)).toBe(true);
+  });
+
+  it('изолирует проекты: имя поколения начинается с проекта', async () => {
+    const state: State = {
+      active: undefined,
+      generatedAt: undefined,
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      collections: new Map(),
+    };
+    const optionsA = { ...sharedOptions(state, '2026-11-12T05:32:16.794Z') };
+    const write = deps(state);
+
+    const a = await syncIndex({ ...optionsA, config: config({ projectId: 'project-a' }) }, write);
+    const b = await syncIndex(
+      { ...optionsA, config: config({ projectId: 'project-b' }) },
+      deps(state),
+    );
+
+    expect(a?.generation.startsWith('project-a:')).toBe(true);
+    expect(b?.generation.startsWith('project-b:')).toBe(true);
+  });
+
+  it('отказывается индексировать пустой корпус вместо пустого поколения', async () => {
+    const state: State = {
+      active: undefined,
+      generatedAt: undefined,
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      collections: new Map(),
+    };
+    const write = deps(state);
+
+    await expect(
+      syncIndex({ ...sharedOptions(state, '2026-11-12T05:32:16.794Z'), pages: [] }, write),
+    ).rejects.toThrow('корпус пуст');
+  });
+});

@@ -90,6 +90,11 @@ export type RawCategory = {
 
 export type RawDocumentation = {
   project: string;
+  /**
+   * ISO-время генерации. Единственный признак, по которому индексация решает,
+   * что артефакт уже опубликован: сравнение содержимого дороже и хрупче.
+   */
+  generatedAt?: string;
   purpose?: string;
   overview?: string;
   categories?: RawCategory[];

@@ -2,9 +2,10 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { DocMcpConfig } from './config';
 import { renderDrift, detectDrift } from './docs/drift';
+import { findHits, type SemanticFinder } from './docs/find';
 import type { DocIndex } from './docs/load';
 import { renderNodeDetail, renderOverview, renderPageCompact } from './docs/render';
-import { resolveNode, search } from './docs/search';
+import { resolveNode } from './docs/search';
 import { createSnippetReader } from './docs/snippets';
 import { guard } from './mcp/result';
 import { createUsageLog } from './mcp/usage';
@@ -28,12 +29,16 @@ import { gather, renderGather } from './tools/gather';
  * сервер должен подхватывать новую без перезапуска. Кэш и проверка mtime живут
  * в загрузчике, здесь об этом знать незачем.
  */
-export function createServer(getIndex: () => Promise<DocIndex>, config: DocMcpConfig): McpServer {
+export function createServer(
+  getIndex: () => Promise<DocIndex>,
+  config: DocMcpConfig,
+  semantic?: SemanticFinder,
+): McpServer {
   const server = new McpServer({ name: 'cognidoc-docs', version: '0.1.0' });
   const usage = createUsageLog(config.projectDir);
 
   registerOverview(server, getIndex, usage);
-  registerFind(server, getIndex, usage);
+  registerFind(server, getIndex, usage, semantic);
   registerGather(server, getIndex, config, usage);
   registerPage(server, getIndex, usage);
   registerNode(server, getIndex, usage);
@@ -54,7 +59,12 @@ function registerOverview(server: McpServer, getIndex: GetIndex, usage: Usage): 
   );
 }
 
-function registerFind(server: McpServer, getIndex: GetIndex, usage: Usage): void {
+function registerFind(
+  server: McpServer,
+  getIndex: GetIndex,
+  usage: Usage,
+  semantic?: SemanticFinder,
+): void {
   server.registerTool(
     'docs_find',
     {
@@ -74,7 +84,12 @@ function registerFind(server: McpServer, getIndex: GetIndex, usage: Usage): void
     guard(
       async ({ query, limit }: { query: string; limit?: number }) => {
         const index = await getIndex();
-        const hits = search(index, query, limit ?? 12);
+        const { hits } = await findHits({
+          index,
+          query,
+          limit: limit ?? 12,
+          ...(semantic ? { semantic } : {}),
+        });
 
         if (hits.length === 0) {
           return {

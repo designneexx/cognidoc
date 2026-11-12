@@ -1,8 +1,9 @@
 import type { ChatEvent } from './chat/events';
 import { runChat } from './chat/session';
+import type { SemanticSearch } from './chat/stages/search';
 import { loadRagConfig, type RagConfig } from './config';
-import { loadCorpus, type CorpusSource } from './corpus/load';
-import { renderInventory } from './corpus/load';
+import { loadCorpus, loadDocumentation, renderInventory, type CorpusSource } from './corpus/load';
+import { createDocIndex, loadIndexStoreConfig, type DocIndex } from './index-store';
 import { createLlm, type ChatMessage, type Llm } from './llm';
 import type { PlanEmitter } from './planner/events';
 import { buildPlan, type PlanBuildResult } from './planner/plan';
@@ -15,6 +16,10 @@ import { buildCorpusMap, type CorpusMap } from './retrieve/map';
  * не зависит от вопроса, а обход связей на каждый вопрос — работа впустую.
  * Перечитать можно через reload() — перезапускать сервис ради новой
  * документации не нужно.
+ *
+ * Индекс в PostgreSQL необязателен. Без `COGNIDOC_DATABASE_URL` сервис работает
+ * на отборе по словам ровно как прежде: документация должна отвечать и без
+ * базы, а поиск — улучшаться, когда она есть, а не становиться обязательным.
  */
 
 export type Wiki = {
@@ -38,12 +43,51 @@ export type Wiki = {
   plan(task: string, emit?: PlanEmitter): Promise<PlanBuildResult>;
   reload(): Promise<number>;
   size(): number;
+  /** Индекс документации, если база настроена. */
+  index(): DocIndex | undefined;
+  /** Публикует поколение индекса, если база настроена и артефакт изменился. */
+  syncIndex(): Promise<{ generation: string } | undefined>;
 };
 
 export type WikiOptions = {
   config?: RagConfig;
   llm?: Llm;
+  /** Готовый индекс: тесты и MCP передают свой, чтобы не поднимать второй пул. */
+  index?: DocIndex;
 };
+
+/**
+ * Семантический поиск из индекса.
+ *
+ * Ошибки не гасятся здесь: решение «откатиться на лексику» принимает поиск,
+ * потому что он же и знает, что делать без семантики.
+ */
+function semanticOf(index: DocIndex | undefined): SemanticSearch | undefined {
+  if (!index) return undefined;
+
+  let prepared: Promise<void> | undefined;
+
+  return async (query, limit) => {
+    /**
+     * Схема готовится при первом поиске, а не при создании: сервис должен
+     * подниматься и отвечать, даже если база ещё не развёрнута. Ошибка отсюда
+     * уходит в откат на лексику — решение принимает поиск.
+     */
+    prepared ??= index.prepare();
+
+    try {
+      await prepared;
+
+      const outcome = await index.searcher.search(query, limit);
+
+      return outcome.pages.map((page) => ({ path: page.path, score: page.score }));
+    } catch (error) {
+      // Повторная попытка при следующем вопросе: база могла подняться.
+      prepared = undefined;
+      throw error;
+    }
+  };
+}
 
 export async function createWiki(projectDir: string, options: WikiOptions = {}): Promise<Wiki> {
   const resolved = options.config ?? loadRagConfig();
@@ -51,6 +95,26 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
 
   let source: CorpusSource = await loadCorpus(projectDir);
   let map: CorpusMap = buildCorpusMap(source.pages);
+
+  /**
+   * Индекс поднимается только при настроенной базе. Ошибка конфигурации
+   * (например, нет ключа эмбеддингов) не должна отменять запуск сервиса:
+   * вопросы к документации работают и без базы.
+   */
+  let index: DocIndex | undefined = options.index;
+
+  if (!index) {
+    try {
+      const storeConfig = loadIndexStoreConfig(projectDir);
+      if (storeConfig) index = createDocIndex(storeConfig);
+    } catch (error) {
+      process.stderr.write(
+        `[вики] индекс не настроен: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+  }
+
+  const semantic = semanticOf(index);
 
   return {
     async chat(question, emit, chatOptions): Promise<void> {
@@ -66,6 +130,7 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
         llm,
         config: resolved,
         emit,
+        ...(semantic ? { semantic } : {}),
         ...(chatOptions?.history ? { history: chatOptions.history } : {}),
         ...(chatOptions?.isAlive ? { isAlive: chatOptions.isAlive } : {}),
       });
@@ -95,5 +160,41 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
     },
 
     size: (): number => source.pages.length,
+
+    index: (): DocIndex | undefined => index,
+
+    /**
+     * Синхронизация из уже прочитанного корпуса.
+     *
+     * Артефакт читается заново: `generatedAt` нужен текущий, а не тот, с которым
+     * корпус читали при старте. Переиндексация при неизменном артефакте
+     * отменяется внутри индекса, так что вызов дешёвый.
+     */
+    async syncIndex(): Promise<{ generation: string } | undefined> {
+      if (!index) return undefined;
+
+      const doc = await loadDocumentation(projectDir);
+      if (!doc) throw new Error('Документация не сгенерирована: синхронизировать нечего.');
+
+      /**
+       * Артефакт без `generatedAt` — из старых версий генератора. Индексировать
+       * его без отпечатка значит не иметь возможности понять, актуален он или
+       * нет; честнее сказать об этом, чем публиковать поколение, о котором
+       * нечего утверждать.
+       */
+      if (!doc.generatedAt) {
+        throw new Error('В documentation.json нет generatedAt — перегенерируй документацию.');
+      }
+
+      await index.prepare();
+
+      const result = await index.sync(source.pages, doc.generatedAt);
+      if (!result) return undefined;
+
+      // Поколение сменилось — поиск должен увидеть новое, не дожидаясь TTL.
+      index.searcher.invalidate();
+
+      return { generation: result.generation };
+    },
   };
 }

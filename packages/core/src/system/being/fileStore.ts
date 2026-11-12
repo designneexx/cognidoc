@@ -28,7 +28,22 @@ export type Chunk = {
   text: string;
 };
 
-export class FileStore {
+/**
+ * Синхронное чтение уже доступных файлов — то, что видят системные модули.
+ *
+ * Внешний мир ядро видит через асинхронный порт `FileSource`, но граф, индекс
+ * имён, Критик и Анатом работают синхронно: они вызываются сотни раз на
+ * прогон, и протаскивать `await` через каждый из них значило бы менять
+ * публичные сигнатуры ради одного места, где действительно ждут диск.
+ * Поэтому асинхронность живёт на границе — в фазе 0 файлы читаются один раз,
+ * а дальше читатель отдаёт их из памяти.
+ */
+export type FileReader = {
+  load(node: FileNode): LoadedFile | null;
+  chunk(file: LoadedFile): Chunk[];
+};
+
+export class FileStore implements FileReader {
   private readonly cache = new Map<string, LoadedFile | null>();
 
   constructor(

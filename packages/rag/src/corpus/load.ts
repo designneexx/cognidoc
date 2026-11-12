@@ -104,7 +104,14 @@ function isNoise(relPath: string): boolean {
   return NOISE.some((marker) => normalized.includes(marker));
 }
 
-function toPages(doc: RawDocumentation, projectDir: string): CorpusPage[] {
+/**
+ * Корпус из уже прочитанного документа.
+ *
+ * Экспортируется, потому что тем же преобразованием пользуется индексация в
+ * PostgreSQL: повторять правила отбора страниц в отдельном загрузчике значило
+ * бы завести вторую правду о том, что попадает в корпус и что отсеяно как шум.
+ */
+export function toPages(doc: RawDocumentation, projectDir: string): CorpusPage[] {
   const rawCache = new Map<string, string>();
 
   const overview: CorpusPage = {

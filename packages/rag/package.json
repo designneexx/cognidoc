@@ -5,7 +5,8 @@
   "description": "«Спроси Вики»: ответы на вопросы о проекте по представлению, которое сгенерировал @cognidoc/core",
   "private": true,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./index-store": "./src/index-store/index.ts"
   },
   "bin": {
     "cognidoc-rag": "./src/bin.ts"
@@ -13,23 +14,30 @@
   "scripts": {
     "serve": "tsx src/bin.ts serve",
     "ask": "tsx src/bin.ts ask",
+    "index": "tsx src/bin.ts index",
     "lint:check": "eslint src",
     "lint:write": "eslint src --fix",
     "tsc": "tsc"
   },
   "dependencies": {
     "@cognidoc/apply": "^0.1.0",
+    "@llamaindex/openai": "^0.4.20",
+    "@llamaindex/postgres": "^0.0.65",
     "commander": "^12.1.0",
     "diff": "^9.0.0",
     "dotenv": "^17.4.2",
     "express": "^5.1.0",
+    "llamaindex": "^0.12.1",
     "openai": "^7.4.0",
     "pathe": "^2.0.3",
+    "pg": "^8.23.1",
+    "pgvector": "^0.2.0",
     "winston": "^3.17.0",
     "zod": "^3.24.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",
+    "@types/pg": "^8.23.1",
     "tsx": "^4.19.2"
   }
 }

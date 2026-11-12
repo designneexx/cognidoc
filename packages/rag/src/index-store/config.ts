@@ -1,0 +1,124 @@
+import { createHash } from 'node:crypto';
+import { resolve } from 'pathe';
+import { z } from 'zod';
+
+/**
+ * Настройки индекса в PostgreSQL.
+ *
+ * В репозитории не было ни переменной подключения, ни соглашения по миграциям:
+ * существовали только `COGNIDOC_*` для плагина, и здесь вводится та же
+ * приставка — `COGNIDOC_DATABASE_URL`. Секреты (URL с паролем и ключ) в лог
+ * не попадают: наружу отдаётся только описание ошибки.
+ */
+
+/** Модель по умолчанию: дешевле большой и достаточна для поиска по описаниям. */
+const DEFAULT_EMBED_MODEL = 'text-embedding-3-small';
+const DEFAULT_EMBED_DIMENSIONS = 1536;
+const DEFAULT_CHUNK_SIZE = 512;
+const DEFAULT_CHUNK_OVERLAP = 64;
+const DEFAULT_TOP_K = 24;
+const DEFAULT_GENERATION_TTL_MS = 30_000;
+
+export type EmbeddingConfig = {
+  model: string;
+  dimensions: number;
+  apiKey: string;
+  /** Адрес, совместимый с OpenAI. Не задан — SDK берёт свой. */
+  baseURL: string | undefined;
+};
+
+export type IndexStoreConfig = {
+  projectId: string;
+  databaseURL: string;
+  embedding: EmbeddingConfig;
+  /** Имя таблицы векторов: размерность зашита в имя, см. `tableFor`. */
+  tableName: string;
+  chunkSize: number;
+  chunkOverlap: number;
+  /** Сколько фрагментов запрашивать с запасом: страницы собираются из нескольких. */
+  topK: number;
+  /** Как часто перечитывать активное поколение, чтобы заметить переиндексацию. */
+  generationTtlMs: number;
+};
+
+function read(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+
+  return trimmed ? trimmed : undefined;
+}
+
+function intOf(value: string | undefined, fallback: number, min = 1): number {
+  const parsed = z.coerce
+    .number()
+    .int()
+    .min(min)
+    .safeParse(value ?? '');
+
+  return parsed.success ? parsed.data : fallback;
+}
+
+/**
+ * Идентификатор проекта: имя документации не годится, оно может совпасть.
+ *
+ * Хэш нормализованного абсолютного пути стабилен между запусками на одной
+ * машине. Регистр и разделители приводятся к одному виду: на Windows один и
+ * тот же каталог приходит и как `C:\...`, и как `c:/...`.
+ */
+export function projectIdOf(projectDir: string, explicit?: string): string {
+  const custom = read(explicit);
+  if (custom) return custom;
+
+  const normalised = resolve(projectDir).split('\\').join('/').toLowerCase();
+
+  return createHash('sha256').update(normalised).digest('hex').slice(0, 16);
+}
+
+/** Размерность в имени таблицы: смена модели не должна дописывать в старую. */
+export function tableFor(dimensions: number): string {
+  return `cognidoc_embeddings_${dimensions}`;
+}
+
+/**
+ * Читает конфигурацию. `undefined` — база не настроена: вызывающий решает,
+ * откатиться на лексический поиск или сказать об этом явно.
+ */
+export function loadIndexStoreConfig(
+  projectDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): IndexStoreConfig | undefined {
+  const databaseURL = read(env['COGNIDOC_DATABASE_URL']);
+  if (!databaseURL) return undefined;
+
+  const dimensions = intOf(env['COGNIDOC_EMBED_DIMENSIONS'], DEFAULT_EMBED_DIMENSIONS);
+  const apiKey = read(env['OPEN_AI_API_KEY']) ?? read(env['OPENAI_API_KEY']);
+
+  /**
+   * Ключ здесь обязателен, и молчание было бы хуже отказа: без него sync
+   * падал бы на первом же фрагменте, уже записав часть поколения.
+   */
+  if (!apiKey) {
+    throw new Error(
+      'Индекс в PostgreSQL настроен, но нет ключа модели эмбеддингов: задай OPEN_AI_API_KEY.',
+    );
+  }
+
+  return {
+    projectId: projectIdOf(projectDir, env['COGNIDOC_PROJECT_ID']),
+    databaseURL,
+    embedding: {
+      model: read(env['COGNIDOC_EMBED_MODEL']) ?? DEFAULT_EMBED_MODEL,
+      dimensions,
+      apiKey,
+      baseURL:
+        read(env['RAG_EMBED_BASE_URL']) ??
+        read(env['RAG_BASE_URL']) ??
+        read(env['OPEN_AI_BASE_URL']) ??
+        read(env['OPENAI_BASE_URL']),
+    },
+    tableName: tableFor(dimensions),
+    chunkSize: intOf(env['COGNIDOC_CHUNK_SIZE'], DEFAULT_CHUNK_SIZE),
+    chunkOverlap: intOf(env['COGNIDOC_CHUNK_OVERLAP'], DEFAULT_CHUNK_OVERLAP, 0),
+    topK: intOf(env['COGNIDOC_TOP_K'], DEFAULT_TOP_K),
+    generationTtlMs: intOf(env['COGNIDOC_GENERATION_TTL_MS'], DEFAULT_GENERATION_TTL_MS, 0),
+  };
+}

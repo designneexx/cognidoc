@@ -1,5 +1,5 @@
 import type { Being, DependencyEdge, DependencyGraph, FileNode } from '../../types';
-import { FileStore } from '../being/fileStore';
+import type { FileReader } from '../being/fileStore';
 import { extractImports, type RawImport } from './adapters';
 
 /**
@@ -145,7 +145,7 @@ function readPackage(content: string): { name: string; info: PackageInfo } | und
   return { name: name.trim(), info: { dir: '', entry: entryOf(manifest) } };
 }
 
-function buildPackageMap(being: Being, store: FileStore): PackageMap {
+function buildPackageMap(being: Being, store: FileReader): PackageMap {
   const packages: PackageMap = new Map();
 
   for (const file of being.files) {
@@ -308,7 +308,7 @@ export type GraphBuildResult = {
   };
 };
 
-export function buildDependencyGraph(being: Being, store: FileStore): GraphBuildResult {
+export function buildDependencyGraph(being: Being, store: FileReader): GraphBuildResult {
   const index = buildIndex(being.files);
   const packages = buildPackageMap(being, store);
 

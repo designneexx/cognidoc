@@ -1,0 +1,15 @@
+{
+  "name": "@cognidoc/contracts",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Порты ядра: контракты, которые реализуют внешние пакеты, не завися от @cognidoc/core",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "lint:check": "eslint src",
+    "lint:write": "eslint src --fix",
+    "tsc": "tsc"
+  }
+}

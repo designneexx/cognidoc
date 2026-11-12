@@ -1,5 +1,5 @@
 import type { Being, FileNode } from '../../types';
-import { FileStore } from './fileStore';
+import type { FileReader } from './fileStore';
 
 /**
  * SystemModel. Кто где объявлен и кто где упомянут.
@@ -188,7 +188,7 @@ function declaredName(line: string): string | null {
  */
 export function buildSymbolIndex(
   being: Being,
-  store: FileStore,
+  store: FileReader,
   options: { usageLimit: number },
 ): SymbolIndex {
   const declarations = new Map<string, Declaration[]>();

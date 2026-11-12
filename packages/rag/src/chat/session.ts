@@ -6,7 +6,7 @@ import type { ChatEvent, Emit } from './events';
 import { buildPipeline, wantsPipeline } from './pipeline';
 import { checkSufficiency } from './stages/gate';
 import { decompose } from './stages/plan';
-import { addPaths, searchRound } from './stages/search';
+import { addPaths, searchRound, type SemanticSearch } from './stages/search';
 import { writeSections, planSections } from './stages/sections';
 import { shapeOf } from './stages/shape';
 import { reduceQuestion } from './stages/understand';
@@ -36,6 +36,8 @@ export type ChatParams = {
   llm: Llm;
   config: RagConfig;
   emit: Emit;
+  /** Семантический поиск по индексу; без него работает только отбор по словам. */
+  semantic?: SemanticSearch;
   /** Проверка отмены: клиент мог закрыть соединение, и звонки модели не нужны. */
   isAlive?: () => boolean;
 };
@@ -64,18 +66,20 @@ async function gather(params: {
   config: RagConfig;
   emit: Emit;
   alive: () => boolean;
+  semantic?: SemanticSearch;
 }): Promise<void> {
   for (let round = 1; round <= params.config.maxRounds; round++) {
     if (!params.alive()) return;
 
     params.state.rounds = round;
 
-    searchRound({
+    await searchRound({
       queries: params.state.plan?.queries ?? [],
       source: params.source,
       map: params.map,
       state: params.state,
       emit: params.emit,
+      ...(params.semantic ? { semantic: params.semantic } : {}),
     });
 
     // Проверка достаточности — это вызов модели, и он последний по счёту:
@@ -171,6 +175,7 @@ export async function runChat(params: ChatParams): Promise<void> {
       config: params.config,
       emit: send,
       alive,
+      ...(params.semantic ? { semantic: params.semantic } : {}),
     });
 
     if (!alive()) return;

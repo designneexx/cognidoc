@@ -167,6 +167,17 @@ describe('conduct', () => {
     expect(mocks.emitRepresentation).not.toHaveBeenCalled();
   });
 
+  it('берёт файлы из внедрённого источника, а не с диска', async () => {
+    const scan = vi.fn(async () => ({ rootDir: 'virtual', files: [], skipped: [], tree: '' }));
+    const fileSource = { scan, load: vi.fn(), chunk: vi.fn() };
+
+    await expect(conduct('virtual', config, { fileSource })).rejects.toThrow(
+      'не найдено ни одного файла',
+    );
+    expect(scan).toHaveBeenCalledWith('virtual', { hardFileCharLimit: 400_000 });
+    expect(mocks.scanBeing).not.toHaveBeenCalled();
+  });
+
   it('не продолжает прогон, если инженер не разобрал ни одной компоненты', async () => {
     const file = { id: 'a', relPath: 'a.ts', ext: '.ts', isBinary: false };
     const component = { id: 'a', fileIds: ['a'], isCycle: false };

@@ -1,5 +1,3 @@
-import 'dotenv/config';
-
 import type { Provider } from './llm/provider';
 
 /**

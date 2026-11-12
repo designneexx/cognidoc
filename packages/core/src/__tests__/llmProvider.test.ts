@@ -1,0 +1,99 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthorRole, type Config } from '../config';
+import { createProvider } from '../llm/provider';
+import { Budget } from '../system/io/budget';
+import { S } from '../system/io/json';
+
+/**
+ * Адаптер старого `Provider` к порту `LlmProvider`.
+ *
+ * Срез не должен менять поведение прогона, поэтому проверяется ровно то,
+ * что прежняя реализация делала сама: модель выбирается по роли, режим JSON
+ * включается по форме ответа, расход учитывается один раз, а пустой ответ —
+ * ошибка, а не пустая строка в документации.
+ */
+
+const created = vi.hoisted(() => ({ requests: [] as Record<string, unknown>[], reply: 'ответ' }));
+
+vi.mock('openai', () => ({
+  default: class {
+    chat = {
+      completions: {
+        create: async (request: Record<string, unknown>) => {
+          created.requests.push(request);
+          return {
+            choices: [{ message: { content: created.reply }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 7, completion_tokens: 3 },
+          };
+        },
+      },
+    };
+  },
+}));
+
+vi.mock('../system/io/logger', () => ({ warn: vi.fn(), step: vi.fn() }));
+
+const config = {
+  apiKey: 'key',
+  baseURL: 'https://example.test/v1',
+  models: { fast: 'fast-model', heavy: 'heavy-model' },
+  requestTimeoutMs: 1_000,
+  maxRetries: 2,
+} as unknown as Config;
+
+describe('LLM-адаптер', () => {
+  beforeEach(() => {
+    created.requests.length = 0;
+    created.reply = 'ответ';
+  });
+
+  it('берёт модель по роли и включает JSON для структурного ответа', async () => {
+    const provider = createProvider(config, new Budget(0));
+
+    const result = await provider.complete({
+      role: AuthorRole.Anatomist,
+      system: 's',
+      user: 'u',
+      shape: S.object({ a: S.string() }),
+    });
+
+    expect(result).toMatchObject({ text: 'ответ', finishReason: 'stop', model: 'fast-model' });
+    expect(created.requests[0]).toMatchObject({
+      model: 'fast-model',
+      response_format: { type: 'json_object' },
+    });
+  });
+
+  it('не включает JSON, когда автор пишет прозу', async () => {
+    const provider = createProvider(config, new Budget(0));
+
+    await provider.complete({ role: AuthorRole.Writer, system: 's', user: 'u', shape: S.string() });
+
+    expect(created.requests[0]).not.toHaveProperty('response_format');
+    expect(created.requests[0]).toMatchObject({ model: 'heavy-model' });
+  });
+
+  it('учитывает расход ровно один раз', async () => {
+    const budget = new Budget(0);
+    const provider = createProvider(config, budget);
+
+    await provider.complete({ role: AuthorRole.Critic, system: 's', user: 'u', shape: S.string() });
+
+    expect(budget.snapshot()).toMatchObject({ promptTokens: 7, completionTokens: 3, calls: 1 });
+  });
+
+  it('считает пустой ответ ошибкой', async () => {
+    created.reply = '   ';
+    const provider = createProvider(config, new Budget(0));
+
+    await expect(
+      provider.complete({ role: AuthorRole.Critic, system: 's', user: 'u', shape: S.string() }),
+    ).rejects.toThrow('critic');
+  });
+
+  it('без ключа сообщает, как его задать', () => {
+    expect(() => createProvider({ ...config, apiKey: '' }, new Budget(0))).toThrow(
+      'OPEN_AI_API_KEY',
+    );
+  });
+});

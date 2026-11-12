@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
+import { loadCorpus, loadDocumentation } from './corpus/load';
+import { createDocIndex, loadIndexStoreConfig } from './index-store';
 import { log } from './logger';
 import { findProjectRoot } from './root';
 import { startServer } from './server';
@@ -48,6 +50,55 @@ program
         process.stderr.write(`\n\nИсточники: ${event.sources.join(', ')}\n`);
       }
     });
+  });
+
+program
+  .command('index')
+  .description('Собрать или обновить индекс документации в PostgreSQL')
+  .option('-d, --dir <path>', 'корень проекта', findProjectRoot())
+  .option('--force', 'переиндексировать, даже если артефакт не менялся')
+  .action(async (options: { dir: string; force?: boolean }) => {
+    const storeConfig = loadIndexStoreConfig(options.dir);
+
+    if (!storeConfig) {
+      /**
+       * Отсутствие `COGNIDOC_DATABASE_URL` — не ошибка, а выключенная
+       * возможность: команда вызывается из хука после генерации, и падать
+       * на неё значит ломать обычный прогон без базы. Но и молчать нельзя:
+       * человек должен увидеть, что индексация не выполнялась и почему.
+       */
+      process.stderr.write(
+        'индексация пропущена: COGNIDOC_DATABASE_URL не задан (индекс не настроен)\n',
+      );
+
+      return;
+    }
+
+    const doc = await loadDocumentation(options.dir);
+    if (!doc) throw new Error('Документация не сгенерирована: сначала выполни generate.');
+    if (!doc.generatedAt) {
+      throw new Error('В documentation.json нет generatedAt — перегенерируй документацию.');
+    }
+
+    const corpus = await loadCorpus(options.dir);
+    const index = createDocIndex(storeConfig);
+
+    try {
+      await index.prepare();
+
+      const result = await index.sync(corpus.pages, doc.generatedAt);
+
+      process.stderr.write(
+        result
+          ? `индекс обновлён: ${result.generation}, документов ${result.documents}, ` +
+              `фрагментов ${result.chunks}` +
+              (result.replaced ? `, заменено ${result.replaced}` : '')
+          : 'индекс актуален: артефакт и модель не менялись',
+      );
+      process.stderr.write('\n');
+    } finally {
+      await index.close();
+    }
   });
 
 program.parseAsync(process.argv).catch((error: unknown) => {

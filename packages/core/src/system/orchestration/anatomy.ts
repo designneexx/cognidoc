@@ -9,7 +9,7 @@ import type {
   FileNode,
   FileRepresentation,
 } from '../../types';
-import { FileStore } from '../being/fileStore';
+import { FileStore, type FileReader } from '../being/fileStore';
 import { itemDone, itemFailed, itemStarted } from '../io/logger';
 import { runPool } from './scheduler';
 
@@ -27,7 +27,7 @@ import { runPool } from './scheduler';
 export type AnatomyInput = {
   representations: Map<string, FileRepresentation>;
   being: Being;
-  store: FileStore;
+  store: FileReader;
   graph: DependencyGraph;
   fileById: Map<string, FileNode>;
 };
@@ -72,7 +72,7 @@ function asClaim(node: EntityNode): Claim {
 }
 
 /** Имя сущности обязано встречаться в процитированных строках. */
-function nameIsThere(node: EntityNode, being: Being, store: FileStore): boolean {
+function nameIsThere(node: EntityNode, being: Being, store: FileReader): boolean {
   const file = being.files.find((item) => item.relPath === node.relPath);
   if (!file) return false;
 
@@ -103,7 +103,7 @@ function isForwardingLine(line: string): boolean {
 }
 
 /** Все процитированные строки — пересылка: объявления тут нет. */
-function citesOnlyForwarding(node: EntityNode, being: Being, store: FileStore): boolean {
+function citesOnlyForwarding(node: EntityNode, being: Being, store: FileReader): boolean {
   const file = being.files.find((item) => item.relPath === node.relPath);
   if (!file) return false;
 
@@ -129,7 +129,7 @@ function citesOnlyForwarding(node: EntityNode, being: Being, store: FileStore): 
 export function acceptNodes(
   nodes: EntityNode[],
   being: Being,
-  store: FileStore,
+  store: FileReader,
   relPaths: string[],
 ): EntityNode[] {
   const known = new Set(relPaths);

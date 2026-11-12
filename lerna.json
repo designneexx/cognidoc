@@ -1,5 +1,6 @@
 {
   "packages": [
+    "packages/contracts",
     "packages/core",
     "packages/cli",
     "packages/web-docs",

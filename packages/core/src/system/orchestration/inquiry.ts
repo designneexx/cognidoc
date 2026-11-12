@@ -1,5 +1,5 @@
 import type { Component, DependencyGraph, FileNode, FileRepresentation } from '../../types';
-import { FileStore } from '../being/fileStore';
+import { FileStore, type FileReader } from '../being/fileStore';
 import { identifiersIn, type SymbolIndex } from '../being/symbolIndex';
 
 /**
@@ -61,7 +61,7 @@ export type InquiryInput = {
   componentByFile: Map<string, Component>;
   representations: Map<string, FileRepresentation>;
   index: SymbolIndex;
-  store: FileStore;
+  store: FileReader;
   excerptLines: number;
   usageLimit: number;
 };
