@@ -35,6 +35,36 @@ export type PipelineNode = {
 
 export type PipelineEdge = { id: string; source: string; target: string };
 
+/** Шаг исполнения: функция, обработчик события или переход через HTTP. */
+export type CallFlowNode = {
+  id: string;
+  /** Имя в коде: `onSubmit`, `runChat`, `POST /api/chat`. */
+  name: string;
+  kind: 'function' | 'http' | 'unresolved';
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+};
+
+/** Ребро вызова: вид обязателен, иначе импорт не отличить от исполнения. */
+export type CallFlowEdge = {
+  id: string;
+  source: string;
+  target: string;
+  kind: 'calls' | 'method-call' | 'event-handler' | 'http-request' | 'http-route';
+  /** Строка вызова: по ней открывается место в исходнике. */
+  line: number;
+};
+
+export type CallFlowEvent = {
+  type: 'call-flow';
+  nodes: CallFlowNode[];
+  edges: CallFlowEdge[];
+  roots: string[];
+  /** Сколько вызовов не удалось разрешить: показать честно, а не молча. */
+  unresolved: number;
+};
+
 export type ChatEvent =
   | { type: 'stage'; stage: ChatStage; note: string }
   | { type: 'queries'; queries: string[] }
@@ -55,6 +85,8 @@ export type ChatEvent =
   | { type: 'section-done'; index: number; title: string; summary: string; body: string }
   /** Граф пайплайна: порядок работы частей, построен кодом, а не моделью. */
   | { type: 'pipeline'; nodes: PipelineNode[]; edges: PipelineEdge[] }
+  /** Дерево вызовов: порядок исполнения от точки входа до сервера. */
+  | CallFlowEvent
   | { type: 'delta'; text: string; section?: number }
   | { type: 'done'; sources: string[]; truncated: string[]; usage: ChatUsage }
   | { type: 'error'; message: string };

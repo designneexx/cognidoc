@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { planTask, type PlanEvent } from '../ask/api';
 import { runChat, type ChatEvent, type ChatUsage, type Hit, type MissingItem } from '../ask/chat';
 import type {
+  AnswerCallFlow,
   AnswerPipeline,
   AnswerSection,
   ChatTurn,
@@ -111,6 +112,8 @@ export function AskWiki() {
     /** Разделы ответа: суть и тело отдельно, см. `AnswerSection`. */
     const sections: AnswerSection[] = [];
     let pipeline: AnswerPipeline | undefined;
+    /** Дерево вызовов: отдельно от графа, приходит своим событием. */
+    let callFlow: AnswerCallFlow | undefined;
 
     /** Разделы меняются на месте: копия нужна, иначе React не увидит правку. */
     const flushSections = (): void => {
@@ -122,7 +125,7 @@ export function AskWiki() {
     };
 
     const flushPipeline = (): void => {
-      updateLast((message) => ({ ...message, process, pipeline }));
+      updateLast((message) => ({ ...message, process, pipeline, callFlow }));
     };
 
     /**
@@ -221,6 +224,18 @@ export function AskWiki() {
       /** Граф пайплайна: приходит целиком, до текста ответа. */
       if (event.type === 'pipeline') {
         pipeline = { nodes: event.nodes, edges: event.edges };
+        flushPipeline();
+        return;
+      }
+
+      /** Дерево вызовов: порядок исполнения от обработчика до сервера. */
+      if (event.type === 'call-flow') {
+        callFlow = {
+          nodes: event.nodes,
+          edges: event.edges,
+          roots: event.roots,
+          unresolved: event.unresolved,
+        };
         flushPipeline();
         return;
       }

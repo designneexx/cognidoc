@@ -5,6 +5,7 @@ import { findPage, routeOf } from '../docs/doc';
 import { AnswerSections } from './AnswerSections';
 import { DiffView } from './DiffView';
 import { MarkdownView } from './MarkdownView';
+import { CallTraceGraph } from './CallTraceGraph';
 import { PipelineGraph } from './PipelineGraph';
 import { ProcessPanel } from './ProcessPanel';
 
@@ -295,6 +296,13 @@ export function Bubble({
       {message.pipeline ? (
         <PipelineGraph nodes={message.pipeline.nodes} edges={message.pipeline.edges} />
       ) : null}
+
+      {/*
+        Дерево вызовов — отдельно от графа: граф говорит «из чего состоит
+        система», дерево — «что выполняется по порядку». Показывать вместо
+        одного другое значит отвечать не на тот вопрос.
+      */}
+      {message.callFlow ? <CallTraceGraph flow={message.callFlow} /> : null}
 
       {hasSections ? (
         <AnswerSections sections={message.sections ?? []} />

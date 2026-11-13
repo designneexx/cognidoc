@@ -2,8 +2,10 @@ import type { RagConfig } from '../config';
 import { renderCatalog, renderInventory, type CorpusSource } from '../corpus/load';
 import type { ChatMessage, Llm } from '../llm';
 import type { CorpusMap } from '../retrieve/map';
+import { buildCallFlow } from '../calls/build';
+import { resolveCallRoots } from '../calls/roots';
 import type { ChatEvent, Emit } from './events';
-import { buildPipeline, wantsPipeline } from './pipeline';
+import { buildPipeline, wantsCallFlow, wantsPipeline } from './pipeline';
 import { checkSufficiency } from './stages/gate';
 import { decompose } from './stages/plan';
 import { addPaths, searchRound, type SemanticSearch } from './stages/search';
@@ -40,6 +42,16 @@ export type ChatParams = {
   semantic?: SemanticSearch;
   /** Проверка отмены: клиент мог закрыть соединение, и звонки модели не нужны. */
   isAlive?: () => boolean;
+  /**
+   * Исходники проекта по пути: по ним строится дерево вызовов.
+   *
+   * Без него дерево не строится: документация даёт связи между сущностями,
+   * но не порядок исполнения. Читает вызывающий — ядро, у которого может быть
+   * не диск, а другой источник файлов.
+   */
+  readSource?: (relPath: string) => string | undefined;
+  /** Все пути исходников: по ним разрешаются одноимённые функции. */
+  sourceFiles?: string[];
 };
 
 /** Сколько прошлых реплик брать: диалог помогает, история целиком — только дорожает. */
@@ -196,6 +208,38 @@ export async function runChat(params: ChatParams): Promise<void> {
       if (pipeline.nodes.length >= 2) {
         send({ type: 'stage', stage: 'write', note: 'Строю граф пайплайна' });
         send({ type: 'pipeline', nodes: pipeline.nodes, edges: pipeline.edges });
+      }
+
+    }
+
+    /**
+     * Дерево вызовов — своим условием, а не заодно с графом.
+     *
+     * Граф говорит «из чего состоит система», дерево — «что выполняется по
+     * порядку». Совпадение поводов случайно: «что будет при нажатии на кнопку»
+     * даёт дерево, но не граф зависимостей. Внутри ветки графа дерево
+     * терялось ровно на таких вопросах.
+     */
+    if (
+      params.readSource &&
+      params.sourceFiles &&
+      wantsCallFlow(questionState.question, questionState.plan?.expects)
+    ) {
+      send({ type: 'stage', stage: 'write', note: 'Строю дерево вызовов' });
+      const flow = buildCallFlow({
+        roots: resolveCallRoots(questionState.question, pages, params.readSource),
+        files: params.sourceFiles,
+        read: params.readSource,
+      });
+
+      if (flow.edges.length > 0) {
+        send({
+          type: 'call-flow',
+          nodes: flow.nodes,
+          edges: flow.edges,
+          roots: flow.roots,
+          unresolved: flow.unresolved.length,
+        });
       }
     }
 

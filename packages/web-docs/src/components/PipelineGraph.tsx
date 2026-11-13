@@ -1,5 +1,5 @@
 import { graphlib, layout as dagreLayout } from '@dagrejs/dagre';
-import { Background, Controls, ReactFlow, type Edge, type Node } from '@xyflow/react';
+import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -69,6 +69,8 @@ function StepNode({ data }: { data: Record<string, unknown> }) {
 
   return (
     <div className="flow__node" title={`${node.relPath}:${node.fromLine}`}>
+            <Handle type="target" position={Position.Bottom} />
+      <Handle type="source" position={Position.Top} />
       <span className="flow__node-label">{node.label}</span>
       <span className="flow__node-path">
         {node.relPath.split('/').slice(-2).join('/')}:{node.fromLine}

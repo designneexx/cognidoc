@@ -83,23 +83,18 @@ function renderWhole(page: CorpusPage, description: string): string {
   ].join('\n');
 }
 
-/** Файл частями: у каждой части свой номер, строки и признак шва. */
 function chunkOf(
   page: CorpusPage,
   size: number,
   overlap: number,
-  cap: number,
-): { chunk: Chunked; cut: boolean } {
+): Chunked {
   const all = splitSource(page.raw ?? '', size, overlap);
 
   return {
-    chunk: {
-      path: page.path,
-      summary: page.summary,
-      description: descriptionOf(page),
-      fragments: all.slice(0, cap),
-    },
-    cut: all.length > cap,
+    path: page.path,
+    summary: page.summary,
+    description: descriptionOf(page),
+    fragments: all,
   };
 }
 
@@ -149,7 +144,6 @@ export function renderMaterial(
   const context: string[] = [];
   const chunked: Chunked[] = [];
   const missing: string[] = [];
-  let calls = 0;
 
   edit.forEach((page, index) => {
     const raw = page.raw ?? '';
@@ -163,24 +157,7 @@ export function renderMaterial(
     }
 
     const size = Math.max(2_000, Math.min(config.planChunkChars, Math.max(share, 2_000)));
-    const { chunk, cut } = chunkOf(page, size, config.planOverlapLines, config.planMaxFragments);
-
-    if (cut) {
-      const lines = raw.split('\n').length;
-      missing.push(
-        `${page.path}: показаны не все части файла — правка покрывает строки до ` +
-          `${chunk.fragments.at(-1)?.toLine ?? 0} из ${lines}`,
-      );
-    }
-
-    if (calls + chunk.fragments.length > MAX_FRAGMENT_CALLS) {
-      missing.push(
-        `${page.path}: на файл не хватило вызовов (${chunk.fragments.length} частей); правьте его отдельной задачей`,
-      );
-      return;
-    }
-
-    calls += chunk.fragments.length;
+    const chunk = chunkOf(page, size, config.planOverlapLines);
     chunked.push(chunk);
   });
 

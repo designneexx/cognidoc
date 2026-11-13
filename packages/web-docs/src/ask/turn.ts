@@ -49,6 +49,21 @@ export type AnswerPipeline = {
 };
 
 /**
+ * Дерево вызовов в ответе: порядок исполнения от точки входа.
+ *
+ * Отдельно от `AnswerPipeline`, а не вместо него: граф отвечает «из чего
+ * состоит система», дерево — «что выполняется по порядку». Второй вопрос
+ * из первого не выводится: в документации связи построены по упоминаниям
+ * имён, а не по вызовам.
+ */
+export type AnswerCallFlow = {
+  nodes: import('./chat').CallFlowNode[];
+  edges: import('./chat').CallFlowEdge[];
+  roots: string[];
+  unresolved: number;
+};
+
+/**
  * План, который ещё пишется.
  *
  * Отдельно от готового `PlanResult`: у него нет ни ссылки, ни операций, ни
@@ -89,4 +104,6 @@ export type ChatTurn = {
   sections?: AnswerSection[];
   /** Граф пайплайна, если вопрос был про порядок работы. */
   pipeline?: AnswerPipeline;
+  /** Дерево вызовов: что исполняется по порядку, от обработчика до сервера. */
+  callFlow?: AnswerCallFlow;
 };

@@ -1,0 +1,1650 @@
+:root {
+  --bg: #fbfaf8;
+  --surface: #ffffff;
+  --border: #e6e2db;
+  --text: #22201d;
+  --muted: #6f6a62;
+  --accent: #9a5b2c;
+  --accent-soft: #f3e9e0;
+  --code-bg: #f3f1ed;
+  /*
+   * Цвета связей на графе. Отдельно от акцента, потому что их три и они
+   * должны различаться между собой, а не с интерфейсом: акцент один,
+   * а направлений у связи два.
+   */
+  --edge-outer: #4a6fa5;
+  --edge-incoming: #2f7a52;
+  --header-h: 52px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17161a;
+    --surface: #1e1d22;
+    --border: #312f37;
+    --text: #e8e5e0;
+    --muted: #9b958c;
+    --accent: #d99a63;
+    --accent-soft: #2c2520;
+    --code-bg: #26242b;
+    /* Те же смыслы, светлее: на тёмном фоне тёмно-синий не читается. */
+    --edge-outer: #7fa8d9;
+    --edge-incoming: #6cbb8e;
+    color-scheme: dark;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font:
+    16px/1.65 ui-sans-serif,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+}
+
+code,
+pre {
+  font-family: ui-monospace, 'Cascadia Code', 'Fira Code', Consolas, monospace;
+  font-size: 0.875em;
+}
+
+/* ─────────────────────────────────────────────────────────────── каркас ── */
+
+.layout {
+  display: grid;
+  grid-template-columns: 310px minmax(0, 1fr);
+  grid-template-rows: var(--header-h) 1fr;
+  align-items: start;
+}
+
+.header {
+  grid-column: 1 / -1;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  height: var(--header-h);
+  padding: 0 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.header__count {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.content {
+  min-width: 0;
+  padding: 32px 40px 120px;
+}
+
+/* ───────────────────────────────────────────────────────────── боковая ── */
+
+.sidebar {
+  position: sticky;
+  top: var(--header-h);
+  height: calc(100vh - var(--header-h));
+  overflow-y: auto;
+  padding: 18px 10px 60px 18px;
+  border-right: 1px solid var(--border);
+  font-size: 14px;
+}
+
+.sidebar__entries {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.sidebar__entry {
+  display: block;
+  padding: 7px 10px;
+  border-radius: 7px;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.sidebar__entry:hover {
+  background: var(--code-bg);
+}
+
+.sidebar__entry.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sidebar__search {
+  width: calc(100% - 8px);
+  margin-bottom: 14px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.sidebar__empty {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* ─────────────────────────────────────────────── категории в сайдбаре ── */
+
+/*
+ * Плоский список: одна категория — одна страница. Прежде категория
+ * раскрывалась в десятки строк и вытесняла соседей из навигации, хотя
+ * дерева в данных нет. Сущности живут на странице категории.
+ */
+
+.sidebar__section + .sidebar__section {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar__heading {
+  margin: 0 0 6px;
+  padding: 0 10px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sidebar__categories {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.sidebar__category {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+
+.sidebar__category:hover {
+  background: var(--code-bg);
+}
+
+.sidebar__category.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sidebar__category-name {
+  flex: 1;
+}
+
+.sidebar__category-count {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar__category.active .sidebar__category-count {
+  color: var(--accent);
+}
+
+.sidebar__total {
+  margin: 18px 10px 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.tree {
+  list-style: none;
+  margin: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+
+.tree--flat {
+  border-left: none;
+  padding-left: 0;
+}
+
+.tree__item > details > summary {
+  cursor: pointer;
+  list-style-position: outside;
+}
+
+.tree__label {
+  display: inline-block;
+  padding: 3px 7px;
+  border-radius: 6px;
+  color: var(--text);
+  text-decoration: none;
+  word-break: break-word;
+}
+
+.tree__label:hover {
+  background: var(--code-bg);
+}
+
+.tree__label.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tree__label--empty {
+  color: var(--muted);
+}
+
+/* ─────────────────────────────────────────────────────────── документ ── */
+
+.page {
+  max-width: 78ch;
+}
+
+.page__path {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
+
+.page h1 {
+  font-size: 1.9rem;
+  line-height: 1.25;
+  margin: 0.2em 0 0.6em;
+}
+
+.page h2 {
+  font-size: 1.35rem;
+  margin: 2em 0 0.5em;
+  padding-top: 0.4em;
+  border-top: 1px solid var(--border);
+}
+
+.page h3 {
+  font-size: 1.1rem;
+  margin: 1.5em 0 0.4em;
+}
+
+.page a {
+  color: var(--accent);
+  text-decoration-color: var(--border);
+  text-underline-offset: 3px;
+}
+
+.page :not(pre) > code {
+  padding: 0.15em 0.4em;
+  border-radius: 5px;
+  background: var(--code-bg);
+}
+
+.page pre {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--code-bg);
+  overflow-x: auto;
+}
+
+.page blockquote {
+  margin: 1.2em 0;
+  padding: 2px 18px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: 0 8px 8px 0;
+  color: var(--text);
+}
+
+.page sub {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.page table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.9em;
+}
+
+.page th,
+.page td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.page hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 2.4em 0;
+}
+
+/* ──────────────────────────────────────────── навигация по частям системы ── */
+
+.groups {
+  display: grid;
+  gap: 6px;
+}
+
+.group__name {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
+.group__name:hover {
+  background: var(--code-bg);
+  color: var(--text);
+}
+
+.group__count {
+  font-weight: 400;
+  opacity: 0.7;
+}
+
+.group__rationale {
+  margin: 0 8px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.group__pages {
+  list-style: none;
+  margin: 0 0 10px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+
+.group__page {
+  display: block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--text);
+  text-decoration: none;
+  word-break: break-word;
+}
+
+.group__page:hover {
+  background: var(--code-bg);
+}
+
+.group__page.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sidebar__files {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar__files > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 4px 8px;
+}
+
+/* ─────────────────────────────────────────────────────────── категории ── */
+
+.group__link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.group__link:hover {
+  color: var(--accent);
+}
+
+.group__name .group__link.active {
+  color: var(--accent);
+}
+
+.group__body {
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+
+.group__path {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.page__group {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.cat__parent {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.cat__parent a {
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.cat__parent a::before {
+  content: '← ';
+}
+
+.cat__size {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cat__hint {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 0;
+}
+
+.sec h2 {
+  font-size: 1.15rem;
+  margin: 1.8em 0 0.5em;
+  padding-top: 0.4em;
+  border-top: 1px solid var(--border);
+}
+
+.links {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+}
+
+.links__why {
+  color: var(--muted);
+}
+
+.claims {
+  padding-left: 18px;
+}
+
+.claims__where {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.conn__q {
+  font-weight: 600;
+  margin-bottom: 0.2em;
+}
+
+.externals {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.85em;
+  color: var(--muted);
+}
+
+.nodes > summary {
+  cursor: pointer;
+}
+
+.nodes__list {
+  list-style: none;
+  margin: 2px 0 6px;
+  padding-left: 14px;
+  border-left: 1px dashed var(--border);
+}
+
+.nodes__item {
+  display: block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 13px;
+}
+
+.nodes__item:hover {
+  background: var(--code-bg);
+  color: var(--text);
+}
+
+.nodes__kind {
+  margin-left: 6px;
+  opacity: 0.6;
+  font-size: 11px;
+}
+
+.node {
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid var(--border);
+  margin-bottom: 14px;
+}
+
+.node__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 1rem;
+  margin: 0 0 0.3em;
+}
+
+.node__kind {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.node__lines {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.node__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 0.4em;
+}
+
+.node__tag {
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.node__more > summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+}
+
+.node__more p {
+  margin-top: 0.5em;
+}
+
+/* ───────────────────────────────────────────────────────── спроси вики ── */
+
+.sidebar__entry--ask {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ask {
+  max-width: 78ch;
+}
+
+.ask h1 {
+  font-size: 1.6rem;
+  margin: 0 0 0.6em;
+}
+
+.ask__intro {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.ask__examples {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.ask__examples button {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ask__examples button:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.ask__thread {
+  display: grid;
+  gap: 14px;
+  margin: 18px 0 100px;
+}
+
+.ask__turn {
+  padding: 2px 16px;
+  border-radius: 12px;
+}
+
+.ask__turn--user {
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+}
+
+.ask__turn--assistant {
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.ask__turn p:first-child {
+  margin-top: 12px;
+}
+
+.ask__turn p:last-child {
+  margin-bottom: 12px;
+}
+
+.ask__sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.ask__source {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--code-bg);
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.ask__source:hover {
+  color: var(--accent);
+}
+
+.ask__pending {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.ask__form {
+  position: fixed;
+  bottom: 0;
+  right: 0;
+  left: 310px;
+  display: flex;
+  gap: 10px;
+  padding: 14px 40px;
+  background: var(--bg);
+  z-index: 2;
+  border-top: 1px solid var(--border);
+}
+
+.ask__input {
+  flex: 1;
+  max-width: 62ch;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.ask__form button {
+  padding: 10px 20px;
+  border: none;
+  border-radius: 10px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ask__form button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (max-width: 860px) {
+  .ask__form {
+    left: 0;
+    padding: 12px 20px;
+  }
+
+  .layout {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    position: static;
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .content {
+    padding: 20px;
+  }
+}
+
+/* ────────────────────────────────────────────── панель процесса ── */
+
+/*
+ * Процесс виден, потому что разговор может идти дольше прежнего: поиск
+ * в несколько кругов, проверка достаточности, разделы. Без этого блока
+ * ожидание неотличимо от зависания — та же проблема, что была у разбора,
+ * только теперь она касается любого вопроса.
+ */
+
+.proc {
+  margin: 12px 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.proc__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.proc__head:hover {
+  color: var(--text);
+}
+
+.proc__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+.proc__dot--working {
+  animation: proc-pulse 1.2s ease-in-out infinite;
+}
+
+.proc__dot--error {
+  background: #b3261e;
+}
+
+.proc__body {
+  padding: 0 12px 10px;
+  display: grid;
+  gap: 6px;
+}
+
+.proc__line {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  gap: 8px;
+  align-items: baseline;
+  color: var(--muted);
+}
+
+.proc__line--alert {
+  color: #b3261e;
+}
+
+.proc__mark {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.proc__note {
+  color: var(--text);
+}
+
+.proc__meta {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  white-space: nowrap;
+  opacity: 0.8;
+}
+
+.proc__paths {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.proc__path {
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  text-decoration: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--code-bg);
+}
+
+.proc__path:hover {
+  color: var(--accent);
+}
+
+.proc__paths-label {
+  grid-column: 2 / -1;
+  font-size: 11px;
+  opacity: 0.75;
+  margin-top: 4px;
+}
+
+@keyframes proc-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+/* Заголовок раздела приходит обычным текстом потока — отдельного вида не нужно. */
+.ask__turn h2 {
+  font-size: 1.05rem;
+  margin: 18px 0 6px;
+}
+
+/* Пока идёт поток, в конце ответа мигает каретка. */
+.ask__streaming > :last-child::after {
+  content: '▊';
+  margin-left: 2px;
+  color: var(--accent);
+  animation: deep-caret 1s steps(2, start) infinite;
+}
+
+/* ──────────────────────────────────────────────── граф категории ── */
+
+/*
+ * Граф — не украшение страницы, а её главное содержимое: он показывает сразу
+ * все сущности возможности. Поэтому canvas высокий, а панель подробностей
+ * стоит рядом, а не под ним: выбор узла не должен сдвигать страницу.
+ */
+
+.cat__graph {
+  display: grid;
+  grid-template-columns: 100%;
+  gap: 14px;
+  margin-top: 12px;
+  align-items: start;
+}
+
+.cat__canvas {
+  height: 440px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.cat__detail {
+  position: sticky;
+  top: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.cat__detail--empty {
+  color: var(--muted);
+}
+
+.cat__detail-kind {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.cat__detail h3 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+.cat__detail h3 a {
+  color: var(--accent);
+}
+
+.cat__detail-text {
+  margin: 0 0 10px;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.cat__detail-meta {
+  margin: 0;
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+/* Узел графа: подпись и вторая строка, без декоративной рамки-карточки. */
+.graph__node {
+  width: 168px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+  display: grid;
+  gap: 1px;
+  cursor: pointer;
+}
+
+/*
+ * Чужая возможность различается по роли, а не только знаком "не наша".
+ * Направление — главное, что о ней нужно знать: опираемся мы на неё
+ * или она на нас. Цвет границы и штрих заливки повторяют цвет связи.
+ */
+.graph__node--category {
+  background: var(--code-bg);
+}
+
+.graph__node--dependency,
+.graph__node--both {
+  border-left-color: var(--edge-outer);
+  border-left-style: dashed;
+}
+
+.graph__node--user {
+  border-left-color: var(--edge-incoming);
+  border-left-style: double;
+  border-left-width: 4px;
+}
+
+.graph__node--both {
+  border-left-color: var(--edge-outer);
+  box-shadow: inset 3px 0 0 var(--edge-incoming);
+}
+
+.graph__node--selected {
+  position: relative;
+  z-index: 10;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.graph__node-label {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.graph__node-detail {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 6;
+  width: min(360px, 70vw);
+  max-height: 260px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
+  font-size: 12px;
+  cursor: auto;
+}
+.graph__node-detail > :first-child {
+  margin-top: 0;
+}
+.graph__node-detail > :last-child {
+  margin-bottom: 0;
+}
+
+.graph__node-sub {
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph__handle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/*
+ * Три вида связи — три разных вопроса читателя: «что внутри», «на что
+ * мы опираемся», «кто опирается на нас». Поэтому различаются и цветом,
+ * и начертанием: цвет без начертания не читается в тёмной теме и на
+ * уменьшенном масштабе, а начертание без цвета теряется в гуще линий.
+ *
+ * У внутренних связей цвет приходит из атрибута style — он свой у каждого
+ * источника (см. docs/graphColors.ts). Здесь серый остаётся только запасным
+ * на случай, если источник цвета не нашёлся.
+ */
+
+.graph__edge path {
+  stroke: var(--muted);
+  stroke-width: 1.6;
+  opacity: 0.85;
+}
+
+.graph__edge--outer path {
+  stroke: var(--edge-outer);
+  stroke-width: 1.2;
+  stroke-dasharray: 5 3;
+}
+
+.graph__edge--incoming path {
+  stroke: var(--edge-incoming);
+  stroke-dasharray: 1 3;
+  stroke-width: 1.6;
+}
+
+/*
+ * Затухание: всё, что не относится к выбранному узлу.
+ *
+ * Цветных линий на плотной категории столько, что выбрать из них нужные
+ * глазами невозможно. Приглушение оставляет структуру видимой — видно,
+ * что связи есть и куда они идут, — но выводит её на задний план.
+ * У самой линии при этом сохраняется цвет: она не исчезает, а отступает.
+ */
+.graph__edge--dim path {
+  opacity: 0.12;
+}
+
+.graph__edge--dim .react-flow__arrowhead path {
+  opacity: 0.12;
+}
+
+/* Наконечник повторяет цвет линии: по умолчанию он чёрный и рвёт смысл. */
+.graph__edge--outer .react-flow__arrowhead path,
+.graph__edge--incoming .react-flow__arrowhead path {
+  fill: currentColor;
+}
+
+.cat__legend {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 10px 0 0;
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cat__legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cat__legend-line {
+  width: 26px;
+  height: 0;
+  border-top: 1.6px solid var(--muted);
+}
+
+.cat__legend-line--outer {
+  border-top-style: dashed;
+  border-top-color: var(--edge-outer);
+}
+
+.cat__legend-line--incoming {
+  border-top-style: dotted;
+  border-top-width: 2px;
+  border-top-color: var(--edge-incoming);
+}
+
+.cat__legend-box {
+  width: 13px;
+  height: 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 2px;
+  background: var(--surface);
+}
+
+.sec h2 + .cat__hint + .cat__graph {
+  margin-top: 10px;
+}
+
+.cat__entities {
+  display: grid;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.cat__group-head {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-width: 1100px) {
+  .cat__graph {
+    grid-template-columns: 1fr;
+  }
+
+  .cat__detail {
+    position: static;
+  }
+}
+
+/* ─────────────────────────────────────────────── углублённый разбор ── */
+
+.deep__thesis {
+  font-size: 15px;
+  color: var(--text);
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin: 12px 0 16px;
+}
+
+.deep__plan {
+  margin: 0 0 20px;
+  padding-left: 22px;
+  display: grid;
+  gap: 6px;
+}
+
+.deep__plan-item {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.deep__plan-item--done {
+  color: var(--text);
+}
+
+.deep__question {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.deep__section {
+  margin-top: 24px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.deep__section h2 {
+  font-size: 1.1rem;
+  margin: 0 0 4px;
+}
+
+.deep__pending {
+  color: var(--muted);
+  font-size: 13px;
+  font-style: italic;
+}
+
+/* Поток дописывает текст на месте: мигающая каретка показывает, что он идёт. */
+.deep__section:last-of-type p:last-child::after {
+  content: '▊';
+  margin-left: 2px;
+  color: var(--accent);
+  animation: deep-caret 1s steps(2, start) infinite;
+}
+
+@keyframes deep-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* В режиме разбора поле ввода выше: туда присылают большие задачи. */
+.ask__input:placeholder-shown {
+  font-size: 14px;
+}
+
+/* Смысловое имя сущности в навигации: читается первым, */
+
+.nodes__label {
+  display: block;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+/* Исходное имя из кода — подпись под смысловым, рядом с путём. */
+.nodes__name {
+  display: inline;
+  color: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+  margin-right: 4px;
+}
+
+/* ───────────────────────────── разделы ответа и граф пайплайна ── */
+
+/*
+ * Раздел ответа — карточка с сутью и телом.
+ *
+ * Суть видна всегда: это ответ на вопрос, а не вступление к нему. Тело
+ * раскрывается кликом. Прежде ответ приходил стеной текста, и нужное лежало
+ * в конце — теперь его видно сразу, а глубина остаётся доступной.
+ */
+.answer {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+
+.answer__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.answer__expand {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+
+.answer__expand:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.answer__section {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.answer__section--open {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+
+.answer__section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 12px 6px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.answer__section-head:disabled {
+  cursor: default;
+}
+
+.answer__section-index {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.answer__section-title {
+  flex: 1;
+}
+
+.answer__section-badge {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.answer__section-toggle {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.answer__section-summary {
+  padding: 0 12px 10px 34px;
+  font-size: 14px;
+}
+
+.answer__section-summary p {
+  margin: 0;
+}
+
+.answer__section-body {
+  padding: 10px 12px 12px 34px;
+  border-top: 1px dashed var(--border);
+  font-size: 14px;
+}
+
+/* ───────────────────────────────────── граф пайплайна в ответе ── */
+
+.flow {
+  margin: 12px 0 4px;
+}
+
+.flow__hint {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.flow__canvas {
+  height: 420px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.flow__node {
+  width: 190px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+  display: grid;
+  gap: 1px;
+  cursor: pointer;
+}
+
+.flow__node:hover {
+  border-color: var(--accent);
+}
+
+.flow__node-label {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.flow__node-path {
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flow__edge path {
+  stroke: var(--muted);
+  stroke-width: 1.4;
+  opacity: 0.8;
+}
+
+/* ─────────────────────────────── diff правки, как в обзоре MR ── */
+
+/*
+ * Показывается только изменённый участок, с номерами строк и контекстом.
+ * Файл целиком не нужен: правка в нём утонула бы.
+ */
+.diff {
+  display: grid;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.diff__file {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #1e1e1e;
+}
+
+.diff__path {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.diff__stat {
+  display: flex;
+  gap: 8px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.diff__plus {
+  color: #6cbb8e;
+}
+
+.diff__minus {
+  color: #d98b8b;
+}
+
+.diff__new {
+  color: var(--muted);
+}
+
+/* ─────────────────────────────────────── шаги плана ── */
+
+.steps {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  counter-reset: step;
+}
+
+.steps__item {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 10px 14px;
+  background: var(--surface);
+}
+
+.steps__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.steps__order {
+  flex: none;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.steps__where {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+.steps__action {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+/*
+ * Код шага: главное, что остаётся, когда операцию применить нельзя.
+ * Прокрутка по горизонтали, а не перенос: перенесённая строка кода читается
+ * как другая строка, и правка по ней воспроизводится неверно.
+ */
+.steps__code {
+  margin: 6px 0;
+  padding: 9px 12px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.steps__why {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.plan__missing {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.plan__missing ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+/* ──────────────────────────────────── сводка и черновик плана ── */
+
+.plan__summary {
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  background: var(--surface);
+  font-size: 14px;
+}
+
+.plan__summary > :first-child {
+  margin-top: 0;
+}
+.plan__summary > :last-child {
+  margin-bottom: 0;
+}
+
+.plan__files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.plan__files > span + span {
+  margin-left: 8px;
+}
+
+.plan__file {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+/* Код правки — часть шага, а не отдельный экран. */
+.steps__diff {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.steps__diff .diff__file {
+  background: #1e1e1e;
+}
+
+/* Пока грузится чанк просмотрщика: держим высоту, чтобы текст не прыгал. */
+.diff__placeholder {
+  height: 120px;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.03) 0 40px,
+    rgba(255, 255, 255, 0.06) 40px 80px
+  );
+}

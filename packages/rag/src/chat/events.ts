@@ -1,3 +1,5 @@
+import type { CallEdgeKind } from '../calls/types';
+
 /**
  * События одного диалога.
  *
@@ -63,6 +65,39 @@ export type PipelineNode = {
 
 export type PipelineEdge = { id: string; source: string; target: string };
 
+/**
+ * Узел дерева вызовов.
+ *
+ * Отличается от узла графа пайплайна тем, что это шаг исполнения, а не часть
+ * системы: `onSubmit` вызывается, `send` вызывается из него, а `POST /api/chat`
+ * — точка перехода между клиентом и сервером. Поэтому у узла есть файл и
+ * строки: по ним открывается исходник, и видно, что вызвано на самом деле.
+ */
+export type CallFlowNode = {
+  id: string;
+  /** Имя в коде: `onSubmit`, `runChat`, `POST /api/chat`. */
+  name: string;
+  kind: 'function' | 'http' | 'unresolved';
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+};
+
+/** Ребро вызова: вид обязателен, иначе импорт не отличить от исполнения. */
+export type CallFlowEdge = {
+  id: string;
+  source: string;
+  target: string;
+  /**
+   * Вид берётся из анализатора, а не переписывается здесь: два списка
+   * разошлись бы на первом же новом виде вызова, и узнали бы мы об этом
+   * несовпадением типов в момент отправки события.
+   */
+  kind: CallEdgeKind;
+  /** Строка вызова: по ней открывается место в исходнике. */
+  line: number;
+};
+
 export type ChatEvent =
   /** Что происходит прямо сейчас. Одна строка для индикатора. */
   | { type: 'stage'; stage: ChatStage; note: string }
@@ -109,6 +144,22 @@ export type ChatEvent =
    * произвольный список.
    */
   | { type: 'pipeline'; nodes: PipelineNode[]; edges: PipelineEdge[] }
+  /**
+   * Дерево вызовов: как исполнение идёт от точки входа до сервера.
+   *
+   * В отличие от `pipeline` это не «из чего состоит система», а «что
+   * выполняется по порядку»: подтверждённые вызовы, подписки на события и
+   * переход через HTTP. Строится разбором исходников, а не моделью.
+   */
+  | {
+      type: 'call-flow';
+      nodes: CallFlowNode[];
+      edges: CallFlowEdge[];
+      /** С чего начали: имя обработчика или функции. */
+      roots: string[];
+      /** Что не удалось разрешить: честно, а не молча выброшено. */
+      unresolved: number;
+    }
   /** Текст ответа. Один растущий поток, как в чате с моделью. */
   | { type: 'delta'; text: string; section?: number }
   | { type: 'done'; sources: string[]; truncated: string[]; usage: ChatUsage }
