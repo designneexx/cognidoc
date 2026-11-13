@@ -14,6 +14,32 @@ export type DocUsage = {
   text: string;
 };
 
+/** Сторона перехода через границу: адрес в коде. */
+export type DocBoundarySide = {
+  name: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  declaration?: string;
+};
+
+/**
+ * Переход между пакетами или сервисами.
+ *
+ * Здесь важно не потерять статус: связь, найденная по совпадению строки пути,
+ * и связь, подтверждённая обработчиком, — разные вещи, и в ответе модели они
+ * не должны сливаться. Уверенность посчитана генератором и не пересчитывается.
+ */
+export type DocBoundary = {
+  from: DocBoundarySide;
+  to: DocBoundarySide;
+  match: { basis: string; detail: string };
+  callerEvidence: { relPath: string; fromLine: number; toLine: number };
+  handlerEvidence?: { relPath: string; fromLine: number; toLine: number };
+  verdict: { status: string; reason: string; checkedBy: string };
+  confidence: { value: number; because: string[] };
+};
+
 /**
  * Направленная связь между сущностями с подтверждающим участком кода.
  *
@@ -30,6 +56,8 @@ export type DocRelation = {
   /** 0–1: насколько описание понятно без чтения кода. */
   selfDescriptveness?: number;
   usages?: DocUsage[];
+  /** Заполнено, только если связь пересекает границу пакета или сервиса. */
+  boundary?: DocBoundary;
 };
 
 /** Сущность: функция, тип, константа, компонент — всё, что core нашёл в коде. */

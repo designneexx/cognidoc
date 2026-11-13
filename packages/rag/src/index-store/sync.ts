@@ -37,6 +37,13 @@ export type SyncOptions = {
   splitOptions: SplitOptions;
   /** Модель эмбеддингов передаётся снаружи, чтобы тесты не ходили в сеть. */
   emitter: BaseEmbedding;
+  /**
+   * Переиндексировать принудительно, даже если это поколение уже опубликовано.
+   *
+   * Нужно для импорта того же `generatedAt` после чистки базы: без флага
+   * `sync` считает поколение актуальным и возвращает `undefined`.
+   */
+  force?: boolean;
 };
 
 export type SyncResult = {
@@ -205,7 +212,10 @@ export async function syncIndex(
   return withProjectLock(pool, config.projectId, async () => {
     const current = await activeState(pool, config.projectId);
 
-    if (isCurrent(current, generation, options)) {
+    // `force` пропускает только проверку «уже актуально». Указатель и уборку
+    // старого поколения он не трогает: перезалив идёт штатным путём, и
+    // прежнее поколение удаляется так же, как при обычной публикации.
+    if (!options.force && isCurrent(current, generation, options)) {
       if (await hasDocumentation(pool, config.projectId, generation)) return undefined;
 
       // Векторы на месте, документации нет: дописываем только её.

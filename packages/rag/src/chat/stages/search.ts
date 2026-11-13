@@ -1,8 +1,8 @@
 import type { CorpusSource } from '../../corpus/load';
 import type { CorpusPage } from '../../corpus/types';
 import { lexicalScores } from '../../retrieve/lexical';
-import { rankWithContext } from '../../retrieve/rank';
 import type { CorpusMap } from '../../retrieve/map';
+import { rankWithContext } from '../../retrieve/rank';
 import type { Emit, Hit } from '../events';
 import { takePage, type ChatState } from '../state';
 

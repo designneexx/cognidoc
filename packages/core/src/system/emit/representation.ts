@@ -11,6 +11,7 @@ import type {
   Topology,
 } from '../../types';
 import type { ClaimMetrics } from '../claims';
+import type { TracedBoundary } from '../orchestration/run/boundary';
 import { renderDocumentation } from './documentation';
 
 /**
@@ -43,6 +44,8 @@ export type EmitInput = {
   mainDocument: string;
   projectName: string;
   purpose: string;
+  /** Переходы между пакетами и сервисами: вкладываются в связи сущностей. */
+  boundaries: TracedBoundary[];
 };
 
 export type RenderedRepresentation = {
@@ -112,6 +115,7 @@ export function renderRepresentation(input: EmitInput): RenderedRepresentation {
     overview: input.mainDocument,
     projectName: input.projectName,
     purpose: input.purpose,
+    boundaries: input.boundaries,
   });
 
   return {

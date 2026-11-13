@@ -9,6 +9,7 @@ import type {
   SynthesisNode,
 } from '../../types';
 import type { ClaimMetrics } from '../claims';
+import type { TracedBoundary } from '../orchestration/run/boundary';
 import { nodeKey } from './capabilities';
 import { buildCategories, rootCategories, type CategoryNode, type DocCategory } from './categories';
 import { describePage } from './page';
@@ -152,6 +153,8 @@ export type DocumentationInput = {
   overview: string;
   projectName: string;
   purpose: string;
+  /** Переходы между пакетами и сервисами: вкладываются в связи узлов страницы. */
+  boundaries: TracedBoundary[];
 };
 
 /** Все опубликованные сущности с адресами: из них собираются категории. */
@@ -197,6 +200,7 @@ export function buildDocumentation(input: DocumentationInput): Documentation {
         fileById: input.fileById,
         layerOfFile: input.layerOfFile,
         categories,
+        boundaries: input.boundaries,
       }),
     )
     .sort((left, right) => left.layer - right.layer || left.relPath.localeCompare(right.relPath));

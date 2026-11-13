@@ -1,109 +1,76 @@
-import { extractCalls, type RawCall } from './extract';
 import type { CorpusPage } from '../corpus/types';
-import type { CallRoot } from './types';
+import type { CallRoot } from './fromDocs';
 
 /**
- * Откуда начинать трассу.
+ * Откуда начинать трассу — по документации.
  *
- * Вопрос «что будет при нажатии на кнопку Спросить» указывает не на функцию,
- * а на событие. Поэтому корень ищется так: в отобранных страницах берутся
- * подписки `onClick={handleSubmit}`, и обработчик, чьё имя ближе всего к словам
- * вопроса, становится началом. Если обработчика нет — берутся экспортируемые
- * функции верхнего уровня самой релевантной страницы.
+ * Вопрос «что будет при нажатии на кнопку Спросить» указывает на событие.
+ * Событий в документации нет: локальные обработчики не описывались. Поэтому
+ * корень выбирается из того, что описано: сущность страницы, чьё имя или
+ * подпись ближе всего к словам вопроса.
  *
- * Решение принимает код по фактам из AST, а не модель: имя обработчика
- * и строка подписки — это то, что можно показать и проверить.
+ * Порядок предпочтений:
+ * 1. Названная в вопросе сущность — если имя или подпись совпали.
+ * 2. Самая связанная сущность первой отобранной страницы: у неё есть
+ *    зависимости, и дерево от неё вырастет.
+ * 3. Любая исполняемая сущность первой страницы — на случай, когда связей нет.
+ *
+ * Решение принимает код по фактам из документации: имя, подпись, число связей.
  */
 
-/** Сколько корней показывать: несколько одновременных входов путают трассу. */
-const MAX_ROOTS = 2;
+/** Сколько страниц смотреть: дальше начинается шум. */
+const PAGE_LIMIT = 6;
 
-/** Слова вопроса, указывающие на событие, а не на функцию. */
-const EVENT_WORDS = ['нажат', 'клик', 'кнопк', 'click', 'submit', 'отправ', 'форму'];
-
-/** Насколько имя подходит к вопросу: по совпадению основ слов. */
+/** Насколько сущность подходит к вопросу: по совпадению основ слов. */
 function stem(word: string): string {
   return word.toLowerCase().slice(0, 5);
 }
 
-function relevance(name: string, question: string): number {
+function relevance(name: string, label: string | undefined, question: string): number {
   const words = question
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter((word) => word.length >= 3)
     .map(stem);
-  const target = stem(name);
 
-  return words.filter((word) => target.startsWith(word) || word.startsWith(target)).length;
+  const targets = [stem(name), ...(label ? label.split(/\s+/).map(stem) : [])];
+
+  return words.filter((word) => targets.some((target) => target.startsWith(word))).length;
 }
 
-/** Подписки на события с обработчиками: кандидаты в корни. */
-function handlerRoots(page: CorpusPage, read: (relPath: string) => string | undefined): CallRoot[] {
-  const text = read(page.path);
-  if (!text) return [];
+const EXECUTABLE = new Set(['функция', 'метод', 'компонент', 'хук', 'класс']);
 
-  const { functions } = extractCalls(page.path, text);
-  const declared = new Set(functions.map((fn) => fn.name));
-  const roots: CallRoot[] = [];
+function rootsForPage(page: CorpusPage, question: string): CallRoot[] {
+  const scored = (page.nodes ?? [])
+    .filter((node) => node.dependencies && node.dependencies.length > 0)
+    .map((node) => ({
+      node,
+      score: relevance(node.name, node.label, question),
+      deps: node.dependencies?.length ?? 0,
+    }))
+    .sort((left, right) => right.score - left.score || right.deps - left.deps);
 
-  for (const fn of functions) {
-    for (const call of fn.calls) {
-      if (call.kind !== 'event-handler') continue;
-      if (!declared.has(call.name)) continue;
+  const best = scored[0];
+  if (best) return [{ relPath: page.path, name: best.node.name }];
 
-      roots.push({ relPath: page.path, name: call.name });
-    }
-  }
-
-  return roots;
-}
-
-/** Есть ли в вопросе слово про событие. */
-function asksAboutEvent(question: string): boolean {
-  const lower = question.toLowerCase();
-
-  return EVENT_WORDS.some((word) => lower.includes(word));
+  // Связей нет: берём первую исполняемую сущность — дерево из неё будет
+  // коротким, но это честнее пустоты.
+  const executable = (page.nodes ?? []).find((node) => EXECUTABLE.has(node.kind));
+  return executable ? [{ relPath: page.path, name: executable.name }] : [];
 }
 
 /**
  * Корни трассы по вопросу и отобранному материалу.
  *
- * `pages` уже упорядочены поиском: первая — самая релевантная. Порядок важен:
- * при равенстве имён выигрывает тот, что ближе к началу.
+ * `pages` уже упорядочены поиском: первая — самая релевантная. Поэтому корни
+ * берутся с первых страниц, а не со всего корпуса: трасса от случайной
+ * страницы отвечает не на заданный вопрос.
  */
-export function resolveCallRoots(
-  question: string,
-  pages: CorpusPage[],
-  read: (relPath: string) => string | undefined,
-): CallRoot[] {
-  const candidates: { root: CallRoot; score: number; order: number }[] = [];
-
-  pages.slice(0, 8).forEach((page, order) => {
-    for (const root of handlerRoots(page, read)) {
-      const name = root.name ?? '';
-      candidates.push({ root, score: relevance(name, question) + (asksAboutEvent(question) ? 1 : 0), order });
-    }
-  });
-
-  if (candidates.length > 0) {
-    return candidates
-      .sort((left, right) => right.score - left.score || left.order - right.order)
-      .slice(0, MAX_ROOTS)
-      .map((item) => item.root);
+export function resolveCallRoots(question: string, pages: CorpusPage[]): CallRoot[] {
+  for (const page of pages.slice(0, PAGE_LIMIT)) {
+    const roots = rootsForPage(page, question);
+    if (roots.length > 0) return roots;
   }
 
-  // Обработчиков не нашлось: начинаем с первой страницы, её функций верхнего уровня.
-  const first = pages[0];
-  if (!first) return [];
-
-  const text = read(first.path);
-  if (!text) return [];
-
-  const { functions } = extractCalls(first.path, text);
-  return functions.slice(0, 1).map((fn) => ({ relPath: first.path, name: fn.name }));
-}
-
-/** Все вызовы файла без разделения на функции: для отчёта о неразрешённом. */
-export function allCalls(relPath: string, text: string): RawCall[] {
-  return extractCalls(relPath, text).functions.flatMap((fn) => fn.calls);
+  return [];
 }

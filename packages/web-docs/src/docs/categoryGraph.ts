@@ -133,12 +133,13 @@ export function isContainerKind(kind: string): boolean {
   return /класс|объект|class|object/i.test(kind);
 }
 
-export function hasCallableInRange(item: DocCategory['nodes'][number], pages: Record<string, DocPage>): boolean {
+export function hasCallableInRange(
+  item: DocCategory['nodes'][number],
+  pages: Record<string, DocPage>,
+): boolean {
   return (pages[item.relPath]?.nodes ?? []).some(
     (node) =>
-      isCallableKind(node.kind) &&
-      node.fromLine >= item.fromLine &&
-      node.toLine <= item.toLine,
+      isCallableKind(node.kind) && node.fromLine >= item.fromLine && node.toLine <= item.toLine,
   );
 }
 
@@ -183,8 +184,7 @@ export function buildCategoryGraph(
   const reverse = buildReverseIndex(pages);
   const own = (category.nodes ?? []).filter(
     (item) =>
-      isCallableKind(item.kind) ||
-      (isContainerKind(item.kind) && hasCallableInRange(item, pages)),
+      isCallableKind(item.kind) || (isContainerKind(item.kind) && hasCallableInRange(item, pages)),
   );
   const ownKeys = new Set(own.map((node) => entityKey(node.relPath, node.name)));
   const nodes: GraphNode[] = [];

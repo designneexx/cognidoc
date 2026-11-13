@@ -15,11 +15,34 @@ import { IndexUnavailableError, type DocIndex, type RetrievedFragment } from '@c
  */
 export function createRagSearchProvider(index: DocIndex): SearchProvider {
   let reportedEmpty = false;
+  /**
+   * Подготовка схемы выполняется один раз на прогон.
+   *
+   * Прежде `prepare()` вызывался на каждый поиск. Внутри него DDL и `connect()`
+   * под миграции, а Инженер ищет параллельно: несколько одновременных поисков
+   * выедали пул (`max: 4`), и следующий `connect()` висел до таймаута —
+   * в консоли это выглядело как «timeout exceeded when trying to connect»,
+   * то есть как отказ базы, хотя база работала.
+   *
+   * Промис, а не флаг: параллельные первые поиски ждут одну и ту же
+   * подготовку, а не запускают по своей.
+   */
+  let prepared: Promise<void> | undefined;
+
+  const ready = (): Promise<void> => {
+    prepared ??= index.prepare().catch((error: unknown) => {
+      // Неудача снимает кэш подготовки: следующий поиск попробует снова.
+      prepared = undefined;
+      throw error;
+    });
+
+    return prepared;
+  };
 
   return {
     async search(request: SearchRequest): Promise<SearchHit[]> {
       try {
-        await index.prepare();
+        await ready();
         return await collectHits(index, request);
       } catch (error) {
         if (error instanceof IndexUnavailableError) {

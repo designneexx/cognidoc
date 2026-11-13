@@ -27,23 +27,26 @@ export class Cache {
   }
 
   /**
-   * Предварительная загрузка кэша для заданных ключей.
+   * Прочитанное или `undefined`.
    *
-   * Вызывается в начале фазы: после неё все `get` работают синхронно из памяти.
-   * Если ключи не известны заранее (фаза 3 — по каждой компоненте), прогрев
-   * не делается, и `get` вернёт `undefined`.
+   * Раньше метод был синхронным и смотрел только в память, которую наполнял
+   * `warmup`. Его не вызывал никто, поэтому память всегда была пуста, а кэш
+   * на диске — мёртвым грузом: прогон после падения заново платил за все
+   * ответы, хотя они лежали рядом. Теперь промах памяти идёт в порт, и это
+   * единственное место, где чтение вообще происходит.
+   *
+   * Ключи не известны заранее (они считаются из готового промпта), поэтому
+   * предварительная загрузка невозможна: читаем по требованию.
    */
-  async warmup(keys: string[]): Promise<void> {
-    await Promise.all(
-      keys.map(async (key) => {
-        const value = await this.port.get(key);
-        if (value !== undefined) this.memory.set(key, value);
-      }),
-    );
-  }
+  async get<T>(key: string): Promise<T | undefined> {
+    const cached = this.memory.get(key);
+    if (cached !== undefined) return cached as T;
 
-  get<T>(key: string): T | undefined {
-    return this.memory.get(key) as T | undefined;
+    const stored = await this.port.get(key);
+    if (stored === undefined) return undefined;
+
+    this.memory.set(key, stored);
+    return stored as T;
   }
 
   set<T>(key: string, role: string, value: T): void {

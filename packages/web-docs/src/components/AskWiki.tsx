@@ -234,7 +234,7 @@ export function AskWiki() {
           nodes: event.nodes,
           edges: event.edges,
           roots: event.roots,
-          unresolved: event.unresolved,
+          truncated: event.truncated,
         };
         flushPipeline();
         return;

@@ -73,7 +73,7 @@ export async function consult<In, Out>(
   // Ключ считаем по готовому промпту: он полностью определяет запрос,
   // поэтому совпадение ключа гарантирует совпадение смысла.
   const cacheKey = Cache.key(spec.role, spec.promptVersion, { system, user });
-  const cached = ctx.cache.get<Out>(cacheKey);
+  const cached = await ctx.cache.get<Out>(cacheKey);
   if (cached !== undefined) {
     ctx.budget.recordCacheHit();
     step(`${who}: из кэша`);
@@ -224,7 +224,7 @@ export async function consultProse<In>(
   const user = spec.buildPrompt(input);
   const cacheKey = Cache.key(spec.role, spec.promptVersion, { system: spec.system, user });
 
-  const cached = ctx.cache.get<string>(cacheKey);
+  const cached = await ctx.cache.get<string>(cacheKey);
   if (cached !== undefined) {
     ctx.budget.recordCacheHit();
     step(`${spec.role}: из кэша`);

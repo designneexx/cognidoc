@@ -82,7 +82,7 @@ function layout(graph: CategoryGraph, selected: string | null): { nodes: Node[];
       ...(paint.get(node.id) ? { tint: paint.get(node.id) } : {}),
       incomingPorts: portsOf(ports.incoming.get(node.id)),
       outgoingPorts: portsOf(ports.outgoing.get(node.id)),
-      expanded: selected === node.id
+      expanded: selected === node.id,
     } as unknown as Record<string, unknown>,
   }));
 

@@ -32,14 +32,7 @@ const LAMBDA = 0.5;
 
 /** Роль файла в проекте — грубая, тут важна пригодность, а не точность. */
 export type PageRole =
-  | 'root-manifest'
-  | 'manifest'
-  | 'config'
-  | 'test'
-  | 'docs'
-  | 'frontend'
-  | 'cli'
-  | 'source';
+  'root-manifest' | 'manifest' | 'config' | 'test' | 'docs' | 'frontend' | 'cli' | 'source';
 
 /** Что спрашивают: намерение вопроса. */
 export type Intent = 'run' | 'frontend' | 'test' | 'docs' | 'graph' | 'architecture';

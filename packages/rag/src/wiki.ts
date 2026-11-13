@@ -1,5 +1,3 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'pathe';
 import type { ChatEvent } from './chat/events';
 import { runChat } from './chat/session';
 import type { SemanticSearch } from './chat/stages/search';
@@ -129,65 +127,6 @@ async function loadKnowledge(
   return { source, map: buildCorpusMap(source.pages) };
 }
 
-/**
- * Исходники проекта для дерева вызовов.
- *
- * Список путей собирается один раз и кэшируется: обход дерева проекта на
- * каждый вопрос стоил бы дороже самого ответа. Текст читается по требованию
- * и тоже кэшируется — дерево трогает десятки файлов, а не тысячи.
- *
- * Каталоги сборки и зависимостей пропускаются: в них нет исходников, которые
- * кто-то вызывал бы осознанно.
- */
-const SKIP_DIRS = new Set(['node_modules', 'dist', '.git', 'coverage', '.cognidoc']);
-
-function sourceTree(projectDir: string): {
-  files: string[];
-  read: (relPath: string) => string | undefined;
-} {
-  const files: string[] = [];
-  const cache = new Map<string, string | undefined>();
-
-  const walk = (rel: string): void => {
-    let entries: import('node:fs').Dirent[];
-    try {
-      entries = readdirSync(join(projectDir, rel), { withFileTypes: true });
-    } catch {
-      return;
-    }
-
-    for (const entry of entries) {
-      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
-
-      if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) walk(childRel);
-      } else if (/.(ts|tsx)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
-        files.push(childRel);
-      }
-    }
-  };
-
-  walk('');
-
-  return {
-    files,
-    read(relPath: string): string | undefined {
-      const cached = cache.get(relPath);
-      if (cached !== undefined) return cached;
-
-      let text: string | undefined;
-      try {
-        text = readFileSync(join(projectDir, relPath), 'utf8');
-      } catch {
-        text = undefined;
-      }
-
-      cache.set(relPath, text);
-      return text;
-    },
-  };
-}
-
 const NOT_GENERATED =
   'Документации в базе нет: выполни генерацию или импорт (`npm run docs:index`).';
 
@@ -197,13 +136,6 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
   const index = await openIndex(projectDir, options.index);
   const semantic = semanticOf(index);
   let knowledge = await loadKnowledge(index, projectDir);
-
-  /**
-   * Исходники нужны только дереву вызовов, поэтому обход ленивый: первый
-   * вопрос о пайплайне соберёт список, остальные возьмут готовый.
-   */
-  let sources: ReturnType<typeof sourceTree> | undefined;
-  const tree = (): ReturnType<typeof sourceTree> => (sources ??= sourceTree(projectDir));
 
   return {
     async chat(question, emit, chatOptions): Promise<void> {
@@ -221,8 +153,6 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
         ...(semantic ? { semantic } : {}),
         ...(chatOptions?.history ? { history: chatOptions.history } : {}),
         ...(chatOptions?.isAlive ? { isAlive: chatOptions.isAlive } : {}),
-        sourceFiles: tree().files,
-        readSource: tree().read,
       });
     },
 

@@ -91,6 +91,8 @@ describe('запись страниц: статус утверждения до�
       mainDocument: '# проект\n\nтекст главного документа',
       projectName: 'проба',
       purpose: 'проверка записи',
+      // Проверяется доставка утверждений до страницы, а не переходы.
+      boundaries: [],
     });
 
     doc = JSON.parse(readFileSync(emitted.documentPath, 'utf-8')) as Documentation;

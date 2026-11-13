@@ -8,6 +8,8 @@ import type {
   FileRepresentation,
 } from '../../types';
 import { isEstablished } from '../claims';
+import type { TracedBoundary } from '../orchestration/run/boundary';
+import { attachBoundaries } from './boundaries';
 import { nodeKey } from './capabilities';
 import { categoriesOfNode, UNGROUPED_CATEGORY, type DocCategory } from './categories';
 import type { DocClaim, DocConnection, DocEvidence, DocNeighbour, DocPage } from './documentation';
@@ -30,6 +32,8 @@ export type PageInput = {
   fileById: Map<string, FileNode>;
   layerOfFile: Map<string, number>;
   categories: DocCategory[];
+  /** Переходы между пакетами и сервисами, уже проверенные критиком. */
+  boundaries: TracedBoundary[];
 };
 
 function toEvidence(items: Evidence[]): DocEvidence[] {
@@ -109,11 +113,14 @@ export function describePage(input: PageInput): DocPage {
   const representation = component ? input.representations.get(component.id) : undefined;
   const verdict = component ? input.verdicts.get(component.id) : undefined;
   const answered = (representation?.resolved ?? []).filter((item) => item.answered);
-  const nodes = (representation?.nodes ?? []).map((node) => ({
-    ...node,
-    tags: node.tags ?? [],
-    capabilities: node.capabilities ?? [],
-  }));
+  const nodes = attachBoundaries(
+    (representation?.nodes ?? []).map((node) => ({
+      ...node,
+      tags: node.tags ?? [],
+      capabilities: node.capabilities ?? [],
+    })),
+    input.boundaries,
+  );
 
   return {
     relPath: file.relPath,

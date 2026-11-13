@@ -16,8 +16,28 @@ function renderRelation(relation: EntityRelation): string {
   const declaration = relation.declaration ? ` — ${relation.declaration}` : '';
   const usages = (relation.usages ?? []).map(renderUsage);
   const usageDetails = usages.length > 0 ? `; примеры: ${usages.join('; ')}` : '';
+  const boundary = renderBoundary(relation);
 
-  return `${relation.name} (${relation.relPath}:${relation.fromLine}–${relation.toLine})${declaration}${usageDetails}`;
+  return `${relation.name} (${relation.relPath}:${relation.fromLine}–${relation.toLine})${declaration}${usageDetails}${boundary}`;
+}
+
+/**
+ * Переход через границу в тексте страницы.
+ *
+ * Без него связь лежала бы в данных, но не в том, что читает модель: поиск
+ * идёт по тексту, и связь между клиентом и сервером — как раз то, чего
+ * в тексте не было и о чём модель отвечала наугад.
+ *
+ * Статус печатается всегда. Связь, подтверждённую по одной строке пути,
+ * читатель обязан увидеть как слабую: иначе в ответе она ничем не отличится
+ * от установленной, и доверие достанется обеим сразу.
+ */
+function renderBoundary(relation: EntityRelation): string {
+  const boundary = relation.boundary;
+  if (!boundary || boundary.verdict.status === 'refuted') return '';
+
+  const confidence = Math.round(boundary.confidence.value * 100);
+  return `; переход через границу: ${boundary.match.detail} → ${boundary.to.name} (${boundary.to.relPath}:${boundary.to.fromLine}) [${boundary.verdict.status}, уверенность ${confidence}%]`;
 }
 
 function section(title: string, items: string[]): string {

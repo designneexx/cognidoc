@@ -185,6 +185,50 @@ export type ResolvedQuestion = {
   evidence: Evidence[];
 };
 
+/**
+ * На чём держится сопоставление сторон межпакетной связи.
+ *
+ * Порядок — от сильного признака к слабому, и он же порядок уверенности:
+ * совпавший маршрут с методом не оставляет места для второго обработчика,
+ * а совпавшая строка пути может оказаться общим словом в двух несвязанных
+ * местах. Различать это обязательно: связь, найденная по одной строке пути,
+ * и связь, подтверждённая обработчиком, выглядят в документации одинаково,
+ * если не назвать основание.
+ */
+export type RelationBasis = 'route+method' | 'protocol' | 'type-similarity' | 'path-string';
+
+/** Сторона связи: адрес в коде, по которому её нашли. */
+export type RelationSide = {
+  name: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  /** Строка объявления: видно сигнатуру, не открывая файл. */
+  declaration?: string;
+};
+
+/**
+ * Переход через границу: вызов с одной стороны и обработчик с другой.
+ *
+ * Пара `callerEvidence`/`handlerEvidence` — это два разных места в коде, и
+ * связь имеет место только когда есть оба. Одна ссылка не подтверждает
+ * перехода: она подтверждает лишь то, что в одном из концов написана строка.
+ */
+export type CrossBoundaryRelation = {
+  from: RelationSide;
+  to: RelationSide;
+  match: { basis: RelationBasis; detail: string };
+  callerEvidence: Evidence;
+  handlerEvidence?: Evidence;
+  verdict: ClaimVerdict;
+  /**
+   * Уверенность считает код по основанию и вердикту, модель её не называет.
+   * `because` перечисляет, из чего она сложилась, — чтобы читатель видел,
+   * что именно сделало связь слабой, а не принимал число на веру.
+   */
+  confidence: { value: number; because: string[] };
+};
+
 export type EntityRelation = {
   name: string;
   relPath: string;
@@ -192,6 +236,8 @@ export type EntityRelation = {
   toLine: number;
   declaration: string;
   usages: { relPath: string; line: number; text: string }[];
+  /** Переход через HTTP/сокет, если связь оказалась межпакетной. */
+  boundary?: CrossBoundaryRelation;
 };
 
 /**
@@ -248,6 +294,8 @@ export type EntityEdge = {
   to: EntityNode;
   kind: string;
   evidence: Evidence;
+  /** Заполнено, только если связь пересекает границу пакета или сервиса. */
+  boundary?: CrossBoundaryRelation;
 };
 
 /** Что Программист-инженер понял про один файл (или про один цикл). */

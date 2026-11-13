@@ -20,6 +20,7 @@ import { emitRepresentation, type EmitInput } from '../../emit/representation';
 import { endPhases, info, phase } from '../../io/logger';
 import { verifyAllClaims } from '../claimVerification';
 import type { ClaimCandidate } from '../convergence';
+import { traceBoundaries, type TracedBoundary } from './boundary';
 import type { ConductorResult, RunContext } from './context';
 import type { Enrichment } from './enrichment';
 import { pathsOfComponent, type ProjectStructure } from './structure';
@@ -30,7 +31,12 @@ type Verdicts = Map<string, EpistemicVerdict>;
 /** Сколько самых первичных частей показывать Методологу. */
 const FOUNDATIONS_LIMIT = 15;
 
-export type Verification = { view: ArchitectView; metrics: ClaimMetrics };
+export type Verification = {
+  view: ArchitectView;
+  metrics: ClaimMetrics;
+  /** Переходы между пакетами и сервисами: со статусом и уверенностью. */
+  boundaries: TracedBoundary[];
+};
 
 /**
  * Фаза 11: Критик проверяет утверждения Инженера против кода.
@@ -54,13 +60,22 @@ export async function verifyClaims(
   });
   for (const { claim, verdict } of outcomes) claim.verdict = verdict;
 
+  // Переходы ищутся после утверждений: их проверка идёт тем же критиком,
+  // и на них распространяются те же правила — отвергнутое не публикуется.
+  const boundaries = await traceBoundaries(run.author, {
+    being: run.being,
+    store: run.store,
+    representations,
+  });
+
   const allClaims: Claim[] = candidates.map((candidate) => candidate.claim);
   const metrics = computeClaimMetrics(allClaims);
   for (const line of describeMetrics(metrics)) info(line);
 
   run.artifacts.write('09-verification', describeOutcomes(outcomes));
   run.artifacts.write('09-metrics', metrics);
-  return { view: { ...view, claims: allClaims.filter(isEstablished) }, metrics };
+  run.artifacts.write('09-boundaries', boundaries);
+  return { view: { ...view, claims: allClaims.filter(isEstablished) }, metrics, boundaries };
 }
 
 /** Утверждения берутся у Инженера: только он видел код с нумерацией строк. */
@@ -208,5 +223,6 @@ function emitInput(
     mainDocument: input.mainDocument,
     projectName: view.projectName,
     purpose: view.purpose,
+    boundaries: input.verification.boundaries,
   };
 }

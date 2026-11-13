@@ -18,10 +18,23 @@ import type { IndexStoreConfig } from './config';
 export function createPool(config: IndexStoreConfig): pg.Pool {
   return new pg.Pool({
     connectionString: config.databaseURL,
-    // Потолок небольшой: поиск идёт последовательными запросами, а лишние
-    // соединения упираются в лимит самого сервера базы.
-    max: 4,
-    connectionTimeoutMillis: 10_000,
+    /**
+     * Потолок выше прежних четырёх.
+     *
+     * Поиск идёт параллельно разбору файлов, а `pg-pool` держит клиент
+     * до конца запроса. Четыре клиента на прогон с `concurrency: 4` — это
+     * ровно столько, сколько нужно одному этапу; любой лишний запрос встаёт
+     * в очередь и ждёт `connectionTimeoutMillis`, а потом падает сообщением
+     * «timeout exceeded when trying to connect», которое выглядит как отказ
+     * базы, хотя база жива.
+     */
+    max: 10,
+    connectionTimeoutMillis: config.connectionTimeoutMs,
+    // Простаивающее соединение может умереть на стороне сервера (network
+    // restart, таймаут контейнера). Без этой проверки пул выдаёт мёртвый
+    // клиент, и поиск падает на первом же запросе к нему.
+    idleTimeoutMillis: 30_000,
+    keepAlive: true,
   });
 }
 

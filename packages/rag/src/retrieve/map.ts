@@ -17,11 +17,17 @@ import type { CorpusPage } from '../corpus/types';
  * не хватало: вопрос «как устроена защита от выдумок» упирался в файлы,
  * которые друг о друге не знают.
  *
+ * Переход — адрес, названный в двух местах: клиент шлёт запрос на `/api/chat`,
+ * сервер его принимает. Связи не видно ни в одном графе импортов, потому что
+ * пакеты друг друга не импортируют. Приходит она только из документации —
+ * вместе с вердиктом и уверенностью, которые поставил генератор. Здесь она
+ * не пересчитывается: RAG не повышает уверенность и не строит переходов сам.
+ *
  * Строится один раз при загрузке корпуса: обход 3872 связей на каждый вопрос
  * был бы лишней работой, а результат от вопроса не зависит.
  */
 
-export type MapKind = 'direct' | 'indirect' | 'implicit';
+export type MapKind = 'direct' | 'indirect' | 'implicit' | 'boundary';
 
 export type Link = {
   /** Путь единицы корпуса, с которой связь. */
@@ -48,7 +54,60 @@ const INDIRECT_WEIGHT = 0.5;
 const IMPLICIT_WEIGHT = 0.35;
 const IMPLICIT_CAP_LIMIT = 40;
 
+/**
+ * Потолок веса перехода.
+ *
+ * Ниже прямой связи намеренно: прямой вызов подтверждён графом импортов,
+ * а переход — совпадением адреса, и даже сильнейшее его основание не даёт
+ * права встать выше факта. Слабый переход опускается ещё ниже — по той
+ * уверенности, которую поставил генератор, без собственных поправок.
+ */
+const BOUNDARY_CEILING = 0.9;
+
 type Adjacency = Map<string, Set<string>>;
+
+/** Переходы по адресам: путь узла, куда ведёт, и вес из уверенности генератора. */
+type Boundaries = Map<string, { path: string; weight: number; via: string }[]>;
+
+/** Вес перехода: уверенность генератора, но не выше потолка и не выше прямого. */
+function boundaryWeight(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return IMPLICIT_WEIGHT;
+
+  return Math.min(value, BOUNDARY_CEILING);
+}
+
+/**
+ * Переходы из документации, как их опубликовал генератор.
+ *
+ * Читаются оба конца: связь полезна в обе стороны, но вес у неё один —
+ * тот, что стоит в самой связи. Отвергнутое (`refuted`) не берётся:
+ * переход, который код не подтвердил, — не связь.
+ */
+function boundariesOf(pages: CorpusPage[]): Boundaries {
+  const links: Boundaries = new Map();
+
+  const add = (from: string, to: string, weight: number, via: string): void => {
+    if (!from || !to || from === to) return;
+
+    links.set(from, [...(links.get(from) ?? []), { path: to, weight, via }]);
+  };
+
+  for (const page of pages) {
+    for (const node of page.nodes) {
+      for (const relation of node.dependencies ?? []) {
+        const boundary = relation.boundary;
+        if (!boundary || boundary.verdict.status === 'refuted') continue;
+
+        const weight = boundaryWeight(boundary.confidence.value);
+        const via = boundary.match.detail;
+        add(page.path, boundary.to.relPath, weight, via);
+        add(boundary.to.relPath, page.path, weight, via);
+      }
+    }
+  }
+
+  return links;
+}
 
 /** Соседи по графу сущностей: связь объявлена в самой документации. */
 function adjacency(pages: CorpusPage[]): { out: Adjacency; into: Adjacency } {
@@ -66,6 +125,11 @@ function adjacency(pages: CorpusPage[]): { out: Adjacency; into: Adjacency } {
   for (const page of pages) {
     for (const node of page.nodes) {
       for (const relation of node.dependencies ?? []) {
+        // Переход — не импорт. Если бы он считался прямым ребром, вес
+        // перехода подменялся бы весом вызова, и связь между пакетами
+        // выглядела бы подтверждённой графом.
+        if (relation.boundary) continue;
+
         add(out, page.path, relation.relPath);
         add(into, relation.relPath, page.path);
       }
@@ -93,17 +157,44 @@ function push(links: Map<string, Link>, link: Link): void {
  * соблазнительно, но тогда широко используемая часть поднималась бы выше той,
  * с которой связь действительная и близкая.
  */
+/**
+ * Переходы одной единицы.
+ *
+ * Пропускаются те, что уже есть в графе: прямое ребро весом выше, и
+ * подменять его переходом значило бы понизить подтверждённую связь.
+ */
+function pushBoundaries(
+  links: Map<string, Link>,
+  path: string,
+  direct: string[],
+  boundaries: Boundaries,
+): void {
+  for (const boundary of boundaries.get(path) ?? []) {
+    if (direct.includes(boundary.path)) continue;
+
+    push(links, {
+      path: boundary.path,
+      kind: 'boundary',
+      via: boundary.via,
+      weight: boundary.weight,
+    });
+  }
+}
+
 function buildLinks(
   path: string,
   out: Adjacency,
   into: Adjacency,
   capabilitiesByPath: Map<string, Set<string>>,
+  boundaries: Boundaries,
 ): Link[] {
   const links = new Map<string, Link>();
   const direct = [...(out.get(path) ?? []), ...(into.get(path) ?? [])];
 
   for (const neighbour of direct)
     push(links, { path: neighbour, kind: 'direct', via: '', weight: DIRECT_WEIGHT });
+
+  pushBoundaries(links, path, direct, boundaries);
 
   for (const neighbour of direct) {
     for (const second of [...(out.get(neighbour) ?? []), ...(into.get(neighbour) ?? [])]) {
@@ -132,6 +223,7 @@ function buildLinks(
 
 export function buildCorpusMap(pages: CorpusPage[]): CorpusMap {
   const { out, into } = adjacency(pages);
+  const boundaries = boundariesOf(pages);
   const capabilitiesByPath = new Map(pages.map((page) => [page.path, new Set(page.capabilities)]));
   const cache = new Map<string, Link[]>();
 
@@ -150,7 +242,7 @@ export function buildCorpusMap(pages: CorpusPage[]): CorpusMap {
       const cached = cache.get(path);
       if (cached) return cached;
 
-      const links = buildLinks(path, out, into, capabilitiesByPath);
+      const links = buildLinks(path, out, into, capabilitiesByPath, boundaries);
       cache.set(path, links);
 
       return links;

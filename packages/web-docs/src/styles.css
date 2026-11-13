@@ -1471,6 +1471,31 @@ pre {
 }
 
 /* Подписка на событие и вызов метода — пунктиром: связь через объект/событие. */
+/*
+ * Дерево вызовов: роли шагов.
+ *
+ * Функция, тип и константа ведут себя по-разному: функция исполняется,
+ * тип описывает форму данных, константа задаёт значение. На трассе это видно
+ * цветом полосы — иначе все узлы выглядят одинаково и читатель не понимает,
+ * где шаг работы, а где объявление.
+ */
+.trace__node--type {
+  border-left-color: var(--muted);
+}
+
+.trace__node--constant {
+  border-left-color: #6b8f71;
+}
+
+.trace__node--other {
+  border-left-color: var(--border);
+}
+
+/* Точка входа: с неё начат обход, её и надо найти первой. */
+.trace__node--root {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
 .trace__edge--event path,
 .trace__edge--method path {
   stroke-dasharray: 4 3;
@@ -1673,4 +1698,28 @@ pre {
     rgba(255, 255, 255, 0.03) 0 40px,
     rgba(255, 255, 255, 0.06) 40px 80px
   );
+}
+
+/*
+ * Переход через границу пакета или сервиса.
+ *
+ * Пунктир и свой цвет: клиент не вызывает серверную функцию — он шлёт запрос
+ * по адресу. Сплошная линия среди прочих рёбер выдала бы эту связь за вызов,
+ * которого в исполнении нет. Яркость по статусу: подтверждённый переход
+ * виден, непроверенный приглушён — ровно настолько, насколько ему можно верить.
+ */
+.trace__edge--boundary path {
+  stroke: #e8a33d;
+  stroke-width: 1.6;
+  stroke-dasharray: 6 3;
+}
+
+.trace__edge--insufficient_evidence path,
+.trace__edge--unverified path {
+  stroke-dasharray: 2 4;
+  opacity: 0.6;
+}
+
+.trace__edge--boundary .react-flow__edge-text {
+  fill: var(--muted);
 }

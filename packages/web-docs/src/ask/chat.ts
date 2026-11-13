@@ -35,25 +35,41 @@ export type PipelineNode = {
 
 export type PipelineEdge = { id: string; source: string; target: string };
 
-/** Шаг исполнения: функция, обработчик события или переход через HTTP. */
+/** Шаг дерева: сущность из документации с её подписью. */
 export type CallFlowNode = {
   id: string;
-  /** Имя в коде: `onSubmit`, `runChat`, `POST /api/chat`. */
+  /** Имя в коде: `AskWiki`, `runChat`. */
   name: string;
-  kind: 'function' | 'http' | 'unresolved';
+  /** Смысловая подпись из документации — её и показывает карточка. */
+  label?: string;
+  /** Вид для отрисовки: функция, тип, константа, прочее. */
+  kind: 'function' | 'type' | 'constant' | 'other';
+  /** Вид в терминах документации: «функция», «компонент», «константа». */
+  rawKind: string;
   relPath: string;
   fromLine: number;
   toLine: number;
+  /** Строка объявления: сигнатуру видно, не открывая файл. */
+  declaration?: string;
+  /** Это точка входа, с которой начали обход. */
+  root: boolean;
 };
 
-/** Ребро вызова: вид обязателен, иначе импорт не отличить от исполнения. */
+/** Ребро: связь между сущностями по документации. */
 export type CallFlowEdge = {
   id: string;
   source: string;
   target: string;
-  kind: 'calls' | 'method-call' | 'event-handler' | 'http-request' | 'http-route';
-  /** Строка вызова: по ней открывается место в исходнике. */
+  /** Строка, где связь подтверждена: по ней открывается использование. */
   line: number;
+  /** Использование или переход через границу: читаются на трассе по-разному. */
+  kind: 'call' | 'boundary';
+  /**
+   * Для перехода: по какому признаку найден, с каким статусом и уверенностью.
+   * Числа приходят из генерации и здесь не пересчитываются — фронт показывает
+   * то, что установлено, а не своё мнение о том, насколько это надёжно.
+   */
+  boundary?: { basis: string; detail: string; status: string; confidence: number };
 };
 
 export type CallFlowEvent = {
@@ -61,8 +77,8 @@ export type CallFlowEvent = {
   nodes: CallFlowNode[];
   edges: CallFlowEdge[];
   roots: string[];
-  /** Сколько вызовов не удалось разрешить: показать честно, а не молча. */
-  unresolved: number;
+  /** Сколько связей не показано: обрыв по лимиту или неописанные сущности. */
+  truncated: number;
 };
 
 export type ChatEvent =

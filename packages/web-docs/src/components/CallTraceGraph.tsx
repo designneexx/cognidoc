@@ -27,17 +27,8 @@ import { routeOf } from '../docs/doc';
  * бы показать связи, которых в исполнении нет.
  */
 
-const NODE_WIDTH = 200;
-const NODE_HEIGHT = 60;
-
-/** Как ребро выглядит: HTTP видно сразу, вызов — сплошной. */
-const EDGE_STYLE: Record<CallFlowEdge['kind'], { className: string; dashed: boolean; label: string }> = {
-  calls: { className: 'trace__edge', dashed: false, label: '' },
-  'method-call': { className: 'trace__edge trace__edge--method', dashed: true, label: 'метод' },
-  'event-handler': { className: 'trace__edge trace__edge--event', dashed: true, label: 'событие' },
-  'http-request': { className: 'trace__edge trace__edge--http', dashed: false, label: 'HTTP' },
-  'http-route': { className: 'trace__edge trace__edge--http', dashed: false, label: 'маршрут' },
-};
+const NODE_WIDTH = 210;
+const NODE_HEIGHT = 64;
 
 function layout(nodes: CallFlowNode[], edges: CallFlowEdge[]): { nodes: Node[]; edges: Edge[] } {
   const g = new graphlib.Graph({ multigraph: true });
@@ -72,37 +63,48 @@ function layout(nodes: CallFlowNode[], edges: CallFlowEdge[]): { nodes: Node[]; 
     edges: edges
       // Ребро к узлу, который не влез в лимит, рисовать не к чему.
       .filter((edge) => known.has(edge.source) && known.has(edge.target))
-      .map((edge) => {
-        const style = EDGE_STYLE[edge.kind];
-
-        return {
-          id: edge.id,
-          source: edge.source,
-          target: edge.target,
-          type: 'smoothstep',
-          className: style.className,
-          label: style.label || undefined,
-          labelShowBg: false,
-          animated: edge.kind === 'http-request' || edge.kind === 'http-route',
-          markerEnd: { type: 'arrowclosed', width: 12, height: 12 },
-        };
-      }),
+      .map((edge) => ({
+        id: edge.id,
+        source: edge.source,
+        target: edge.target,
+        type: 'smoothstep',
+        /**
+         * Переход через границу рисуется отдельно: клиент не вызывает серверную
+         * функцию, он шлёт запрос по адресу. Сплошная линия выдала бы его
+         * за вызов, которого в исполнении нет.
+         */
+        className:
+          edge.kind === 'boundary'
+            ? `trace__edge trace__edge--boundary trace__edge--${edge.boundary?.status ?? 'unverified'}`
+            : 'trace__edge',
+        label: edge.kind === 'boundary' ? edge.boundary?.detail : undefined,
+        labelStyle: { fontSize: 10 },
+        labelBgStyle: { fillOpacity: 0.85 },
+        markerEnd: { type: 'arrowclosed', width: 12, height: 12 },
+      })),
   };
 }
 
+/**
+ * Карточка шага.
+ *
+ * Подпись из документации идёт первой и крупно: «отправляет вопрос и передаёт
+ * события» читается, а `runChat` — нет. Имя в коде остаётся ниже мелким:
+ * по нему шаг находят в файле. Вид сущности различим цветом полосы — функции,
+ * типы и константы на трассе ведут себя по-разному.
+ */
 function CallNodeView({ data }: { data: Record<string, unknown> }) {
   const node = data as unknown as CallFlowNode;
-  const isHttp = node.kind === 'http';
 
   return (
     <div
-      className={`flow__node trace__node${isHttp ? ' trace__node--http' : ''}`}
-      title={`${node.relPath}:${node.fromLine}`}
+      className={`flow__node trace__node trace__node--${node.kind}${node.root ? ' trace__node--root' : ''}`}
+      title={node.declaration ?? `${node.relPath}:${node.fromLine}`}
     >
       <Handle type="target" position={Position.Top} />
-      <span className="flow__node-label">{node.name}</span>
+      <span className="flow__node-label">{node.label ?? node.name}</span>
       <span className="flow__node-path">
-        {node.relPath.split('/').slice(-2).join('/')}:{node.fromLine}
+        {node.name} · {node.relPath.split('/').slice(-2).join('/')}:{node.fromLine}
       </span>
       <Handle type="source" position={Position.Bottom} />
     </div>
@@ -114,16 +116,16 @@ const NODE_TYPES = { call: CallNodeView };
 function Legend({ flow }: { flow: AnswerCallFlow }) {
   if (flow.nodes.length === 0) return null;
 
-  const unresolved =
-    flow.unresolved > 0
-      ? ` Не разрешено вызовов: ${flow.unresolved} — внешние функции и методы стандартной библиотеки.`
+  const truncated =
+    flow.truncated > 0
+      ? ` Не показано связей: ${flow.truncated} — за пределом обхода или без описания в документации.`
       : '';
 
   return (
     <p className="flow__hint">
-      Сверху — точка входа, ниже — что она вызывает. Пунктир — вызов метода или подписка на
-      событие, HTTP — переход между клиентом и сервисом. Шагов: {flow.nodes.length}.{unresolved}{' '}
-      Щёлкните шаг, чтобы открыть файл.
+      Сверху — точка входа, ниже — на что она опирается. Подпись берётся из документации, поэтому у
+      шага видно смысл, а не только имя. Шагов: {flow.nodes.length}.{truncated} Щёлкните шаг, чтобы
+      открыть файл.
     </p>
   );
 }

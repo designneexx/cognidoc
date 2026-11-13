@@ -24,7 +24,9 @@
     "docs:build": "npm run build --workspace @cognidoc/web-docs",
     "ask": "npm run ask --workspace @cognidoc/rag --",
     "vitest": "vitest",
-    "tsc": "lerna run tsc --stream --parallel"
+    "tsc": "lerna run tsc --stream --parallel",
+    "db:up": "node scripts/db-up.mjs",
+    "db:import": "node scripts/db-import.mjs"
   },
   "workspaces": [
     "packages/contracts",

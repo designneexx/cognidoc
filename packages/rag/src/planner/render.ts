@@ -25,9 +25,6 @@ const DESCRIPTION_CAP = 2_000;
 /** Доля бюджета файлам, которые меняются. Без их текста правку не составить. */
 const EDIT_SHARE = 0.78;
 
-/** Потолок вызовов на фрагменты: больше — правку всё равно не собрать за сеанс. */
-const MAX_FRAGMENT_CALLS = 16;
-
 /** Файл, который не влез в общий вызов и идёт частями. */
 export type Chunked = {
   path: string;
@@ -83,11 +80,7 @@ function renderWhole(page: CorpusPage, description: string): string {
   ].join('\n');
 }
 
-function chunkOf(
-  page: CorpusPage,
-  size: number,
-  overlap: number,
-): Chunked {
+function chunkOf(page: CorpusPage, size: number, overlap: number): Chunked {
   const all = splitSource(page.raw ?? '', size, overlap);
 
   return {

@@ -9,6 +9,34 @@
 
 export type Usage = { relPath: string; line: number; text: string };
 
+/** Сторона перехода через границу: адрес в коде. */
+export type RawBoundarySide = {
+  name: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  declaration?: string;
+};
+
+/**
+ * Переход между пакетами или сервисами, каким его опубликовал core.
+ *
+ * Поля необязательные у всей цепочки: документация могла быть собрана до того,
+ * как core научился их считать, и падать на её отсутствии нельзя. Отсутствие
+ * перехода — не ошибка чтения, а «этого в этой сборке нет».
+ */
+export type RawBoundary = {
+  from: RawBoundarySide;
+  to: RawBoundarySide;
+  match: { basis: string; detail: string };
+  callerEvidence: { relPath: string; fromLine: number; toLine: number };
+  handlerEvidence?: { relPath: string; fromLine: number; toLine: number };
+  /** Статус проверки: supported | insufficient_evidence | unverified | refuted. */
+  verdict: { status: string; reason: string; checkedBy: string };
+  /** Уверенность посчитана кодом при генерации. RAG её не меняет. */
+  confidence: { value: number; because: string[] };
+};
+
 /** Направленная связь между сущностями с участком кода, подтверждающим её. */
 export type EntityRelation = {
   name: string;
@@ -19,6 +47,8 @@ export type EntityRelation = {
   description?: string;
   declaration?: string;
   selfDescriptveness?: number;
+  /** Заполнено, только если связь пересекает границу пакета или сервиса. */
+  boundary?: RawBoundary;
 };
 
 export type RawNode = {

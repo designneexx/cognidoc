@@ -3,9 +3,9 @@ import type { FileDiff, PlanResult, PlanStep } from '../ask/api';
 import type { ChatTurn, PlanDraft } from '../ask/turn';
 import { findPage, routeOf } from '../docs/doc';
 import { AnswerSections } from './AnswerSections';
+import { CallTraceGraph } from './CallTraceGraph';
 import { DiffView } from './DiffView';
 import { MarkdownView } from './MarkdownView';
-import { CallTraceGraph } from './CallTraceGraph';
 import { PipelineGraph } from './PipelineGraph';
 import { ProcessPanel } from './ProcessPanel';
 

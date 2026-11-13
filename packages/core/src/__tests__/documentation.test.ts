@@ -127,6 +127,8 @@ function makeInput(overrides: Partial<DocumentationInput> = {}): DocumentationIn
 
   return {
     documented: [auth, db],
+    // Переходов в этом сценарии нет: проверяется сборка страниц без них.
+    boundaries: [],
     graph: {
       edges: [],
       dependencies: new Map([['f1', new Set(['f2'])]]),

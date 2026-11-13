@@ -18,6 +18,15 @@ const DEFAULT_CHUNK_SIZE = 512;
 const DEFAULT_CHUNK_OVERLAP = 64;
 const DEFAULT_TOP_K = 24;
 const DEFAULT_GENERATION_TTL_MS = 30_000;
+/**
+ * Сколько ждать свободное соединение из пула по умолчанию.
+ *
+ * Прежние десять секунд оказывались коротки, когда база занята: ошибка
+ * появлялась раньше, чем заканчивался чужой запрос, и выглядела как отказ
+ * подключения. Тридцать секунд — заметно больше любого поиска в этом проекте
+ * и всё ещё меньше, чем человек готов ждать.
+ */
+const DEFAULT_CONNECTION_TIMEOUT_MS = 30_000;
 
 export type EmbeddingConfig = {
   model: string;
@@ -39,6 +48,19 @@ export type IndexStoreConfig = {
   topK: number;
   /** Как часто перечитывать активное поколение, чтобы заметить переиндексацию. */
   generationTtlMs: number;
+  /**
+   * Сколько ждать свободное соединение из пула.
+   *
+   * Это ожидание очереди, а не сети: `pg-pool` отдаёт ошибку «timeout exceeded
+   * when trying to connect» именно отсюда, если все клиенты заняты. Значение
+   * вынесено в настройку потому, что при медленной базе или большой
+   * параллельности дефолт оказывается коротким, и отказ выглядит как
+   * недоступность базы.
+   *
+   * Необязательное: конфигурация, собранная в тесте или другим потребителем,
+   * не обязана знать про таймаут — пул подставит значение по умолчанию.
+   */
+  connectionTimeoutMs?: number;
 };
 
 function read(value: string | undefined): string | undefined {
@@ -120,5 +142,6 @@ export function loadIndexStoreConfig(
     chunkOverlap: intOf(env['COGNIDOC_CHUNK_OVERLAP'], DEFAULT_CHUNK_OVERLAP, 0),
     topK: intOf(env['COGNIDOC_TOP_K'], DEFAULT_TOP_K),
     generationTtlMs: intOf(env['COGNIDOC_GENERATION_TTL_MS'], DEFAULT_GENERATION_TTL_MS, 0),
+    connectionTimeoutMs: intOf(env['COGNIDOC_DB_TIMEOUT_MS'], DEFAULT_CONNECTION_TIMEOUT_MS),
   };
 }

@@ -60,7 +60,8 @@ export type AnswerCallFlow = {
   nodes: import('./chat').CallFlowNode[];
   edges: import('./chat').CallFlowEdge[];
   roots: string[];
-  unresolved: number;
+  /** Сколько связей не показано: обрыв по лимиту или неописанные сущности. */
+  truncated: number;
 };
 
 /**
