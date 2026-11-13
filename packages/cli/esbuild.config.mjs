@@ -6,7 +6,7 @@ const options = {
   platform: 'node',
   outdir: 'dist',
   tsconfig: 'tsconfig.json',
-  external: ['esbuild', '@cognidoc/core', '@cognidoc/cli'],
+  external: ['esbuild', '@cognidoc/core', '@cognidoc/cli', '@cognidoc/rag', '@cognidoc/contracts'],
 };
 
 if (process.argv.includes('--watch')) {

@@ -2,6 +2,8 @@
   "version": "0.1.0",
   "name": "@cognidoc/core",
   "scripts": {
+    "prebuild": "npm run build --prefix ../contracts",
+    "pretsc": "npm run build --prefix ../contracts",
     "pack": "npm pack",
     "build": "node esbuild.config.mjs",
     "dev": "npm run build -- --watch",

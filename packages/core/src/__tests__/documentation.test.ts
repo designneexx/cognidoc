@@ -132,6 +132,10 @@ function makeInput(overrides: Partial<DocumentationInput> = {}): DocumentationIn
       dependencies: new Map([['f1', new Set(['f2'])]]),
       dependents: new Map([['f2', new Set(['f1'])]]),
       externals: new Map(),
+      quality: new Map([
+        ['f1', { fidelity: 'high', extractedCount: 1 }],
+        ['f2', { fidelity: 'high', extractedCount: 0 }],
+      ]),
     },
     capabilities: [capability('Доступ'), capability('Хранение'), capability('Аудит')],
     metrics: computeClaimMetrics(CLAIMS),

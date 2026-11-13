@@ -2,8 +2,13 @@ import type { ChatEvent } from './chat/events';
 import { runChat } from './chat/session';
 import type { SemanticSearch } from './chat/stages/search';
 import { loadRagConfig, type RagConfig } from './config';
-import { loadCorpus, loadDocumentation, renderInventory, type CorpusSource } from './corpus/load';
-import { createDocIndex, loadIndexStoreConfig, type DocIndex } from './index-store';
+import { corpusOf, parseDocumentation, renderInventory, type CorpusSource } from './corpus/load';
+import {
+  createDocIndex,
+  loadIndexStoreConfig,
+  type DocIndex,
+  type StoredDocumentation,
+} from './index-store';
 import { createLlm, type ChatMessage, type Llm } from './llm';
 import type { PlanEmitter } from './planner/events';
 import { buildPlan, type PlanBuildResult } from './planner/plan';
@@ -12,14 +17,13 @@ import { buildCorpusMap, type CorpusMap } from './retrieve/map';
 /**
  * «Спроси Вики» целиком: корпус и карта связей в памяти, один разговор.
  *
- * Корпус читается один раз при старте. Карта связей строится там же: она
- * не зависит от вопроса, а обход связей на каждый вопрос — работа впустую.
+ * Документация читается из PostgreSQL — активного поколения индекса — и
+ * превращается в корпус тем же `toPages`, что и прежде файл: база хранит
+ * документацию целиком, поэтому ответы не беднее, чем по артефакту.
+ *
+ * Карта связей строится при старте: она не зависит от вопроса.
  * Перечитать можно через reload() — перезапускать сервис ради новой
  * документации не нужно.
- *
- * Индекс в PostgreSQL необязателен. Без `COGNIDOC_DATABASE_URL` сервис работает
- * на отборе по словам ровно как прежде: документация должна отвечать и без
- * базы, а поиск — улучшаться, когда она есть, а не становиться обязательным.
  */
 
 export type Wiki = {
@@ -43,10 +47,9 @@ export type Wiki = {
   plan(task: string, emit?: PlanEmitter): Promise<PlanBuildResult>;
   reload(): Promise<number>;
   size(): number;
-  /** Индекс документации, если база настроена. */
-  index(): DocIndex | undefined;
-  /** Публикует поколение индекса, если база настроена и артефакт изменился. */
-  syncIndex(): Promise<{ generation: string } | undefined>;
+  index(): DocIndex;
+  /** Документация активного поколения — для фронта, в том виде, как её пишет ядро. */
+  documentation(): Promise<StoredDocumentation | undefined>;
 };
 
 export type WikiOptions = {
@@ -80,7 +83,10 @@ function semanticOf(index: DocIndex | undefined): SemanticSearch | undefined {
 
       const outcome = await index.searcher.search(query, limit);
 
-      return outcome.pages.map((page) => ({ path: page.path, score: page.score }));
+      return outcome.pages.map((page: { path: string; score: number }) => ({
+        path: page.path,
+        score: page.score,
+      }));
     } catch (error) {
       // Повторная попытка при следующем вопросе: база могла подняться.
       prepared = undefined;
@@ -89,44 +95,58 @@ function semanticOf(index: DocIndex | undefined): SemanticSearch | undefined {
   };
 }
 
+/**
+ * Индекс обязателен: документация живёт только в базе.
+ *
+ * Без `COGNIDOC_DATABASE_URL` сервису не по чему отвечать, и сказать об этом
+ * при старте честнее, чем подниматься с пустым корпусом.
+ */
+async function openIndex(projectDir: string, given: DocIndex | undefined): Promise<DocIndex> {
+  if (given) return given;
+
+  const storeConfig = loadIndexStoreConfig(projectDir);
+  if (!storeConfig) {
+    throw new Error(
+      'Не задан COGNIDOC_DATABASE_URL: документация хранится в PostgreSQL, без базы отвечать не по чему.',
+    );
+  }
+
+  const index = createDocIndex(storeConfig);
+  await index.prepare();
+  return index;
+}
+
+/** Корпус и карта связей активного поколения. Пустой корпус — ещё не публиковали. */
+async function loadKnowledge(
+  index: DocIndex,
+  projectDir: string,
+): Promise<{ source: CorpusSource; map: CorpusMap }> {
+  const stored = await index.documentation();
+  const source = corpusOf(stored ? parseDocumentation(stored.content) : undefined, projectDir);
+
+  return { source, map: buildCorpusMap(source.pages) };
+}
+
+const NOT_GENERATED =
+  'Документации в базе нет: выполни генерацию или импорт (`npm run docs:index`).';
+
 export async function createWiki(projectDir: string, options: WikiOptions = {}): Promise<Wiki> {
   const resolved = options.config ?? loadRagConfig();
   const llm: Llm = options.llm ?? createLlm(resolved);
-
-  let source: CorpusSource = await loadCorpus(projectDir);
-  let map: CorpusMap = buildCorpusMap(source.pages);
-
-  /**
-   * Индекс поднимается только при настроенной базе. Ошибка конфигурации
-   * (например, нет ключа эмбеддингов) не должна отменять запуск сервиса:
-   * вопросы к документации работают и без базы.
-   */
-  let index: DocIndex | undefined = options.index;
-
-  if (!index) {
-    try {
-      const storeConfig = loadIndexStoreConfig(projectDir);
-      if (storeConfig) index = createDocIndex(storeConfig);
-    } catch (error) {
-      process.stderr.write(
-        `[вики] индекс не настроен: ${error instanceof Error ? error.message : String(error)}\n`,
-      );
-    }
-  }
-
+  const index = await openIndex(projectDir, options.index);
   const semantic = semanticOf(index);
+  let knowledge = await loadKnowledge(index, projectDir);
 
   return {
     async chat(question, emit, chatOptions): Promise<void> {
-      if (source.pages.length === 0) {
-        emit({ type: 'error', message: 'Представление не сгенерировано: отвечать не по чему.' });
+      if (knowledge.source.pages.length === 0) {
+        emit({ type: 'error', message: NOT_GENERATED });
         return;
       }
 
       await runChat({
         question,
-        source,
-        map,
+        ...knowledge,
         llm,
         config: resolved,
         emit,
@@ -137,14 +157,14 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
     },
 
     async plan(task: string, emit?: PlanEmitter): Promise<PlanBuildResult> {
-      if (source.pages.length === 0) {
-        throw new Error('Представление не сгенерировано: планировать правки не по чему.');
-      }
+      const { source } = knowledge;
+      if (source.pages.length === 0) throw new Error(NOT_GENERATED);
 
+      const inventory = renderInventory(source.pages);
       return buildPlan({
         task,
         source,
-        inventory: renderInventory(source.pages),
+        inventory,
         projectDir,
         llm,
         config: resolved,
@@ -153,48 +173,13 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
     },
 
     async reload(): Promise<number> {
-      source = await loadCorpus(projectDir);
-      map = buildCorpusMap(source.pages);
-
-      return source.pages.length;
-    },
-
-    size: (): number => source.pages.length,
-
-    index: (): DocIndex | undefined => index,
-
-    /**
-     * Синхронизация из уже прочитанного корпуса.
-     *
-     * Артефакт читается заново: `generatedAt` нужен текущий, а не тот, с которым
-     * корпус читали при старте. Переиндексация при неизменном артефакте
-     * отменяется внутри индекса, так что вызов дешёвый.
-     */
-    async syncIndex(): Promise<{ generation: string } | undefined> {
-      if (!index) return undefined;
-
-      const doc = await loadDocumentation(projectDir);
-      if (!doc) throw new Error('Документация не сгенерирована: синхронизировать нечего.');
-
-      /**
-       * Артефакт без `generatedAt` — из старых версий генератора. Индексировать
-       * его без отпечатка значит не иметь возможности понять, актуален он или
-       * нет; честнее сказать об этом, чем публиковать поколение, о котором
-       * нечего утверждать.
-       */
-      if (!doc.generatedAt) {
-        throw new Error('В documentation.json нет generatedAt — перегенерируй документацию.');
-      }
-
-      await index.prepare();
-
-      const result = await index.sync(source.pages, doc.generatedAt);
-      if (!result) return undefined;
-
-      // Поколение сменилось — поиск должен увидеть новое, не дожидаясь TTL.
+      knowledge = await loadKnowledge(index, projectDir);
       index.searcher.invalidate();
-
-      return { generation: result.generation };
+      return knowledge.source.pages.length;
     },
+
+    size: (): number => knowledge.source.pages.length,
+    index: (): DocIndex => index,
+    documentation: (): Promise<StoredDocumentation | undefined> => index.documentation(),
   };
 }

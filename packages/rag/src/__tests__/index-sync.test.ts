@@ -20,6 +20,8 @@ type State = {
   dimensions: number;
   /** Что записано в «таблицу» поколений. */
   collections: Map<string, unknown[]>;
+  /** Поколения, у которых записана документация. */
+  documented?: Set<string>;
 };
 
 function fakePool(state: State) {
@@ -47,6 +49,22 @@ function fakePool(state: State) {
             : [],
           rowCount: state.active ? 1 : 0,
         };
+      }
+
+      if (sql.includes('SELECT 1 FROM cognidoc_documentation')) {
+        const found = state.documented?.has(String(params?.[1])) ?? false;
+        return { rows: found ? [{}] : [], rowCount: found ? 1 : 0 };
+      }
+
+      if (sql.includes('INSERT INTO cognidoc_documentation')) {
+        state.documented ??= new Set();
+        state.documented.add(String(params?.[1]));
+        return { rows: [], rowCount: 1 };
+      }
+
+      if (sql.includes('DELETE FROM cognidoc_documentation')) {
+        state.documented?.delete(String(params?.[1]));
+        return { rows: [], rowCount: 1 };
       }
 
       if (sql.includes('INSERT INTO cognidoc_index_state')) {
@@ -144,6 +162,7 @@ function options(state: State, generatedAt: string): SyncOptions {
     pool: fakePool(state) as never,
     pages: pages(),
     generatedAt,
+    documentation: JSON.stringify({ project: 'proj', generatedAt, pages: {} }),
     splitOptions: { chunkSize: 40, chunkOverlap: 4 },
     emitter: embedding,
   };
@@ -211,6 +230,7 @@ describe('поколения индекса', () => {
       model: 'text-embedding-3-small',
       dimensions: 1536,
       collections: new Map(),
+      documented: new Set([generationOf('proj', generatedAt)]),
     };
     const write = deps(state);
 
@@ -287,5 +307,77 @@ describe('поколения индекса', () => {
     await expect(
       syncIndex({ ...sharedOptions(state, '2026-11-12T05:32:16.794Z'), pages: [] }, write),
     ).rejects.toThrow('корпус пуст');
+  });
+
+  it('публикует документацию той же транзакцией, что и указатель', async () => {
+    const state: State = {
+      active: undefined,
+      generatedAt: undefined,
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      collections: new Map(),
+    };
+    const options = sharedOptions(state, '2026-11-12T05:32:16.794Z');
+    const queries = (options.pool as unknown as { queries: string[] }).queries;
+
+    const result = await syncIndex(options, deps(state));
+
+    const at = (needle: string): number => queries.findIndex((sql) => sql.includes(needle));
+    expect(state.documented?.has(result!.generation)).toBe(true);
+    expect(at('BEGIN')).toBeLessThan(at('INSERT INTO cognidoc_documentation'));
+    expect(at('INSERT INTO cognidoc_documentation')).toBeLessThan(
+      at('INSERT INTO cognidoc_index_state'),
+    );
+    expect(at('INSERT INTO cognidoc_index_state')).toBeLessThan(at('COMMIT'));
+  });
+
+  it('не публикует документацию нового поколения, если запись векторов упала', async () => {
+    const state: State = {
+      active: 'proj:old',
+      generatedAt: '2026-11-01T00:00:00.000Z',
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      collections: new Map([['proj:old', ['старое']]]),
+      documented: new Set(['proj:old']),
+    };
+
+    await expect(
+      syncIndex(sharedOptions(state, '2026-11-12T05:32:16.794Z'), deps(state, 1)),
+    ).rejects.toThrow('сбой записи');
+
+    expect([...(state.documented ?? [])]).toEqual(['proj:old']);
+  });
+
+  it('убирает документацию старого поколения вместе с его векторами', async () => {
+    const state: State = {
+      active: 'proj:old',
+      generatedAt: '2026-11-01T00:00:00.000Z',
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      collections: new Map([['proj:old', ['старое']]]),
+      documented: new Set(['proj:old']),
+    };
+
+    const result = await syncIndex(sharedOptions(state, '2026-11-12T05:32:16.794Z'), deps(state));
+
+    expect([...(state.documented ?? [])]).toEqual([result!.generation]);
+  });
+
+  it('дописывает документацию в актуальное поколение без повторных эмбеддингов', async () => {
+    const generatedAt = '2026-11-12T05:32:16.794Z';
+    const state: State = {
+      active: generationOf('proj', generatedAt),
+      generatedAt,
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      collections: new Map(),
+    };
+    const write = deps(state);
+
+    const result = await syncIndex(sharedOptions(state, generatedAt), write);
+
+    expect(result?.documentationOnly).toBe(true);
+    expect(write.written).toEqual([]);
+    expect(state.documented?.has(generationOf('proj', generatedAt))).toBe(true);
   });
 });

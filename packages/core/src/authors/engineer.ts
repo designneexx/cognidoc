@@ -100,6 +100,8 @@ export type EngineerInput = {
   usedDeclarations?: UsedDeclaration[];
   externals: string[];
   guidingQuestions: string[];
+  /** Дополнительный контекст из поиска (для итеративного уточнения). */
+  additionalContext?: string;
 };
 
 export const engineerSpec: AuthorSpec<
@@ -164,6 +166,15 @@ export const engineerSpec: AuthorSpec<
       parts.push(
         'ВОПРОСЫ, С КОТОРЫХ СТОИТ НАЧАТЬ (их поставил методолог, посмотрев на этот файл):',
         ...input.guidingQuestions.map((question) => `- ${question}`),
+        '',
+      );
+    }
+
+    if (input.additionalContext) {
+      parts.push(
+        'ДОПОЛНИТЕЛЬНЫЙ КОНТЕКСТ (найдено поиском для ответа на вопросы):',
+        '',
+        input.additionalContext,
         '',
       );
     }

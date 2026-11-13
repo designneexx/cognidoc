@@ -1,5 +1,5 @@
 import type { Component, DependencyGraph, FileNode, FileRepresentation } from '../../types';
-import { FileStore, type FileReader } from '../being/fileStore';
+import { FileStore, type SyncFileReader } from '../being/fileStore';
 import { identifiersIn, type SymbolIndex } from '../being/symbolIndex';
 
 /**
@@ -41,6 +41,8 @@ export type InquiryMaterials = {
   externals: string[];
   /** Идентификаторы из вопросов, которых в проекте нет вовсе. */
   unknownNames: string[];
+  /** Найденное поиском вне кода проекта — контекст, не доказательство. */
+  context: { source: string; text: string }[];
 };
 
 export type InquiryInput = {
@@ -61,7 +63,7 @@ export type InquiryInput = {
   componentByFile: Map<string, Component>;
   representations: Map<string, FileRepresentation>;
   index: SymbolIndex;
-  store: FileReader;
+  store: SyncFileReader;
   excerptLines: number;
   usageLimit: number;
 };
@@ -150,6 +152,7 @@ export function gatherMaterials(input: InquiryInput): InquiryMaterials {
     dependents: collectDependents(input),
     externals: collectExternals(input),
     unknownNames,
+    context: [],
   };
 }
 

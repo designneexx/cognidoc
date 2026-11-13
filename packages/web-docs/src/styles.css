@@ -720,6 +720,7 @@ pre {
   gap: 10px;
   padding: 14px 40px;
   background: var(--bg);
+  z-index: 2;
   border-top: 1px solid var(--border);
 }
 

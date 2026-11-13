@@ -282,19 +282,3 @@ export function createPageSearcher(params: {
     },
   };
 }
-
-/** Нужна ли переиндексация: новый артефакт или иная модель/размерность. */
-export async function needsSync(
-  pool: pg.Pool,
-  config: IndexStoreConfig,
-  generatedAt: string,
-): Promise<boolean> {
-  const state = await activeState(pool, config.projectId);
-  if (!state) return true;
-
-  return (
-    state.artifactGeneratedAt !== generatedAt ||
-    state.embedModel !== config.embedding.model ||
-    state.dimensions !== config.embedding.dimensions
-  );
-}

@@ -1,5 +1,5 @@
 import type { LlmProvider } from '@cognidoc/contracts';
-import { AuthorRole, modelFor, type Config } from '../config';
+import { AuthorRole, modelFor, tierFor, type Config } from '../config';
 import { Budget, estimateTokens } from '../system/io/budget';
 import { stubFromShape, type Shape } from '../system/io/json';
 import { step } from '../system/io/logger';
@@ -42,7 +42,7 @@ export interface Provider {
   complete(request: CompletionRequest): Promise<CompletionResult>;
 }
 
-export function createProvider(config: Config, budget: Budget): Provider {
+export function createProvider(config: Config, budget: Budget, external?: LlmProvider): Provider {
   if (config.provider) {
     const provider = config.provider;
     return {
@@ -59,13 +59,51 @@ export function createProvider(config: Config, budget: Budget): Provider {
     };
   }
 
+  // Внешний провайдер через порт: он работает от своего ключа и не смотрит
+  // на конфиг, а core только ведёт учёт расхода.
+  if (external) {
+    return {
+      async complete(request): Promise<CompletionResult> {
+        budget.assertAvailable();
+        const wantsJson = request.shape.kind !== 'string';
+
+        const response = await external.complete({
+          role: request.role,
+          tier: tierFor(request.role),
+          system: request.system,
+          user: request.user,
+          json: wantsJson,
+          label: describe(request),
+        });
+
+        budget.record({
+          promptTokens:
+            response.usage?.promptTokens ?? estimateTokens(request.system + request.user),
+          completionTokens: response.usage?.completionTokens ?? estimateTokens(response.text),
+        });
+
+        if (!response.text || !response.text.trim()) {
+          throw new Error(`${request.role}: модель вернула пустой ответ`);
+        }
+
+        return {
+          text: response.text,
+          finishReason: response.finishReason,
+          model: response.model,
+          jsonModeRefused: response.jsonModeRefused,
+          usage: response.usage,
+        };
+      },
+    };
+  }
+
   if (!config.apiKey) {
     throw new Error(
       'Не задан ключ. Пропишите OPEN_AI_API_KEY в .env или запустите с флагом --dry.',
     );
   }
 
-  // Адаптер: внедряемый LlmProvider → старый Provider для роли.
+  // Адаптер OpenAI: внутренний провайдер для каждой модели.
   const providers = new Map<string, LlmProvider>();
 
   function providerFor(role: AuthorRole): LlmProvider {
@@ -93,6 +131,8 @@ export function createProvider(config: Config, budget: Budget): Provider {
       const wantsJson = request.shape.kind !== 'string';
 
       const response = await provider.complete({
+        role: request.role,
+        tier: tierFor(request.role),
         system: request.system,
         user: request.user,
         json: wantsJson,

@@ -1,6 +1,7 @@
 import type { CorpusSource } from '../../corpus/load';
 import type { CorpusPage } from '../../corpus/types';
 import { lexicalScores } from '../../retrieve/lexical';
+import { rankWithContext } from '../../retrieve/rank';
 import type { CorpusMap } from '../../retrieve/map';
 import type { Emit, Hit } from '../events';
 import { takePage, type ChatState } from '../state';
@@ -29,6 +30,17 @@ import { takePage, type ChatState } from '../state';
 const RELATED_PER_HIT = 2;
 const RELATED_WEIGHT = 1;
 const HITS_PER_QUERY = 6;
+
+/**
+ * Сколько найденных кандидатов проходит через контекстное ранжирование.
+ *
+ * Шесть — это то, что уходит в материал; но отсечение до ранжирования теряло
+ * нужное: на вопрос о запуске корневой манифест стоял пятым, а при вопросе
+ * без уточнения — восьмым. Ранжирование по всем найденным (их до 240) стоило
+ * бы сортировки на каждый запрос ради строк, до которых дело всё равно не
+ * дойдёт; 24 — компромисс, проверенный на типовых вопросах.
+ */
+const RERANK_POOL = 24;
 
 /**
  * Начало шкалы прямых попаданий.
@@ -130,26 +142,37 @@ async function searchOnce(params: {
     }
   }
 
-  const hits = directHits({
-    query: params.query,
-    pages: params.source.pages,
-    semantic,
-  }).slice(0, HITS_PER_QUERY);
+  // Отсечение — только после ранжирования: иначе контекст видит первые шесть
+  // и не может поднять нужное с седьмого места.
+  const hits = directHits({ query: params.query, pages: params.source.pages, semantic });
+
+  /**
+   * Переупорядочивание с учётом контекста вопроса.
+   *
+   * Считается по пулу шире итоговой выдачи (`RERANK_POOL`), а не по первым
+   * шести: нужная страница часто стоит седьмой-десятой и отсекалась до того,
+   * как контекст успевал вмешаться. Пул — это те же найденные кандидаты, а не
+   * новые: лексика и семантика уже отработали, здесь меняется только порядок.
+   */
+  const ranked = rankWithContext(hits.slice(0, RERANK_POOL), params.state.question).slice(
+    0,
+    HITS_PER_QUERY,
+  );
 
   params.emit({
     type: 'hits',
     query: params.query,
     scanned: params.source.pages.length,
-    hits: hits.map((item) => toHit(item.page, item.score)),
+    hits: ranked.map((item) => toHit(item.page, item.score)),
   });
 
   params.state.triedQueries.add(params.query);
 
   const byPath = new Map(params.source.pages.map((page) => [page.path, page]));
 
-  for (const hit of hits) takePage(params.state, hit.page, hit.score);
+  for (const hit of ranked) takePage(params.state, hit.page, hit.score);
 
-  for (const hit of hits) {
+  for (const hit of ranked) {
     for (const link of params.map.linksOf(hit.page.path).slice(0, RELATED_PER_HIT)) {
       const page = byPath.get(link.path);
       if (!page) continue;
@@ -160,7 +183,7 @@ async function searchOnce(params: {
     }
   }
 
-  return hits.map((item) => item.page);
+  return ranked.map((item) => item.page);
 }
 
 /** Прогон всех свежих запросов круга. */

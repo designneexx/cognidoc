@@ -167,6 +167,16 @@ export const resolverSpec: AuthorSpec<ResolverInput, { answers: ResolvedQuestion
       );
     }
 
+    if (materials.context.length > 0) {
+      parts.push(
+        'МАТЕРИАЛЫ — найденное поиском вне кода проекта (контекст, не доказательство):',
+        '',
+      );
+      for (const item of materials.context) {
+        parts.push(`- ${item.source}:`, item.text, '');
+      }
+    }
+
     parts.push('КОД РАЗБИРАЕМОГО ФАЙЛА:', '', input.source);
 
     return parts.join('\n');

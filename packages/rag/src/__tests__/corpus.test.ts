@@ -2,12 +2,13 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { loadCorpus, renderCatalog, renderInventory } from '../corpus/load';
+import { corpusOf, renderCatalog, renderInventory } from '../corpus/load';
 import type { RawDocumentation } from '../corpus/types';
 
 /**
- * Корпус читается с диска, поэтому и проверяется на диске: подмена fs скрыла
+ * Исходники читаются с диска, поэтому и проверяются на диске: подмена fs скрыла
  * бы ровно тот класс ошибок, из-за которого исходники читались не оттуда.
+ * Документация приходит из базы — в тестах это готовый объект.
  */
 
 function projectWith(
@@ -15,6 +16,7 @@ function projectWith(
   files: Record<string, string> = {},
 ): {
   dir: string;
+  doc: RawDocumentation;
   cleanup: () => void;
 } {
   const dir = mkdtempSync(join(tmpdir(), 'rag-'));
@@ -25,11 +27,8 @@ function projectWith(
     writeFileSync(full, content, 'utf-8');
   }
 
-  const representation = join(dir, 'philosophy-represenation');
-  mkdirSync(representation, { recursive: true });
-  writeFileSync(join(representation, 'documentation.json'), JSON.stringify(doc), 'utf-8');
-
-  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  // Документация приходит из базы готовым объектом; на диске — только исходники.
+  return { dir, doc, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 function documentation(): RawDocumentation {
@@ -101,7 +100,7 @@ describe('корпус', () => {
     const project = projectWith(documentation());
 
     try {
-      const source = await loadCorpus(project.dir);
+      const source = corpusOf(project.doc, project.dir);
 
       expect(source.pages.map((page) => page.kind)).toEqual([
         'overview',
@@ -119,7 +118,7 @@ describe('корпус', () => {
     const project = projectWith(documentation());
 
     try {
-      const source = await loadCorpus(project.dir);
+      const source = corpusOf(project.doc, project.dir);
       const page = source.pages.find((item) => item.path === 'src/a.ts');
 
       expect(page?.capabilities).toEqual(['Проверка ответов']);
@@ -132,7 +131,7 @@ describe('корпус', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rag-empty-'));
 
     try {
-      const source = await loadCorpus(dir);
+      const source = corpusOf(undefined, dir);
 
       expect(source.pages).toEqual([]);
     } finally {
@@ -146,7 +145,7 @@ describe('корпус', () => {
     });
 
     try {
-      const source = await loadCorpus(project.dir);
+      const source = corpusOf(project.doc, project.dir);
 
       expect(source.slice('src/a.ts', 1, 2)).toBe('one\ntwo');
       expect(source.lines('src/a.ts')).toHaveLength(4);
@@ -159,7 +158,7 @@ describe('корпус', () => {
     const project = projectWith(documentation());
 
     try {
-      const source = await loadCorpus(project.dir);
+      const source = corpusOf(project.doc, project.dir);
       const page = source.pages.find((item) => item.path === 'src/a.ts');
 
       expect(page?.raw).toBe('');
@@ -172,7 +171,7 @@ describe('корпус', () => {
     const project = projectWith(documentation());
 
     try {
-      const source = await loadCorpus(project.dir);
+      const source = corpusOf(project.doc, project.dir);
 
       expect(renderCatalog(source.pages)).toContain('src/a.ts');
       expect(renderCatalog(source.pages)).toContain('проверяет утверждения');

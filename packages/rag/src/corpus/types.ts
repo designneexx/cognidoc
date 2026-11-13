@@ -134,3 +134,11 @@ export type CorpusPage = {
 };
 
 export type CorpusKind = 'overview' | 'category' | 'page';
+
+export type CorpusSource = {
+  pages: CorpusPage[];
+  /** Строки файла по пути: одно чтение на файл за прогон. */
+  lines(relPath: string): string[];
+  /** Участок кода по номерам строк, 1-based включительно. */
+  slice(relPath: string, fromLine: number, toLine: number): string;
+};

@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { loadCorpus } from '../corpus/load';
+import { corpusOf } from '../corpus/load';
 import type { RawDocumentation } from '../corpus/types';
 import { loadIndexStoreConfig, projectIdOf, tableFor } from '../index-store/config';
 import { toIndexedDocuments } from '../index-store/documents';
@@ -23,11 +23,8 @@ function projectWith(doc: RawDocumentation, files: Record<string, string> = {}) 
     writeFileSync(full, content, 'utf-8');
   }
 
-  const representation = join(dir, 'philosophy-represenation');
-  mkdirSync(representation, { recursive: true });
-  writeFileSync(join(representation, 'documentation.json'), JSON.stringify(doc), 'utf-8');
-
-  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  // Документация приходит из базы готовым объектом; на диске — только исходники.
+  return { dir, doc, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 function documentation(): RawDocumentation {
@@ -83,7 +80,7 @@ describe('шум в индексе', () => {
     const project = projectWith(documentation());
 
     try {
-      const corpus = await loadCorpus(project.dir);
+      const corpus = corpusOf(project.doc, project.dir);
       const documents = toIndexedDocuments('proj', corpus.pages);
       const paths = documents.map((document) => document.metadata.path);
 

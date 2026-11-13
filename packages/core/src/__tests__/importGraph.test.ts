@@ -90,10 +90,15 @@ describe('buildDependencyGraph — резолвинг', () => {
       'src/main.ts': `import { s } from './utils/scanner';\nimport x from '../../../etc/passwd';`,
     });
 
-    expect(graph.edges).toHaveLength(0);
+    // Теперь unresolved импорты создают рёбра со статусом 'unresolved'
+    expect(graph.edges.length).toBeGreaterThan(0);
+    const unresolvedEdges = graph.edges.filter((e) => e.status === 'unresolved');
+    expect(unresolvedEdges.length).toBe(2);
 
+    // Но resolved рёбра идут только в существующие файлы
     const existing = new Set(being.files.map((file) => file.relPath));
-    for (const edge of graph.edges) {
+    const resolvedEdges = graph.edges.filter((e) => e.status === 'resolved');
+    for (const edge of resolvedEdges) {
       expect(existing.has(pathOf(edge.to))).toBe(true);
     }
   });

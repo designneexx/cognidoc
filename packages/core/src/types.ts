@@ -6,6 +6,8 @@
 
 // ─────────────────────────────────────────────────────────────────── Бытие ──
 
+import type { FileClassification } from '@cognidoc/contracts';
+
 export type FileNode = {
   /** Стабильный идентификатор от relPath: переживает перезапуски. */
   id: string;
@@ -18,6 +20,13 @@ export type FileNode = {
   sizeBytes: number;
   /** Двоичный файл в LLM не отправляется никогда. */
   isBinary: boolean;
+  /** Дата последнего изменения (ISO 8601). Не гарантируется (может быть undefined в старых снимках). */
+  lastModified?: string;
+  /**
+   * Грубая классификация: к чему относится файл.
+   * Детерминированная (по пути/расширению) + гипотеза Архитектора.
+   */
+  classification?: FileClassification;
 };
 
 export type Being = {
@@ -35,16 +44,45 @@ export type DependencyEdge = {
   to: string; // id файла
   /** Как записана зависимость в исходнике: './core/scanner', 'fmt', 'react'. */
   specifier: string;
+  /** Статус разрешения импорта. */
+  status: ImportStatus;
+  /**
+   * Почему не разрешён (если status !== 'resolved').
+   * Например: 'путь не найден', 'внешний пакет', 'неподдерживаемый синтаксис'.
+   */
+  reason?: string;
 };
+
+/** Статус разрешения импорта. */
+export type ImportStatus =
+  | 'resolved' // Разрешён в файл проекта
+  | 'external' // Внешний пакет (node_modules)
+  | 'unresolved' // Относительный путь, но файл не найден
+  | 'ambiguous' // Несколько кандидатов, выбрать нельзя
+  | 'unsupported'; // Динамический импорт или неизвестный синтаксис
+
+/**
+ * Точность извлечения зависимостей для языка/расширения.
+ *
+ * high: статичный анализ надёжен (TypeScript, Go, Rust)
+ * medium: парсер есть, но есть динамика (JavaScript, Python require)
+ * low: эвристика по regex (CSS @import, Markdown links)
+ */
+export type ExtractionFidelity = 'high' | 'medium' | 'low';
 
 export type DependencyGraph = {
   edges: DependencyEdge[];
-  /** id → id файлов, от которых он зависит. */
+  /** id → id файлов, от которых он зависит (только resolved). */
   dependencies: Map<string, Set<string>>;
-  /** id → id файлов, которые зависят от него. */
+  /** id → id файлов, которые зависят от него (только resolved). */
   dependents: Map<string, Set<string>>;
   /** Внешние пакеты по файлу: не рёбра графа, но важный признак для Инженера. */
   externals: Map<string, string[]>;
+  /**
+   * Метрики качества извлечения по файлу.
+   * Fidelity влияет на уверенность: low fidelity → граф может быть неполным.
+   */
+  quality: Map<string, { fidelity: ExtractionFidelity; extractedCount: number }>;
 };
 
 /**

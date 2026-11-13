@@ -49,6 +49,12 @@ vi.mock('../llm/provider', () => ({
   createProvider: vi.fn(() => ({})),
 }));
 vi.mock('../system/being/fsScanner', () => ({ scanBeing: mocks.scanBeing }));
+// Снимки — в память: иначе каждый прогон теста писал бы ./project/.cognidoc в корень репозитория.
+vi.mock('../system/io/fsStorage', async () => {
+  const actual =
+    await vi.importActual<typeof import('../system/io/fsStorage')>('../system/io/fsStorage');
+  return { ...actual, createFsStorage: () => actual.createInMemoryStorage() };
+});
 vi.mock('../system/being/fileStore', () => ({
   FileStore: class {
     load(node: { relPath: string }) {
@@ -162,6 +168,7 @@ describe('conduct', () => {
       rootDir: 'project',
       files: [],
       skipped: [],
+      categoryStats: {},
     });
     expect(mocks.consult).not.toHaveBeenCalled();
     expect(mocks.emitRepresentation).not.toHaveBeenCalled();
@@ -169,9 +176,9 @@ describe('conduct', () => {
 
   it('берёт файлы из внедрённого источника, а не с диска', async () => {
     const scan = vi.fn(async () => ({ rootDir: 'virtual', files: [], skipped: [], tree: '' }));
-    const fileSource = { scan, load: vi.fn(), chunk: vi.fn() };
+    const files = { scan, load: vi.fn(), chunk: vi.fn() };
 
-    await expect(conduct('virtual', config, { fileSource })).rejects.toThrow(
+    await expect(conduct('virtual', config, { files })).rejects.toThrow(
       'не найдено ни одного файла',
     );
     expect(scan).toHaveBeenCalledWith('virtual', { hardFileCharLimit: 400_000 });
@@ -181,7 +188,13 @@ describe('conduct', () => {
   it('не продолжает прогон, если инженер не разобрал ни одной компоненты', async () => {
     const file = { id: 'a', relPath: 'a.ts', ext: '.ts', isBinary: false };
     const component = { id: 'a', fileIds: ['a'], isCycle: false };
-    const graph = { dependencies: new Map(), dependents: new Map(), externals: new Map() };
+    const graph = {
+      edges: [],
+      dependencies: new Map(),
+      dependents: new Map(),
+      externals: new Map(),
+      quality: new Map(),
+    };
     mocks.scanBeing.mockReturnValue({ rootDir: 'project', files: [file], skipped: [], tree: '' });
     mocks.buildDependencyGraph.mockReturnValue({
       graph,
@@ -210,9 +223,15 @@ describe('conduct', () => {
     const components = files.map((file) => ({ id: file.id, fileIds: [file.id], isCycle: false }));
     const [lib, main, broken] = components;
     const graph = {
+      edges: [{ from: 'main', to: 'lib', specifier: './lib', status: 'resolved' as const }],
       dependencies: new Map([['main', new Set(['lib'])]]),
       dependents: new Map([['lib', new Set(['main'])]]),
       externals: new Map(),
+      quality: new Map([
+        ['lib', { fidelity: 'high' as const, extractedCount: 0 }],
+        ['main', { fidelity: 'high' as const, extractedCount: 1 }],
+        ['broken', { fidelity: 'high' as const, extractedCount: 0 }],
+      ]),
     };
     mocks.scanBeing.mockReturnValue({ rootDir: 'project', files, skipped: [], tree: '' });
     mocks.buildDependencyGraph.mockReturnValue({
@@ -294,7 +313,7 @@ describe('conduct', () => {
     expect(result.artifactsPath).toBe('artifacts');
     expect(result.usage.totalTokens).toBe(0);
 
-    const emitted = mocks.emitRepresentation.mock.calls[0]?.[0];
+    const emitted = mocks.emitRepresentation.mock.calls[0]?.[1];
     const mainRepresentation = emitted.representations.get('main');
     expect(emitted.representations.has('broken')).toBe(false);
     expect(mainRepresentation.openQuestions).toEqual([]);

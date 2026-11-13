@@ -25,10 +25,11 @@ function graphOf(edges: [string, string][]): DependencyGraph {
   }
 
   return {
-    edges: edges.map(([from, to]) => ({ from, to, specifier: to })),
+    edges: edges.map(([from, to]) => ({ from, to, specifier: to, status: 'resolved' as const })),
     dependencies,
     dependents,
     externals: new Map(),
+    quality: new Map(),
   };
 }
 

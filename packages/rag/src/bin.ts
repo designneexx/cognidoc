@@ -1,13 +1,26 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
-import { loadCorpus, loadDocumentation } from './corpus/load';
+import { readArtifact } from './corpus/artifact';
+import { syncInputOf } from './corpus/load';
 import { createDocIndex, loadIndexStoreConfig } from './index-store';
+import type { SyncResult } from './index-store/sync';
 import { log } from './logger';
 import { findProjectRoot } from './root';
 import { startServer } from './server';
 import { createWiki } from './wiki';
 
 const DEFAULT_PORT = 4455;
+
+function describeSync(result: SyncResult | undefined): string {
+  if (!result) return 'база актуальна: артефакт и модель не менялись';
+  if (result.documentationOnly) return `в поколение ${result.generation} дописана документация`;
+
+  const replaced = result.replaced ? `, заменено ${result.replaced}` : '';
+  return (
+    `опубликовано поколение ${result.generation}: документов ${result.documents}, ` +
+    `фрагментов ${result.chunks}${replaced}`
+  );
+}
 
 const program = new Command();
 
@@ -54,7 +67,7 @@ program
 
 program
   .command('index')
-  .description('Собрать или обновить индекс документации в PostgreSQL')
+  .description('Опубликовать готовый артефакт генерации в PostgreSQL: документацию и векторы')
   .option('-d, --dir <path>', 'корень проекта', findProjectRoot())
   .option('--force', 'переиндексировать, даже если артефакт не менялся')
   .action(async (options: { dir: string; force?: boolean }) => {
@@ -74,28 +87,17 @@ program
       return;
     }
 
-    const doc = await loadDocumentation(options.dir);
-    if (!doc) throw new Error('Документация не сгенерирована: сначала выполни generate.');
-    if (!doc.generatedAt) {
-      throw new Error('В documentation.json нет generatedAt — перегенерируй документацию.');
-    }
+    const artifact = await readArtifact(options.dir);
+    if (!artifact) throw new Error('Артефакта генерации нет: сначала выполни generate.');
 
-    const corpus = await loadCorpus(options.dir);
+    const input = syncInputOf(artifact, options.dir);
     const index = createDocIndex(storeConfig);
 
     try {
       await index.prepare();
 
-      const result = await index.sync(corpus.pages, doc.generatedAt);
-
-      process.stderr.write(
-        result
-          ? `индекс обновлён: ${result.generation}, документов ${result.documents}, ` +
-              `фрагментов ${result.chunks}` +
-              (result.replaced ? `, заменено ${result.replaced}` : '')
-          : 'индекс актуален: артефакт и модель не менялись',
-      );
-      process.stderr.write('\n');
+      const result = await index.sync(input);
+      process.stderr.write(`${describeSync(result)}\n`);
     } finally {
       await index.close();
     }

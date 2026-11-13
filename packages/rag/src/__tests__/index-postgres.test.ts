@@ -103,6 +103,23 @@ function config(dimensions = 8): IndexStoreConfig {
   };
 }
 
+/**
+ * Публикуемая документация. Ключи намеренно не по алфавиту: порядок страниц
+ * виден читателю, и база обязана вернуть его как был, а не пересортировать.
+ */
+function input(generatedAt: string) {
+  const documentation = JSON.stringify({
+    project: 'Проба',
+    generatedAt,
+    pages: {
+      'src/zeta.ts': { relPath: 'src/zeta.ts' },
+      'src/alpha.ts': { relPath: 'src/alpha.ts' },
+    },
+  });
+
+  return { documentation, generatedAt, pages: pages() };
+}
+
 suite('индекс в PostgreSQL', () => {
   let index: DocIndex;
   let prepared: IndexStoreConfig;
@@ -119,6 +136,7 @@ suite('индекс в PostgreSQL', () => {
     const pool = new pg.Pool({ connectionString: databaseURL });
     try {
       await pool.query('DELETE FROM cognidoc_index_state WHERE project_id = $1', [PROJECT]);
+      await pool.query('DELETE FROM cognidoc_documentation WHERE project_id = $1', [PROJECT]);
       await pool.query(`DROP TABLE IF EXISTS ${prepared.tableName}`);
     } finally {
       await pool.end();
@@ -131,7 +149,7 @@ suite('индекс в PostgreSQL', () => {
   });
 
   it('пишет поколение и находит по нему страницу', async () => {
-    const synced = await index.sync(pages(), '2026-11-12T05:32:16.794Z');
+    const synced = await index.sync(input('2026-11-12T05:32:16.794Z'));
 
     expect(synced?.chunks).toBeGreaterThan(0);
 
@@ -141,15 +159,22 @@ suite('индекс в PostgreSQL', () => {
     expect(found.pages.map((page) => page.path)).toContain('src/critic.ts');
   });
 
+  it('возвращает опубликованную документацию текстом без изменений', async () => {
+    const stored = await index.documentation();
+
+    expect(stored?.generation).toBe(generationOf(PROJECT, '2026-11-12T05:32:16.794Z'));
+    expect(stored?.content).toBe(input('2026-11-12T05:32:16.794Z').documentation);
+  });
+
   it('повторная синхронизация того же артефакта ничего не переписывает', async () => {
-    const again = await index.sync(pages(), '2026-11-12T05:32:16.794Z');
+    const again = await index.sync(input('2026-11-12T05:32:16.794Z'));
 
     expect(again).toBeUndefined();
   });
 
   it('новый артефакт заменяет поколение, старое удаляется', async () => {
     const first = generationOf(PROJECT, '2026-11-12T05:32:16.794Z');
-    const result = await index.sync(pages(), '2026-11-13T00:00:00.000Z');
+    const result = await index.sync(input('2026-11-13T00:00:00.000Z'));
 
     expect(result?.replaced).toBe(first);
 
@@ -161,6 +186,12 @@ suite('индекс в PostgreSQL', () => {
       );
 
       expect(left.rows[0]?.n).toBe(0);
+
+      const docs = await pool.query(
+        'SELECT generation FROM cognidoc_documentation WHERE project_id = $1',
+        [PROJECT],
+      );
+      expect(docs.rows.map((row) => row.generation)).toEqual([result?.generation]);
     } finally {
       await pool.end();
     }

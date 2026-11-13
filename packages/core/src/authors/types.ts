@@ -101,7 +101,7 @@ export async function consult<In, Out>(
       lastErrors = [describeExtractionFailure(error)];
       request = repairPrompt(user, lastErrors);
       warn(
-        `${who}: ${explainExtractionFailure(error, completion, ctx, spec, attempt)} ` +
+        `${who}: ${await explainExtractionFailure(error, completion, ctx, spec, attempt)} ` +
           nextStep(attemptsLeft, attempt, ctx.config.maxRetries),
       );
       continue;
@@ -152,13 +152,13 @@ function describeExtractionFailure(error: unknown): string {
  * Полный ответ уходит в артефакты прогона — по одной строке в консоли
  * причину такого ответа не понять никогда.
  */
-function explainExtractionFailure<In, Out>(
+async function explainExtractionFailure<In, Out>(
   error: unknown,
   completion: CompletionResult,
   ctx: AuthorContext,
   spec: AuthorSpec<In, Out>,
   attempt: number,
-): string {
+): Promise<string> {
   if (!(error instanceof JsonExtractionError)) {
     return `ответ не разобран (${error instanceof Error ? error.message : String(error)}).`;
   }
@@ -179,7 +179,10 @@ function explainExtractionFailure<In, Out>(
     parts.push(`Ответ начинается так: «${error.excerpt.slice(0, 80)}».`);
   }
 
-  const dump = ctx.artifacts.writeText(`${spec.role}-${spec.promptVersion}-${attempt}`, error.raw);
+  const dump = await ctx.artifacts.writeText(
+    `${spec.role}-${spec.promptVersion}-${attempt}`,
+    error.raw,
+  );
   if (dump) parts.push(`Полный ответ: ${dump}`);
 
   return parts.join(' ');

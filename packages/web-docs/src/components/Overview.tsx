@@ -12,8 +12,9 @@ export function Overview() {
       <article className="page">
         <h1>Документации пока нет</h1>
         <p>
-          Запустите <code>npm run generate:jsdoc</code> — он разберёт проект и запишет{' '}
-          <code>documentation.json</code>, после чего эта страница наполнится.
+          Сервис не вернул документацию из базы. Запустите <code>npm run generate:jsdoc</code> — он
+          разберёт проект и опубликует документацию в PostgreSQL. Если генерация уже была,
+          опубликуйте готовый результат командой <code>npm run docs:index</code>.
         </p>
       </article>
     );

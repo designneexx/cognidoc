@@ -8,6 +8,7 @@ import type { Documentation } from '../system/emit/documentation';
 import { emitRepresentation } from '../system/emit/representation';
 import { buildDependencyGraph } from '../system/graph/importGraph';
 import { computeTopology } from '../system/graph/topology';
+import { createFsOutputSink } from '../system/io/fsOutputSink';
 import type { Claim, ClaimStatus, FileRepresentation } from '../types';
 
 import { makeProject } from './fixture';
@@ -38,7 +39,7 @@ describe('запись страниц: статус утверждения до�
   let doc: Documentation;
   let page: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     project = makeProject({ 'src/store.ts': SOURCE });
 
     const being = scanBeing(project.rootDir, { hardFileCharLimit: 400_000 });
@@ -69,7 +70,7 @@ describe('запись страниц: статус утверждения до�
       openQuestions: [],
     };
 
-    const emitted = emitRepresentation({
+    const emitted = await emitRepresentation(createFsOutputSink(project.rootDir), {
       being,
       topology,
       graph,

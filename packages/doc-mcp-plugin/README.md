@@ -68,17 +68,17 @@ claude --plugin-dir packages/doc-mcp-plugin        # только на одну 
 
 ## Настройки
 
-| Переменная                | По умолчанию                                  | Смысл                                                    |
-| ------------------------- | --------------------------------------------- | -------------------------------------------------------- |
-| `COGNIDOC_PROJECT_DIR`    | `process.cwd()`                               | корень проекта, от него считаются пути                   |
-| `COGNIDOC_DOC_PATH`       | `philosophy-represenation/documentation.json` | путь к документации                                      |
-| `COGNIDOC_CACHE_TTL_MS`   | `30000`                                       | как часто проверять, не перегенерирована ли документация |
-| `COGNIDOC_LOG_LEVEL`      | `info`                                        | уровень логов (пишутся в stderr)                         |
-| `COGNIDOC_DATABASE_URL`   | —                                             | PostgreSQL с pgvector: включает семантический поиск      |
-| `COGNIDOC_PROJECT_ID`     | хэш пути проекта                              | изоляция поколений индекса между проектами               |
-| `COGNIDOC_EMBED_MODEL`    | `text-embedding-3-small`                      | модель эмбеддингов                                       |
-| `COGNIDOC_EMBED_DIMENSIONS` | `1536`                                      | размерность вектора; зашита в имя таблицы                |
-| `COGNIDOC_GENERATION_TTL_MS` | `30000`                                    | как часто перечитывать активное поколение                |
+| Переменная                   | По умолчанию                                  | Смысл                                                    |
+| ---------------------------- | --------------------------------------------- | -------------------------------------------------------- |
+| `COGNIDOC_PROJECT_DIR`       | `process.cwd()`                               | корень проекта, от него считаются пути                   |
+| `COGNIDOC_DOC_PATH`          | `philosophy-represenation/documentation.json` | путь к документации                                      |
+| `COGNIDOC_CACHE_TTL_MS`      | `30000`                                       | как часто проверять, не перегенерирована ли документация |
+| `COGNIDOC_LOG_LEVEL`         | `info`                                        | уровень логов (пишутся в stderr)                         |
+| `COGNIDOC_DATABASE_URL`      | —                                             | PostgreSQL с pgvector: включает семантический поиск      |
+| `COGNIDOC_PROJECT_ID`        | хэш пути проекта                              | изоляция поколений индекса между проектами               |
+| `COGNIDOC_EMBED_MODEL`       | `text-embedding-3-small`                      | модель эмбеддингов                                       |
+| `COGNIDOC_EMBED_DIMENSIONS`  | `1536`                                        | размерность вектора; зашита в имя таблицы                |
+| `COGNIDOC_GENERATION_TTL_MS` | `30000`                                       | как часто перечитывать активное поколение                |
 
 ## Индекс в PostgreSQL
 

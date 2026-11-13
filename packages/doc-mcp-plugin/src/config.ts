@@ -4,19 +4,17 @@ import { resolve } from 'pathe';
  * Настройки сервера читаются из окружения, а не из файла в пакете.
  *
  * Плагин ставится один раз и работает в разных репозиториях: путь к корню
- * проекта и к документации не могут быть зашиты, иначе копия сервера
- * понадобится на каждый проект.
+ * проекта не может быть зашит, иначе копия сервера понадобится на каждый
+ * проект. Документация берётся из PostgreSQL — адрес базы и проект задаются
+ * переменными `COGNIDOC_DATABASE_URL` и `COGNIDOC_PROJECT_ID`.
  */
 export type DocMcpConfig = {
   /** Корень разбираемого проекта: от него считаются относительные пути. */
   projectDir: string;
-  /** Путь к `documentation.json`. */
-  docPath: string;
-  /** Сколько миллисекунд доверять индексу, прежде чем проверить файл. */
+  /** Сколько миллисекунд доверять индексу, прежде чем сверить поколение в базе. */
   cacheTtlMs: number;
 };
 
-const DEFAULT_DOC = 'philosophy-represenation/documentation.json';
 const DEFAULT_TTL_MS = 30_000;
 
 function env(name: string): string | undefined {
@@ -33,7 +31,6 @@ function intEnv(name: string, fallback: number): number {
 
 export function loadConfig(): DocMcpConfig {
   const projectDir = resolve(env('COGNIDOC_PROJECT_DIR') ?? process.cwd());
-  const docPath = resolve(projectDir, env('COGNIDOC_DOC_PATH') ?? DEFAULT_DOC);
 
-  return { projectDir, docPath, cacheTtlMs: intEnv('COGNIDOC_CACHE_TTL_MS', DEFAULT_TTL_MS) };
+  return { projectDir, cacheTtlMs: intEnv('COGNIDOC_CACHE_TTL_MS', DEFAULT_TTL_MS) };
 }

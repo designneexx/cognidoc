@@ -147,6 +147,9 @@ function keyOf(stemValue: string): string {
  */
 const textKeys = new WeakMap<CorpusPage, string[]>();
 
+/** Основы текста объявленного файла: считается один раз, как и тело единицы. */
+const declaredTextKeys = new WeakMap<CorpusPage, string[]>();
+
 /**
  * Поля для сравнения, отдельно по виду единицы.
  *
@@ -172,6 +175,36 @@ function bodyKeys(page: CorpusPage): string[] {
   return keys;
 }
 
+/**
+ * Что индексируется как текст файла: тот же список, что у индекса, — объявления
+ * зависимостей и сборки. Здесь он повторён намеренно: у лексики свой отбор, и
+ * подмешивать в него `raw` любого файла значило бы искать по коду.
+ */
+function isDeclared(relPath: string): boolean {
+  const name = relPath.split('/').pop() ?? '';
+
+  return (
+    name === 'package.json' ||
+    name.endsWith('.config.ts') ||
+    name.endsWith('.config.js') ||
+    name.endsWith('.config.mjs') ||
+    name === 'Dockerfile' ||
+    name === 'docker-compose.yml' ||
+    name === 'docker-compose.yaml'
+  );
+}
+
+function declaredKeys(page: CorpusPage): string[] {
+  const cached = declaredTextKeys.get(page);
+  if (cached) return cached;
+
+  const raw = page.raw?.trim();
+  const keys = raw && isDeclared(page.path) ? keysOfText(raw) : [];
+  declaredTextKeys.set(page, keys);
+
+  return keys;
+}
+
 const PAGE_FIELDS: Field[] = [
   { weight: 6, keys: (page) => keysOfText(page.path) },
   { weight: 5, keys: (page) => page.capabilities.flatMap(keysOfText) },
@@ -189,6 +222,13 @@ const PAGE_FIELDS: Field[] = [
    * слово «запуск» живёт в назначении файла, а не в его имени.
    */
   { weight: 1, keys: bodyKeys },
+  /**
+   * Текст объявленного файла — отдельное поле с весом ниже пути, но выше
+   * описания: вопрос «какой командой запустить» адресован строке в манифесте,
+   * а не прозе о нём. Только для файлов, которые действительно объявляют
+   * сборку: у остальных `raw` — исходник кода, и его слова — шум.
+   */
+  { weight: 3, keys: declaredKeys },
 ];
 
 /** У возможности есть только имя и признак объединения: больше о ней ничего не сказано. */

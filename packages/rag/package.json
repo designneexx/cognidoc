@@ -5,13 +5,15 @@
   "description": "«Спроси Вики»: ответы на вопросы о проекте по представлению, которое сгенерировал @cognidoc/core",
   "private": true,
   "exports": {
-    ".": "./src/index.ts",
-    "./index-store": "./src/index-store/index.ts"
+    ".": "./dist/index.js",
+    "./index-store": "./dist/index-store/index.js"
   },
+  "types": "./dist/index.d.ts",
   "bin": {
     "cognidoc-rag": "./src/bin.ts"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && node ../../scripts/fix-esm-imports.mjs dist && node -e \"require('node:fs').cpSync('src/index-store/migrations','dist/index-store/migrations',{recursive:true})\"",
     "serve": "tsx src/bin.ts serve",
     "ask": "tsx src/bin.ts ask",
     "index": "tsx src/bin.ts index",

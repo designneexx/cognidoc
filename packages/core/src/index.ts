@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import type { FileSource } from '@cognidoc/contracts';
+import type { CorePorts, FileSource } from '@cognidoc/contracts';
 import { loadConfig, type ConfigOverrides } from './config';
 import type { Provider } from './llm/provider';
 import { logMessages } from './logMessages';
@@ -10,7 +10,7 @@ import { BudgetExceededError } from './system/io/budget';
 import { configureLogger, endPhases, errorOutput, info, output, warn } from './system/io/logger';
 import { conduct } from './system/orchestration/conductor';
 
-type ParsedArgs = {
+export type ParsedArgs = {
   targetDir: string;
   overrides: ConfigOverrides;
   help: boolean;
@@ -20,16 +20,21 @@ type ParsedArgs = {
    * Источник файлов вместо диска. Необязателен: без него проект читается
    * с файловой системы, как прежде. Работает и в режиме dry.
    */
-  fileSource?: FileSource;
+  files?: FileSource;
+  /**
+   * Порты для интеграции с внешними системами (БД, поиск, кэш).
+   * Без них используются файловые адаптеры.
+   */
+  ports?: CorePorts;
 };
 
 async function main(params: ParsedArgs): Promise<void> {
-  const { targetDir, overrides, provider, fileSource } = params;
+  const { targetDir, overrides, provider, files, ports } = params;
 
   const rootDir = resolve(targetDir);
   // Каталог проверяется только для диска: внешний источник сам знает, что за
   // корнем стоит, и на файловой системе его может не быть вовсе.
-  if (!fileSource && (!existsSync(rootDir) || !statSync(rootDir).isDirectory())) {
+  if (!files && (!existsSync(rootDir) || !statSync(rootDir).isDirectory())) {
     throw new Error(`Не каталог: ${rootDir}`);
   }
 
@@ -50,7 +55,7 @@ async function main(params: ParsedArgs): Promise<void> {
   if (config.tokenBudget > 0) output(logMessages.budget(config.tokenBudget));
 
   const started = Date.now();
-  const result = await conduct(rootDir, config, fileSource ? { fileSource } : {});
+  const result = await conduct(rootDir, config, { ...ports, ...(files ? { files } : {}) });
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
 
   const { usage } = result;
@@ -96,5 +101,19 @@ export async function run(params: ParsedArgs): Promise<void> {
 export { AuthorRole, ConfigOverrides, loadConfig } from './config';
 export type { CompletionRequest, CompletionResult, Provider } from './llm/provider';
 export type { Shape } from './system/io/json';
-export type { FileSource, LlmProvider, LlmRequest, LlmResponse } from '@cognidoc/contracts';
+export type {
+  CorePorts,
+  FileSource,
+  LlmProvider,
+  LlmRequest,
+  LlmResponse,
+  OutputSink,
+  QuestionResolver,
+  ResponseCache,
+  SearchProvider,
+  StorageProvider,
+} from '@cognidoc/contracts';
 export { createFsFileSource } from './system/being/fsFileSource';
+export { createFsCache, createInMemoryCache } from './system/io/fsCache';
+export { createFsOutputSink, createInMemoryOutputSink } from './system/io/fsOutputSink';
+export { createFsStorage, createInMemoryStorage } from './system/io/fsStorage';

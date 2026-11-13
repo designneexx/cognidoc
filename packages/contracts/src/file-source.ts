@@ -24,7 +24,40 @@ export type SourceFile = {
   sizeBytes: number;
   /** Двоичный файл в LLM не отправляется никогда. */
   isBinary: boolean;
+  /** Дата последнего изменения (ISO 8601). Не гарантируется (может быть undefined в старых снимках). */
+  lastModified?: string;
+  /**
+   * Грубая классификация: к чему относится файл.
+   * Детерминированная (по пути/расширению) + гипотеза Архитектора.
+   */
+  classification?: FileClassification;
 };
+
+/**
+ * Категория файла: что это и зачем оно в проекте.
+ *
+ * `source` — детерминировано по пути/расширению (высокая уверенность).
+ * `inferred` — гипотеза Архитектора (может быть пересмотрена).
+ */
+export type FileClassification = {
+  category: FileCategory;
+  /** Откуда взялась классификация. */
+  source: 'deterministic' | 'inferred';
+  /** Уверенность (0..1). Детерминированная = 1, инференция зависит от Архитектора. */
+  confidence: number;
+  /** Почему отнесли к этой категории (для отладки и объяснения). */
+  reason?: string;
+};
+
+export type FileCategory =
+  | 'source' // Исходный код: .ts, .js, .py, .go, .rs, ...
+  | 'test' // Тесты: __tests__/, *.test.*, *.spec.*, test/
+  | 'config' // Конфигурация: package.json, tsconfig.json, .env, *.config.*
+  | 'build' // Сборка и инструментарий: webpack, esbuild, scripts/
+  | 'docs' // Документация: README, CHANGELOG, docs/, *.md
+  | 'assets' // Статичные ресурсы: изображения, шрифты, стили (если не CSS-in-JS)
+  | 'generated' // Сгенерированный код: dist/, build/, .next/, types из proto
+  | 'other'; // Не подходит ни под одну категорию
 
 /** Результат обхода: то, из чего строится модель проекта. */
 export type ScannedProject = {

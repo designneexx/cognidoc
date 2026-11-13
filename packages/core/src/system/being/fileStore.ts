@@ -38,12 +38,12 @@ export type Chunk = {
  * Поэтому асинхронность живёт на границе — в фазе 0 файлы читаются один раз,
  * а дальше читатель отдаёт их из памяти.
  */
-export type FileReader = {
+export type SyncFileReader = {
   load(node: FileNode): LoadedFile | null;
   chunk(file: LoadedFile): Chunk[];
 };
 
-export class FileStore implements FileReader {
+export class FileStore implements SyncFileReader {
   private readonly cache = new Map<string, LoadedFile | null>();
 
   constructor(

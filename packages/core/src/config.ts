@@ -108,6 +108,8 @@ export type Config = {
 
   /** Сколько вопросов на файл отдавать Разрешителю: остальные — за границей разбора. */
   resolveQuestionLimit: number;
+  /** Сколько итераций разбора с поиском для Инженера (при открытых вопросах). */
+  engineerIterationLimit: number;
   /** Сколько строк показывать вокруг найденного объявления. */
   inquiryExcerptLines: number;
   /** Сколько мест использования показывать на идентификатор. */
@@ -152,6 +154,7 @@ export function loadConfig(overrides: ConfigOverrides = {}): Config {
     methodologistThreshold: 0.4,
 
     resolveQuestionLimit: intEnv('COGNIDOC_RESOLVE_LIMIT', 5),
+    engineerIterationLimit: intEnv('COGNIDOC_ENGINEER_ITERATIONS', 2),
     inquiryExcerptLines: intEnv('COGNIDOC_INQUIRY_EXCERPT_LINES', 40),
     inquiryUsageLimit: intEnv('COGNIDOC_INQUIRY_USAGE_LIMIT', 6),
 

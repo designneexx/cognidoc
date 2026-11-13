@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'pathe';
-import { REPRESENTATION_DIR } from './corpus/load';
+import { REPRESENTATION_DIR } from './corpus/artifact';
 
 /**
  * Корень проекта ищется вверх по дереву, а не берётся из cwd.

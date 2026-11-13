@@ -9,6 +9,8 @@ import { scanBeing } from '../system/being/fsScanner';
 import { computeClaimMetrics, statusOf } from '../system/claims';
 import { Budget } from '../system/io/budget';
 import { Cache, RunArtifacts } from '../system/io/cache';
+import { createFsCache } from '../system/io/fsCache';
+import { createFsOutputSink } from '../system/io/fsOutputSink';
 import type { Being, Claim } from '../types';
 
 import { makeProject } from './fixture';
@@ -62,8 +64,8 @@ describe('Критик: fail-closed', () => {
     provider,
     budget: new Budget(0),
     // Кэш выключен: иначе второй тест получил бы ответ первого.
-    cache: new Cache(project.rootDir, false),
-    artifacts: new RunArtifacts(project.rootDir),
+    cache: new Cache(createFsCache(project.rootDir, false)),
+    artifacts: new RunArtifacts(createFsOutputSink(project.rootDir)),
   });
 
   beforeEach(() => {

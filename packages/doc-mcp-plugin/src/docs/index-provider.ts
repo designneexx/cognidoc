@@ -1,20 +1,20 @@
-import { loadCorpus, loadDocumentation } from '@cognidoc/rag';
 import {
   createDocIndex,
   loadIndexStoreConfig,
   type DocIndex,
   type RetrievedFragment,
 } from '@cognidoc/rag/index-store';
-import { log } from '../logger';
 import type { SemanticFinder } from './find';
+import type { DocumentationSource } from './load';
 
 /**
- * Индекс в MCP: необязательная надстройка над документацией.
+ * PostgreSQL в MCP: откуда сервер берёт документацию и где ищет по смыслу.
  *
- * Плагин работает и без базы — отбор по словам не требует ничего, кроме
- * `documentation.json`. База добавляет смысловой поиск, и её отсутствие не
- * должно ни менять формат ответа, ни мешать серверу подняться: документация
- * нужна чаще, чем индекс.
+ * База обязательна: документация живёт только в ней, файл `documentation.json`
+ * — лишь артефакт генерации. Публикацией сервер не занимается: это делает
+ * генерация или команда `npm run docs:index`, а MCP только читает. Прежде он
+ * сам индексировал файл при каждом старте — и платил за эмбеддинги в фоне
+ * каждой сессии клиента.
  *
  * Соединение создаётся один раз на процесс. Отдельный пул на каждый вызов
  * инструмента стоил бы рукопожатия на каждый вопрос и упирался бы в лимит
@@ -22,10 +22,10 @@ import type { SemanticFinder } from './find';
  */
 
 export type IndexProvider = {
-  /** Поиск по смыслу; `undefined`, если база не настроена или индекс не готов. */
-  semantic: SemanticFinder | undefined;
-  /** Публикует поколение и уходит; ошибки не роняют сервер. */
-  warmUp(pages: Parameters<DocIndex['sync']>[0], generatedAt: string): void;
+  /** Документация активного поколения. */
+  documents: DocumentationSource;
+  /** Поиск по смыслу; при сбое базы поиск откатывается на слова. */
+  semantic: SemanticFinder;
   close(): Promise<void>;
 };
 
@@ -44,92 +44,40 @@ function fragmentsOf(items: RetrievedFragment[]): {
 }
 
 /**
- * Создаёт провайдер, если база настроена.
- *
- * Ошибка конфигурации (например, база задана, а ключа эмбеддингов нет) —
- * не повод не запускаться. Причина пишется в stderr, поиск остаётся
- * лексическим, и пользователь видит работающий инструмент, а не пустоту.
+ * Схема готовится при первом обращении, а не при старте: рукопожатие MCP
+ * не должно ждать базы. Неудача не запоминается — база могла подняться.
  */
-export function createIndexProvider(projectDir: string): IndexProvider {
-  let index: DocIndex | undefined;
-
-  try {
-    const config = loadIndexStoreConfig(projectDir);
-    if (config) index = createDocIndex(config);
-  } catch (error) {
-    log.warn(`индекс недоступен: ${error instanceof Error ? error.message : String(error)}`);
-  }
-
-  if (!index) {
-    return { semantic: undefined, warmUp: () => undefined, close: async () => undefined };
-  }
-
-  const ready = index;
+function lazyPrepare(index: DocIndex): () => Promise<void> {
   let prepared: Promise<void> | undefined;
 
-  const prepare = (): Promise<void> =>
-    (prepared ??= ready.prepare().catch((error: unknown) => {
+  return () =>
+    (prepared ??= index.prepare().catch((error: unknown) => {
       prepared = undefined;
       throw error;
     }));
-
-  const semantic: SemanticFinder = async (query, limit) => {
-    await prepare();
-
-    const outcome = await ready.searcher.search(query, limit);
-
-    return fragmentsOf(outcome.fragments);
-  };
-
-  return {
-    semantic,
-
-    warmUp(pages, generatedAt): void {
-      /**
-       * Не ждём: индексация корпуса — это сотни вызовов модели эмбеддингов,
-       * и держать из-за неё рукопожатие MCP значит получить таймаут клиента.
-       * До публикации поколения поиск честно откатывается на слова, а после —
-       * начинает отвечать по смыслу.
-       */
-      void (async () => {
-        try {
-          await prepare();
-
-          const result = await ready.sync(pages, generatedAt);
-          if (result) {
-            ready.searcher.invalidate();
-            log.info(`индекс: поколение ${result.generation}, фрагментов ${result.chunks}`);
-          }
-        } catch (error) {
-          log.warn(
-            `индекс не синхронизирован: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      })();
-    },
-
-    async close(): Promise<void> {
-      await ready.close();
-    },
-  };
 }
 
-/**
- * Артефакт для стартовой синхронизации.
- *
- * Читается здесь, а не в `bin.ts`: провайдер сам решает, нужна ли ему
- * документация, и вызывающему не нужно знать про `generatedAt`.
- */
-export async function startupArtifact(
-  projectDir: string,
-): Promise<
-  { pages: Awaited<ReturnType<typeof loadCorpus>>['pages']; generatedAt: string } | undefined
-> {
-  const doc = await loadDocumentation(projectDir);
-  if (!doc?.generatedAt) return undefined;
+/** Создаёт провайдер. Без `COGNIDOC_DATABASE_URL` сервер запускаться не должен. */
+export function createIndexProvider(projectDir: string): IndexProvider {
+  const config = loadIndexStoreConfig(projectDir);
+  if (!config) {
+    throw new Error(
+      'не задан COGNIDOC_DATABASE_URL: документация хранится в PostgreSQL, без базы отдавать нечего',
+    );
+  }
 
-  const corpus = await loadCorpus(projectDir);
-  if (corpus.pages.length === 0) return undefined;
+  const index = createDocIndex(config);
+  const prepare = lazyPrepare(index);
 
-  return { pages: corpus.pages, generatedAt: doc.generatedAt };
+  return {
+    documents: {
+      generation: async () => (await prepare(), index.generation()),
+      documentation: async () => (await prepare(), index.documentation()),
+    },
+    semantic: async (query, limit) => {
+      await prepare();
+      return fragmentsOf((await index.searcher.search(query, limit)).fragments);
+    },
+    close: () => index.close(),
+  };
 }

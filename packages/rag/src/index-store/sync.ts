@@ -4,8 +4,10 @@ import type pg from 'pg';
 import type { CorpusPage } from '../corpus/types';
 import { embeddedNodes, type SplitOptions } from './chunks';
 import type { IndexStoreConfig } from './config';
+import { hasDocumentation } from './documentation';
 import { toIndexedDocuments } from './documents';
-import { info, warn } from './log';
+import { info } from './log';
+import { publish, retire } from './publish';
 
 /**
  * Синхронизация индекса поколениями.
@@ -27,6 +29,11 @@ export type SyncOptions = {
   pages: CorpusPage[];
   /** `generatedAt` из документации: по нему решается, нужна ли переиндексация. */
   generatedAt: string;
+  /**
+   * Полная документация, JSON-текст. Публикуется вместе с векторами того же
+   * поколения: фрагменты нужны поиску, а документация — всем остальным.
+   */
+  documentation: string;
   splitOptions: SplitOptions;
   /** Модель эмбеддингов передаётся снаружи, чтобы тесты не ходили в сеть. */
   emitter: BaseEmbedding;
@@ -37,6 +44,12 @@ export type SyncResult = {
   documents: number;
   chunks: number;
   replaced: string | undefined;
+  /**
+   * Векторы уже были актуальны, дописана только документация. Так поколение,
+   * опубликованное до появления таблицы документации, дополняется без
+   * повторных эмбеддингов.
+   */
+  documentationOnly?: boolean;
 };
 
 /** Имя коллекции поколения: проект плюс отпечаток артефакта. */
@@ -164,11 +177,23 @@ export function adapterStore(store: {
   };
 }
 
+/** Активное поколение собрано из того же артефакта той же моделью. */
+function isCurrent(current: IndexState | undefined, generation: string, options: SyncOptions) {
+  const { embedding } = options.config;
+
+  return (
+    current?.activeGeneration === generation &&
+    current.artifactGeneratedAt === options.generatedAt &&
+    current.embedModel === embedding.model &&
+    current.dimensions === embedding.dimensions
+  );
+}
+
 /**
  * Публикует новое поколение или подтверждает, что активное уже актуально.
  *
- * Возвращает `undefined`, если переиндексация не нужна: активное поколение
- * собрано из того же артефакта той же моделью.
+ * Возвращает `undefined`, если делать нечего: векторы и документация
+ * активного поколения собраны из того же артефакта той же моделью.
  */
 export async function syncIndex(
   options: SyncOptions,
@@ -180,82 +205,51 @@ export async function syncIndex(
   return withProjectLock(pool, config.projectId, async () => {
     const current = await activeState(pool, config.projectId);
 
-    if (
-      current?.activeGeneration === generation &&
-      current.artifactGeneratedAt === options.generatedAt &&
-      current.embedModel === config.embedding.model &&
-      current.dimensions === config.embedding.dimensions
-    ) {
-      return undefined;
+    if (isCurrent(current, generation, options)) {
+      if (await hasDocumentation(pool, config.projectId, generation)) return undefined;
+
+      // Векторы на месте, документации нет: дописываем только её.
+      await publish(options, generation);
+      info(`поколение ${generation}: дописана документация`);
+      return { generation, documents: 0, chunks: 0, replaced: undefined, documentationOnly: true };
     }
 
-    const documents = toIndexedDocuments(config.projectId, options.pages);
-    if (documents.length === 0) {
-      throw new Error('Индекс не синхронизирован: корпус пуст — документация не сгенерирована.');
-    }
-
-    const nodes = await embeddedNodes(documents, options.emitter, options.splitOptions);
-    const chunks = nodes.length;
-
-    /**
-     * Коллекция с тем же именем могла остаться от прерванного прогона: в ней
-     * лежат фрагменты, которые никому не принадлежат, и их нужно заменить,
-     * иначе после переключения указателя поиск увидит смесь двух версий.
-     */
-    await deps.clear(generation);
-    await deps.write(generation, nodes);
-
-    /**
-     * Переключение указателя — единственный момент, когда новое поколение
-     * становится видимым. Оно идёт отдельным соединением, потому что на пуле
-     * `BEGIN` и `UPDATE` попали бы в разные сессии.
-     */
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query(
-        `INSERT INTO cognidoc_index_state
-           (project_id, active_generation, artifact_generated_at, embed_model, dimensions, updated_at)
-         VALUES ($1, $2, $3, $4, $5, now())
-         ON CONFLICT (project_id) DO UPDATE SET
-           active_generation = EXCLUDED.active_generation,
-           artifact_generated_at = EXCLUDED.artifact_generated_at,
-           embed_model = EXCLUDED.embed_model,
-           dimensions = EXCLUDED.dimensions,
-           updated_at = now()`,
-        [
-          config.projectId,
-          generation,
-          options.generatedAt,
-          config.embedding.model,
-          config.embedding.dimensions,
-        ],
-      );
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
-
-    // Уборка старого поколения — после публикации: она не критична, и её сбой
-    // не должен отменять уже видимый новый индекс.
-    if (current && current.activeGeneration !== generation) {
-      try {
-        await deps.clear(current.activeGeneration);
-      } catch (error) {
-        warn(`старое поколение ${current.activeGeneration} не удалено: ${String(error)}`);
-      }
-    }
-
-    info(`поколение ${generation}: документов ${documents.length}, фрагментов ${chunks}`);
-
-    return {
-      generation,
-      documents: documents.length,
-      chunks,
-      replaced: current?.activeGeneration,
-    };
+    return publishNewGeneration(options, deps, { generation, current });
   });
+}
+
+/** Полная публикация: эмбеддинги, запись коллекции, указатель, уборка старого. */
+async function publishNewGeneration(
+  options: SyncOptions,
+  deps: SyncDeps,
+  target: { generation: string; current: IndexState | undefined },
+): Promise<SyncResult> {
+  const { generation, current } = target;
+  const documents = toIndexedDocuments(options.config.projectId, options.pages);
+  if (documents.length === 0) {
+    throw new Error('Индекс не синхронизирован: корпус пуст — документация не сгенерирована.');
+  }
+
+  const nodes = await embeddedNodes(documents, options.emitter, options.splitOptions);
+
+  /**
+   * Коллекция с тем же именем могла остаться от прерванного прогона: в ней
+   * лежат фрагменты, которые никому не принадлежат, и их нужно заменить,
+   * иначе после переключения указателя поиск увидит смесь двух версий.
+   */
+  await deps.clear(generation);
+  await deps.write(generation, nodes);
+  await publish(options, generation);
+
+  if (current && current.activeGeneration !== generation) {
+    await retire(options, deps, current.activeGeneration);
+  }
+
+  info(`поколение ${generation}: документов ${documents.length}, фрагментов ${nodes.length}`);
+  return {
+    generation,
+    documents: documents.length,
+    chunks: nodes.length,
+    replaced: current?.activeGeneration,
+  };
 }

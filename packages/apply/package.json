@@ -5,15 +5,17 @@
   "private": true,
   "description": "Применение инструкций над проектом: создание, правка, удаление файлов и установка пакетов",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./dist/index.js"
   },
   "scripts": {
     "lint:check": "eslint src",
     "lint:write": "eslint src --fix",
-    "tsc": "tsc"
+    "tsc": "tsc",
+    "build": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && node ../../scripts/fix-esm-imports.mjs dist"
   },
   "dependencies": {
     "pathe": "^2.0.3",
     "zod": "^3.24.1"
-  }
+  },
+  "types": "./dist/index.d.ts"
 }

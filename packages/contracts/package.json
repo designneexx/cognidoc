@@ -1,13 +1,30 @@
 {
   "name": "@cognidoc/contracts",
   "version": "0.1.0",
-  "type": "module",
-  "private": true,
-  "description": "Порты ядра: контракты, которые реализуют внешние пакеты, не завися от @cognidoc/core",
-  "exports": {
-    ".": "./src/index.ts"
+  "type": "commonjs",
+  "description": "Порты ядра cognidoc: контракты источника файлов и языковой модели, которые реализуют внешние пакеты",
+  "author": "designneexx <webmasterondesign@gmail.com>",
+  "license": "ISC",
+  "private": false,
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "lint:check": "eslint src",
     "lint:write": "eslint src --fix",
     "tsc": "tsc"

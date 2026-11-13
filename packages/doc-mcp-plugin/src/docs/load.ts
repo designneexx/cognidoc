@@ -1,4 +1,3 @@
-import { readFile, stat } from 'node:fs/promises';
 import { log } from '../logger';
 import type { Doc, DocNode, DocPage } from './types';
 
@@ -72,19 +71,18 @@ function isNoise(relPath: string): boolean {
 }
 
 /**
- * Достаёт документацию из файла.
+ * Разбирает JSON-текст документации, пришедший из базы.
  *
  * Ошибка здесь фатальна для конкретного вызова, но не для сервера: документация
- * могла ещё не генерироваться, и падать процессом из-за этого незачем. Внятное
+ * могла ещё не публиковаться, и падать процессом из-за этого незачем. Внятное
  * исключение доедет до модели как текст инструмента, и она скажет об этом
  * человеку — это честнее молчаливого пустого результата.
  */
-export async function loadDoc(docPath: string): Promise<Doc> {
-  const raw = await readFile(docPath, 'utf8');
-  const parsed = JSON.parse(raw) as Doc;
+export function parseDoc(text: string): Doc {
+  const parsed = JSON.parse(text) as Doc;
 
   if (!parsed?.pages || typeof parsed.pages !== 'object') {
-    throw new Error(`в ${docPath} нет поля pages — это не documentation.json`);
+    throw new Error('в базе лежит не документация cognidoc: нет поля pages');
   }
 
   return parsed;
@@ -157,35 +155,46 @@ export function buildIndex(doc: Doc): DocIndex {
   };
 }
 
+/** Откуда кэш берёт документацию: активное поколение в базе. */
+export type DocumentationSource = {
+  generation(): Promise<string | undefined>;
+  documentation(): Promise<{ generation: string; content: string } | undefined>;
+};
+
+const NOT_PUBLISHED =
+  'документации в базе нет: выполни генерацию или импорт (`npm run docs:index`)';
+
 /**
- * Кэш индекса, привязанный к файлу.
+ * Кэш индекса, привязанный к поколению в базе.
  *
  * Сервер живёт всю сессию, а документация за это время успевает перегенерироваться
- * не раз. Перечитывать 6 МБ JSON на каждый вызов инструмента бессмысленно, но и
- * отдавать вчерашний срез после новой генерации нельзя: модель примет его за
- * текущее состояние. Поэтому решение принимает mtime файла, а TTL — только чтобы
- * не дёргать stat на каждый чих.
+ * не раз. Перекачивать 6 МБ JSON на каждый вызов инструмента бессмысленно, но и
+ * отдавать вчерашний срез после новой публикации нельзя: модель примет его за
+ * текущее состояние. Поэтому решение принимает имя активного поколения — дешёвый
+ * запрос, — а TTL нужен только чтобы не спрашивать базу на каждый чих.
  */
-export function createIndexCache(docPath: string, ttlMs: number): () => Promise<DocIndex> {
-  let cached: { index: DocIndex; mtimeMs: number; checkedAt: number } | undefined;
+export function createIndexCache(
+  source: DocumentationSource,
+  ttlMs: number,
+): () => Promise<DocIndex> {
+  let cached: { index: DocIndex; generation: string; checkedAt: number } | undefined;
 
   return async (): Promise<DocIndex> => {
     const now = Date.now();
-
     if (cached && now - cached.checkedAt < ttlMs) return cached.index;
 
-    const { mtimeMs } = await stat(docPath);
-
-    // Файл не менялся — перечитывать нечего, даже если TTL истёк.
-    if (cached && cached.mtimeMs === mtimeMs) {
+    // Поколение не сменилось — перекачивать нечего, даже если TTL истёк.
+    const generation = await source.generation();
+    if (cached && cached.generation === generation) {
       cached.checkedAt = now;
-
       return cached.index;
     }
 
-    const index = buildIndex(await loadDoc(docPath));
-    cached = { index, mtimeMs, checkedAt: now };
+    const stored = await source.documentation();
+    if (!stored) throw new Error(NOT_PUBLISHED);
 
+    const index = buildIndex(parseDoc(stored.content));
+    cached = { index, generation: stored.generation, checkedAt: now };
     return index;
   };
 }

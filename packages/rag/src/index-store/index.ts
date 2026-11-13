@@ -2,11 +2,12 @@ import type { BaseEmbedding } from 'llamaindex';
 import type pg from 'pg';
 import type { CorpusPage } from '../corpus/types';
 import type { IndexStoreConfig } from './config';
+import { readActiveDocumentation, type StoredDocumentation } from './documentation';
 import { info } from './log';
 import { migrate } from './migrate';
-import { createPageSearcher, needsSync, storeFor, type PageSearcher } from './retriever';
+import { createPageSearcher, storeFor, type PageSearcher } from './retriever';
 import { createEmbedding, createPool, ensureVectorExtension, ensureVectorTable } from './store';
-import { adapterStore, syncIndex, type SyncResult, type SyncDeps } from './sync';
+import { activeState, adapterStore, syncIndex, type SyncResult, type SyncDeps } from './sync';
 
 /**
  * Индекс документации в PostgreSQL: одна точка создания и закрытия.
@@ -27,8 +28,19 @@ export type DocIndex = {
   searcher: PageSearcher;
   /** Готовит расширение, таблицу и схему состояния. Идемпотентно. */
   prepare(): Promise<void>;
-  /** Публикует новое поколение, если артефакт или модель изменились. */
-  sync(pages: CorpusPage[], generatedAt: string): Promise<SyncResult | undefined>;
+  /**
+   * Публикует документацию и её векторы новым поколением, если артефакт или
+   * модель изменились. Документация уходит целиком: из неё же строятся
+   * фрагменты, и вместе они становятся видимы одной транзакцией.
+   */
+  sync(input: SyncInput): Promise<SyncResult | undefined>;
+  /** Документация активного поколения; `undefined` — ещё не публиковалась. */
+  documentation(): Promise<StoredDocumentation | undefined>;
+  /**
+   * Имя активного поколения — дешёвая проверка «не сменилась ли версия»,
+   * чтобы не перекачивать документацию целиком ради сравнения.
+   */
+  generation(): Promise<string | undefined>;
   close(): Promise<void>;
 };
 
@@ -49,6 +61,13 @@ function depsFor(pool: pg.Pool, config: IndexStoreConfig, embedding: BaseEmbeddi
     },
   };
 }
+
+/** Что публикуется: страницы корпуса для векторов и документация целиком. */
+export type SyncInput = {
+  documentation: string;
+  generatedAt: string;
+  pages: CorpusPage[];
+};
 
 export type DocIndexOptions = {
   /**
@@ -75,15 +94,12 @@ export function createDocIndex(config: IndexStoreConfig, options: DocIndexOption
       await migrate(pool);
     },
 
-    async sync(pages: CorpusPage[], generatedAt: string): Promise<SyncResult | undefined> {
-      if (!(await needsSync(pool, config, generatedAt))) return undefined;
-
+    async sync(input: SyncInput): Promise<SyncResult | undefined> {
       const result = await syncIndex(
         {
           config,
           pool,
-          pages,
-          generatedAt,
+          ...input,
           splitOptions: { chunkSize: config.chunkSize, chunkOverlap: config.chunkOverlap },
           emitter: embedding,
         },
@@ -95,6 +111,14 @@ export function createDocIndex(config: IndexStoreConfig, options: DocIndexOption
       return result;
     },
 
+    documentation(): Promise<StoredDocumentation | undefined> {
+      return readActiveDocumentation(pool, config.projectId);
+    },
+
+    async generation(): Promise<string | undefined> {
+      return (await activeState(pool, config.projectId))?.activeGeneration;
+    },
+
     async close(): Promise<void> {
       await pool.end();
     },
@@ -102,5 +126,6 @@ export function createDocIndex(config: IndexStoreConfig, options: DocIndexOption
 }
 
 export { IndexUnavailableError } from './retriever';
+export type { StoredDocumentation } from './documentation';
 export type { RetrievedFragment, RetrievedPage, SearchOutcome } from './retriever';
 export { loadIndexStoreConfig } from './config';

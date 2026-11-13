@@ -5,7 +5,7 @@
   "private": true,
   "description": "MCP-сервер: навигация по сгенерированной документации проекта без чтения исходников",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./dist/index.js"
   },
   "bin": {
     "cognidoc-doc-mcp": "./src/bin.ts"
@@ -14,7 +14,8 @@
     "serve": "tsx src/bin.ts",
     "lint:check": "eslint src",
     "lint:write": "eslint src --fix",
-    "tsc": "tsc"
+    "tsc": "tsc",
+    "build": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && node ../../scripts/fix-esm-imports.mjs dist"
   },
   "dependencies": {
     "@cognidoc/rag": "^0.1.0",
@@ -24,5 +25,6 @@
   },
   "devDependencies": {
     "tsx": "^4.19.2"
-  }
+  },
+  "types": "./dist/index.d.ts"
 }

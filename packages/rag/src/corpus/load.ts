@@ -1,11 +1,17 @@
 import { readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { join } from 'pathe';
 import { renderBrief, renderCategory, renderPage } from './render';
-import type { CorpusPage, RawDocumentation, RawNode } from './types';
+import type { CorpusPage, CorpusSource, RawDocumentation, RawNode } from './types';
+
+export type { CorpusSource };
 
 /**
- * Чтение корпуса и ленивый доступ к исходникам.
+ * Корпус из документации и ленивый доступ к исходникам.
+ *
+ * Документация сюда приходит уже прочитанной — из базы. Файл
+ * `documentation.json` остался только артефактом генерации, и читает его
+ * лишь команда импорта (`./artifact`). С диска здесь читаются исходники
+ * проекта: их кода в документации нет, и показывать его нужно по требованию.
  *
  * Исходники читаются по запросу и кэшируются по пути. Прежде чтение было
  * синхронным и не кэшированным: на каждую связь каждой сущности делался
@@ -15,9 +21,6 @@ import type { CorpusPage, RawDocumentation, RawNode } from './types';
  * «прочитать файл повторно», а она здесь и была источником задержки.
  */
 
-export const REPRESENTATION_DIR = 'philosophy-represenation';
-const DOCUMENTATION_FILE = 'documentation.json';
-
 /** Потолок на исходник: один минифицированный файл иначе съедает весь контекст. */
 const MAX_RAW_CHARS = 40_000;
 
@@ -26,29 +29,24 @@ export const CATEGORY_PREFIX = 'возможность: ';
 
 type LineCache = Map<string, string[]>;
 
-export type CorpusSource = {
-  pages: CorpusPage[];
-  /** Строки файла по пути: одно чтение на файл за прогон. */
-  lines(relPath: string): string[];
-  /** Участок кода по номерам строк, 1-based включительно. */
-  slice(relPath: string, fromLine: number, toLine: number): string;
-};
-
 function splitLines(text: string): string[] {
   return text.split(/\r?\n/);
 }
 
-/** Читает документацию. Возвращает пустой корпус, если её ещё не сгенерировали. */
-export async function loadDocumentation(projectDir: string): Promise<RawDocumentation | undefined> {
-  try {
-    const raw = await readFile(join(projectDir, REPRESENTATION_DIR, DOCUMENTATION_FILE), 'utf8');
+/**
+ * Разбирает JSON-текст документации.
+ *
+ * Проверяется только каркас: документацию пишет другой пакет, и жёсткая
+ * схема здесь роняла бы сервис на первом же новом поле ядра.
+ */
+export function parseDocumentation(text: string): RawDocumentation {
+  const parsed = JSON.parse(text) as RawDocumentation;
 
-    return JSON.parse(raw) as RawDocumentation;
-  } catch {
-    // Документации нет или она повреждена: пустой корпус честнее исключения —
-    // сервис поднимется и скажет об этом в ответе на первый же вопрос.
-    return undefined;
+  if (!parsed || typeof parsed.pages !== 'object' || parsed.pages === null) {
+    throw new Error('это не документация cognidoc: нет поля pages');
   }
+
+  return parsed;
 }
 
 function rawSource(projectDir: string, relPath: string, cache: Map<string, string>): string {
@@ -171,8 +169,11 @@ export function toPages(doc: RawDocumentation, projectDir: string): CorpusPage[]
   return [overview, ...categories, ...pages];
 }
 
-export async function loadCorpus(projectDir: string): Promise<CorpusSource> {
-  const doc = await loadDocumentation(projectDir);
+/**
+ * Корпус из документации. `undefined` — документации ещё нет: корпус пуст,
+ * и сервис сам скажет об этом в ответе на первый вопрос.
+ */
+export function corpusOf(doc: RawDocumentation | undefined, projectDir: string): CorpusSource {
   const cache: LineCache = new Map();
   // Один кэш исходников на корпус: иначе lines() и ленивый raw читали бы
   // тот же файл независимо, и кэш существовал бы только по названию.
@@ -196,6 +197,24 @@ export async function loadCorpus(projectDir: string): Promise<CorpusSource> {
         .join('\n');
     },
   };
+}
+
+/**
+ * Что публикуется в индекс: документация целиком и страницы для векторов.
+ *
+ * `generatedAt` обязателен: по нему поколение получает имя и решается,
+ * нужна ли переиндексация. Документация без него — из старого генератора.
+ */
+export function syncInputOf(
+  text: string,
+  projectDir: string,
+): { documentation: string; generatedAt: string; pages: CorpusPage[] } {
+  const doc = parseDocumentation(text);
+  if (!doc.generatedAt) {
+    throw new Error('в документации нет generatedAt — перегенерируй её');
+  }
+
+  return { documentation: text, generatedAt: doc.generatedAt, pages: toPages(doc, projectDir) };
 }
 
 /** Перечень всего, что есть в корпусе, без описаний: дёшево и снимает «этого нет в проекте». */

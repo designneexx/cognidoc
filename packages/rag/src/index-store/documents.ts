@@ -28,6 +28,10 @@ export type ChunkMetadata = {
   fromLine?: number;
   toLine?: number;
   tags?: string[];
+  /** Для документа с текстом файла: `declared`. Виден по фрагменту. */
+  pattern?: 'declared';
+  /** Пути, которыми называют файл: `packages/core` и `packages/core/package.json`. */
+  declared?: string[];
 };
 
 /** Что требуется от документа: текст, метаданные и адрес в корпусе. */
@@ -55,6 +59,8 @@ const EMBED_EXCLUDED = [
   'fromLine',
   'toLine',
   'tags',
+  'pattern',
+  'declared',
 ];
 
 /** Текст сущности: только имеющиеся поля, без выдуманных связей и доказательств. */
@@ -71,6 +77,76 @@ function nodeText(node: RawNode): string {
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+/**
+ * Файлы, чьё содержимое индексируется как текст.
+ *
+ * Вопрос «какой командой запустить генерацию» адресован не смыслу файла, а
+ * строке в нём. Описание манифеста такую строку не сохраняет: оно называет
+ * назначение и перечисляет роли, но не команды и не пути. Поэтому оба текста
+ * индексируются рядом — проза для вопроса «зачем», сам файл для «чем».
+ *
+ * Только маленькие файлы: тот же `package.json` в чужом репозитории бывает
+ * на сотни килобайт, и его текст вытеснил бы из выдачи всё остальное.
+ */
+const VERBATIM_LIMIT = 24_000;
+
+/** Что индексируется как есть: объявления зависимостей и сборки, плюс схема типов. */
+function isVerbatimDeclared(relPath: string): boolean {
+  const name = relPath.split('/').pop() ?? '';
+  if (name === 'package.json') return true;
+  if (name.endsWith('.config.ts') || name.endsWith('.config.js') || name.endsWith('.config.mjs')) {
+    return true;
+  }
+
+  return name === 'Dockerfile' || name === 'docker-compose.yml' || name === 'docker-compose.yaml';
+}
+
+/**
+ * Объявленные пути: у страницы их два адреса.
+ *
+ * Платформа показывает путь от корня проекта, а люди и модели называют проект
+ * его именем из манифеста — `@cognidoc/core` вместо `packages/core`. Для
+ * поиска это разные вещи: вопрос «где живёт пакет core» не совпадает словами
+ * с `packages/core`, но совпадает с `"name": "@cognidoc/core"`.
+ */
+function declaredPaths(relPath: string): string[] {
+  return [...new Set([relPath, pathFromPackageDir(relPath)].filter(Boolean))] as string[];
+}
+
+/** `packages/core/package.json` → `packages/core`: каталог, который объявляет манифест. */
+function pathFromPackageDir(relPath: string): string {
+  const at = relPath.lastIndexOf('/');
+  return at < 0 ? '' : relPath.slice(0, at);
+}
+
+/**
+ * Текст объявленного файла как отдельный документ.
+ *
+ * `pattern` и `declared` — поля метаданных, а не текста: по ним вопрос о
+ * команде находит документ, но они не искажают эмбеддинг прозы.
+ */
+function verbatimDocument(
+  projectId: string,
+  page: CorpusPage,
+  index: number,
+  text: string,
+): IndexedDocument {
+  return {
+    id: `${projectId}:${page.path}#declared:${index}`,
+    text,
+    metadata: {
+      projectId,
+      path: page.path,
+      kind: page.kind,
+      title: `${page.title}: объявленный файл`,
+      capabilities: page.capabilities,
+      pattern: 'declared',
+      declared: declaredPaths(page.path),
+    },
+    excludedEmbedMetadataKeys: EMBED_EXCLUDED,
+  };
 }
 
 function pageDocument(projectId: string, page: CorpusPage): IndexedDocument {
@@ -139,7 +215,20 @@ export function toIndexedDocuments(projectId: string, pages: CorpusPage[]): Inde
 
       documents.push(nodeDocument(projectId, page, node, index));
     });
+
+    const declared = declaredText(page);
+    if (declared) documents.push(verbatimDocument(projectId, page, documents.length, declared));
   }
 
   return documents;
+}
+
+/** Текст объявленного файла, если он есть и влезает; иначе `undefined`. */
+function declaredText(page: CorpusPage): string | undefined {
+  if (page.kind !== 'page' || !isVerbatimDeclared(page.path)) return undefined;
+
+  const raw = page.raw?.trim();
+  if (!raw || raw.length > VERBATIM_LIMIT) return undefined;
+
+  return raw;
 }

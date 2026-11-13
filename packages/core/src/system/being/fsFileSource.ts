@@ -7,7 +7,7 @@ import type {
   SourceFile,
 } from '@cognidoc/contracts';
 import type { Being, FileNode } from '../../types';
-import { FileStore, type Chunk, type FileReader, type LoadedFile } from './fileStore';
+import { FileStore, type Chunk, type SyncFileReader, type LoadedFile } from './fileStore';
 import { scanBeing } from './fsScanner';
 
 /**
@@ -50,7 +50,7 @@ export function beingOf(scanned: ScannedProject): Being {
  * и лишний вызов к внешнему источнику ради `null` не нужен. Нарезка
  * делегируется источнику — правила кусков принадлежат ему, а не ядру.
  */
-export async function preloadReader(source: FileSource, being: Being): Promise<FileReader> {
+export async function preloadReader(source: FileSource, being: Being): Promise<SyncFileReader> {
   const loaded = new Map<string, LoadedFile | null>();
 
   for (const file of being.files) {

@@ -173,4 +173,46 @@ describe('документы индекса', () => {
       toIndexedDocuments('proj', pages).map((doc) => doc.id),
     );
   });
+
+  describe('объявленные файлы', () => {
+    const manifest = '{\n  "scripts": {\n    "generate": "cognidoc generate --dir ."\n  }\n}';
+
+    it('индексирует текст манифеста: команды вопросом не перескажешь', () => {
+      const documents = toIndexedDocuments('proj', [
+        page({ path: 'package.json', raw: manifest, text: 'манифест проекта' }),
+      ]);
+
+      const declared = documents.find((doc) => doc.metadata.pattern === 'declared');
+      expect(declared?.text).toBe(manifest);
+      expect(declared?.metadata.path).toBe('package.json');
+    });
+
+    it('называет файл и его каталогом, и самим путём', () => {
+      const documents = toIndexedDocuments('proj', [
+        page({ path: 'packages/core/package.json', raw: manifest }),
+      ]);
+
+      const declared = documents.find((doc) => doc.metadata.pattern === 'declared');
+      expect(declared?.metadata.declared).toEqual(['packages/core/package.json', 'packages/core']);
+    });
+
+    it('не индексирует текст того, что не объявляет сборку, и пустые файлы', () => {
+      const documents = toIndexedDocuments('proj', [
+        page({ path: 'src/a.ts', raw: 'export const a = 1;' }),
+        page({ path: 'package.json', raw: '   ' }),
+      ]);
+
+      expect(documents.some((doc) => doc.metadata.pattern === 'declared')).toBe(false);
+    });
+
+    it('не тянет в эмбеддинг служебные поля объявленного файла', () => {
+      const [declared] = toIndexedDocuments('proj', [
+        page({ path: 'package.json', raw: manifest }),
+      ]).filter((doc) => doc.metadata.pattern === 'declared');
+
+      expect(declared?.excludedEmbedMetadataKeys).toEqual(
+        expect.arrayContaining(['pattern', 'declared']),
+      );
+    });
+  });
 });

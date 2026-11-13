@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, statSync, readFileSync, existsSync } from 'node:fs';
 import { resolve, relative, extname, join, sep } from 'node:path';
+import type { FileClassification } from '@cognidoc/contracts';
 import type { Being, FileNode } from '../../types';
 import { REPRESENTATION_DIR } from '../emit/paths';
 
@@ -274,6 +275,176 @@ export type ScanOptions = {
   hardFileCharLimit: number;
 };
 
+/**
+ * Детерминированная классификация по пути, расширению и имени.
+ *
+ * Правила однозначные и быстрые — не требуют модели. Если ничего не подошло,
+ * возвращает `undefined`: такой файл позже может классифицировать Архитектор.
+ */
+function classifyFileDeterministic(
+  relPath: string,
+  ext: string,
+  name: string,
+): FileClassification | undefined {
+  const lowerPath = relPath.toLowerCase();
+  const lowerName = name.toLowerCase();
+
+  // Сгенерированные каталоги и артефакты сборки
+  if (
+    lowerPath.startsWith('dist/') ||
+    lowerPath.startsWith('build/') ||
+    lowerPath.startsWith('.next/') ||
+    lowerPath.startsWith('out/') ||
+    lowerPath.startsWith('target/release') ||
+    lowerPath.startsWith('target/debug') ||
+    lowerPath.includes('/__generated__/') ||
+    lowerPath.includes('/.nuxt/') ||
+    lowerPath.endsWith('.d.ts') ||
+    lowerPath.endsWith('.map')
+  ) {
+    return {
+      category: 'generated',
+      source: 'deterministic',
+      confidence: 1,
+      reason: 'каталог/расширение сборки',
+    };
+  }
+
+  // Тесты
+  if (
+    lowerPath.includes('/__tests__/') ||
+    lowerPath.includes('/test/') ||
+    lowerPath.includes('/tests/') ||
+    lowerPath.includes('/__mocks__/') ||
+    lowerPath.includes('.test.') ||
+    lowerPath.includes('.spec.') ||
+    lowerName.endsWith('.test.ts') ||
+    lowerName.endsWith('.test.js') ||
+    lowerName.endsWith('.spec.ts') ||
+    lowerName.endsWith('.spec.js')
+  ) {
+    return { category: 'test', source: 'deterministic', confidence: 1, reason: 'путь/имя теста' };
+  }
+
+  // Документация
+  if (
+    lowerPath.startsWith('docs/') ||
+    lowerPath.startsWith('documentation/') ||
+    ext === '.md' ||
+    lowerName === 'readme' ||
+    lowerName === 'changelog' ||
+    lowerName === 'contributing' ||
+    lowerName === 'license'
+  ) {
+    return {
+      category: 'docs',
+      source: 'deterministic',
+      confidence: 1,
+      reason: 'путь/расширение документации',
+    };
+  }
+
+  // Конфигурация
+  if (
+    lowerName === 'package.json' ||
+    lowerName === 'tsconfig.json' ||
+    lowerName === 'jsconfig.json' ||
+    lowerName.startsWith('.env') ||
+    lowerName.endsWith('.config.js') ||
+    lowerName.endsWith('.config.ts') ||
+    lowerName.endsWith('.config.mjs') ||
+    lowerName.endsWith('.config.cjs') ||
+    lowerName.endsWith('.json') ||
+    lowerName.endsWith('.yaml') ||
+    lowerName.endsWith('.yml') ||
+    lowerName.endsWith('.toml') ||
+    lowerName === 'dockerfile' ||
+    lowerName === 'makefile' ||
+    lowerName.startsWith('.')
+  ) {
+    return {
+      category: 'config',
+      source: 'deterministic',
+      confidence: 1,
+      reason: 'имя/расширение конфига',
+    };
+  }
+
+  // Сборка и инструментарий
+  if (
+    lowerPath.startsWith('scripts/') ||
+    lowerPath.startsWith('tools/') ||
+    lowerPath.startsWith('.github/workflows/') ||
+    lowerPath.startsWith('.husky/') ||
+    ext === '.sh' ||
+    ext === '.bash'
+  ) {
+    return {
+      category: 'build',
+      source: 'deterministic',
+      confidence: 1,
+      reason: 'путь/расширение инструментов',
+    };
+  }
+
+  // Статичные ресурсы
+  if (
+    lowerPath.startsWith('public/') ||
+    lowerPath.startsWith('static/') ||
+    lowerPath.startsWith('assets/') ||
+    ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.woff', '.woff2', '.ttf', '.eot'].includes(
+      ext,
+    )
+  ) {
+    return {
+      category: 'assets',
+      source: 'deterministic',
+      confidence: 1,
+      reason: 'путь/расширение ресурсов',
+    };
+  }
+
+  // Исходный код (расширения языков программирования)
+  const SOURCE_EXTS = new Set([
+    '.ts',
+    '.tsx',
+    '.js',
+    '.jsx',
+    '.mjs',
+    '.cjs',
+    '.py',
+    '.rb',
+    '.go',
+    '.rs',
+    '.java',
+    '.kt',
+    '.c',
+    '.cpp',
+    '.h',
+    '.hpp',
+    '.cs',
+    '.php',
+    '.swift',
+    '.m',
+    '.scala',
+    '.clj',
+    '.ex',
+    '.exs',
+  ]);
+
+  if (SOURCE_EXTS.has(ext)) {
+    return {
+      category: 'source',
+      source: 'deterministic',
+      confidence: 1,
+      reason: 'расширение исходного кода',
+    };
+  }
+
+  // Не подошло ни под одно правило — будет классифицировать Архитектор
+  return undefined;
+}
+
 export function scanBeing(rootDir: string, options: ScanOptions): Being {
   const root = resolve(rootDir);
   const files: FileNode[] = [];
@@ -343,6 +514,8 @@ export function scanBeing(rootDir: string, options: ScanOptions): Being {
         ext,
         sizeBytes: stats.size,
         isBinary: isBinary || tooLarge,
+        lastModified: stats.mtime.toISOString(),
+        classification: classifyFileDeterministic(relPath, ext, name),
       });
     }
   }

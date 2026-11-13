@@ -1,5 +1,11 @@
-import type { Being, DependencyEdge, DependencyGraph, FileNode } from '../../types';
-import type { FileReader } from '../being/fileStore';
+import type {
+  Being,
+  DependencyEdge,
+  DependencyGraph,
+  ExtractionFidelity,
+  FileNode,
+} from '../../types';
+import type { SyncFileReader } from '../being/fileStore';
 import { extractImports, type RawImport } from './adapters';
 
 /**
@@ -145,7 +151,7 @@ function readPackage(content: string): { name: string; info: PackageInfo } | und
   return { name: name.trim(), info: { dir: '', entry: entryOf(manifest) } };
 }
 
-function buildPackageMap(being: Being, store: FileReader): PackageMap {
+function buildPackageMap(being: Being, store: SyncFileReader): PackageMap {
   const packages: PackageMap = new Map();
 
   for (const file of being.files) {
@@ -308,7 +314,53 @@ export type GraphBuildResult = {
   };
 };
 
-export function buildDependencyGraph(being: Being, store: FileReader): GraphBuildResult {
+/**
+ * Точность извлечения зависимостей по расширению файла.
+ *
+ * high: надёжный статический анализ (TypeScript, compiled languages)
+ * medium: парсер есть, но есть динамика (JavaScript, Python)
+ * low: эвристика без парсера (CSS, Markdown, unknown)
+ */
+function fidelityFor(ext: string): ExtractionFidelity {
+  switch (ext.toLowerCase()) {
+    // High fidelity: статический анализ надёжен
+    case '.ts':
+    case '.tsx':
+    case '.mts':
+    case '.cts':
+    case '.go':
+    case '.rs':
+    case '.java':
+    case '.kt':
+    case '.swift':
+    case '.scala':
+      return 'high';
+
+    // Medium fidelity: парсер есть, но динамические импорты возможны
+    case '.js':
+    case '.jsx':
+    case '.mjs':
+    case '.cjs':
+    case '.py':
+    case '.rb':
+    case '.php':
+      return 'medium';
+
+    // Low fidelity: эвристика или не поддерживается
+    case '.css':
+    case '.scss':
+    case '.sass':
+    case '.less':
+    case '.md':
+    case '.html':
+    case '.vue':
+    case '.svelte':
+    default:
+      return 'low';
+  }
+}
+
+export function buildDependencyGraph(being: Being, store: SyncFileReader): GraphBuildResult {
   const index = buildIndex(being.files);
   const packages = buildPackageMap(being, store);
 
@@ -316,6 +368,7 @@ export function buildDependencyGraph(being: Being, store: FileReader): GraphBuil
   const dependencies = new Map<string, Set<string>>();
   const dependents = new Map<string, Set<string>>();
   const externals = new Map<string, string[]>();
+  const quality = new Map<string, { fidelity: ExtractionFidelity; extractedCount: number }>();
 
   let filesParsed = 0;
   let externalRefs = 0;
@@ -339,18 +392,47 @@ export function buildDependencyGraph(being: Being, store: FileReader): GraphBuil
     if (imports.length === 0) continue;
     filesParsed++;
 
+    const fidelity = fidelityFor(file.ext);
     const externalList: string[] = [];
+    let extractedCount = 0;
 
     for (const raw of imports) {
+      extractedCount++;
       const resolved = resolveOne(raw, file, index, packages);
 
       if (resolved.external) {
         externalRefs++;
         externalList.push(raw.specifier);
+        edges.push({
+          from: file.id,
+          to: '__external__',
+          specifier: raw.specifier,
+          status: 'external',
+        });
         continue;
       }
+
       if (resolved.fileIds.length === 0) {
         unresolvedRelative++;
+        edges.push({
+          from: file.id,
+          to: '__unresolved__',
+          specifier: raw.specifier,
+          status: 'unresolved',
+          reason: 'путь не найден',
+        });
+        continue;
+      }
+
+      if (resolved.fileIds.length > 1) {
+        // Несколько кандидатов — неоднозначность
+        edges.push({
+          from: file.id,
+          to: resolved.fileIds[0]!, // берём первый, но маркируем
+          specifier: raw.specifier,
+          status: 'ambiguous',
+          reason: `${resolved.fileIds.length} кандидатов`,
+        });
         continue;
       }
 
@@ -359,7 +441,12 @@ export function buildDependencyGraph(being: Being, store: FileReader): GraphBuil
         if (seen.has(edgeKey)) continue;
         seen.add(edgeKey);
 
-        edges.push({ from: file.id, to: targetId, specifier: raw.specifier });
+        edges.push({
+          from: file.id,
+          to: targetId,
+          specifier: raw.specifier,
+          status: 'resolved',
+        });
         dependencies.get(file.id)!.add(targetId);
         dependents.get(targetId)!.add(file.id);
         if (splitPackage(raw.specifier, packages)) packageEdges++;
@@ -367,10 +454,11 @@ export function buildDependencyGraph(being: Being, store: FileReader): GraphBuil
     }
 
     if (externalList.length > 0) externals.set(file.id, externalList);
+    quality.set(file.id, { fidelity, extractedCount });
   }
 
   return {
-    graph: { edges, dependencies, dependents, externals },
+    graph: { edges, dependencies, dependents, externals, quality },
     stats: { filesParsed, edges: edges.length, externalRefs, unresolvedRelative, packageEdges },
   };
 }

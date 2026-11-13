@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
+import type { OutputSink, PublishedDocumentation } from '@cognidoc/contracts';
 import type {
   Being,
   Capability,
@@ -11,11 +11,10 @@ import type {
   Topology,
 } from '../../types';
 import type { ClaimMetrics } from '../claims';
-import { DOCUMENTATION_FILE, renderDocumentation } from './documentation';
-import { REPRESENTATION_DIR } from './paths';
+import { renderDocumentation } from './documentation';
 
 /**
- * SystemModel. Запись представления на диск.
+ * SystemModel. Сборка представления и его публикация.
  *
  * Результат прогона — один файл данных, а не дерево markdown-страниц.
  * Причина не в экономии места: пока страницы были файлами, у документации
@@ -23,9 +22,10 @@ import { REPRESENTATION_DIR } from './paths';
  * и они расходились. Навигация шла по первой, а понимание требовало второй.
  * Теперь структура одна, и задаёт её Классификатор, а не раскладка исходников.
  *
- * Из этого следует и то, чего здесь больше нет: разрешения относительных
- * ссылок между страницами, санации имён под Windows, определения устаревших
- * страниц от прошлых прогонов. Всё это обслуживало файлы, а не читателя.
+ * Сборка (`renderRepresentation`) и запись (`emitRepresentation`) разделены:
+ * первая — чистая функция над знанием прогона, вторая отдаёт готовый текст
+ * порту. Ядру больше не нужно знать, лежит ли результат на диске или уходит
+ * в базу: куда писать, решает тот, кто передал `OutputSink`.
  */
 
 export type EmitInput = {
@@ -45,6 +45,14 @@ export type EmitInput = {
   purpose: string;
 };
 
+export type RenderedRepresentation = {
+  document: PublishedDocumentation;
+  /** Сколько файлов описано. */
+  pages: number;
+  /** Сколько категорий (возможностей) в публикации. */
+  groups: number;
+};
+
 export type EmitResult = {
   rootDir: string;
   documentPath: string;
@@ -54,9 +62,15 @@ export type EmitResult = {
   updated: boolean;
 };
 
-export function emitRepresentation(input: EmitInput): EmitResult {
-  const outputRoot = join(input.being.rootDir, REPRESENTATION_DIR);
-
+/**
+ * Собирает публикацию из знания прогона. Ничего не пишет и ничего не ждёт.
+ *
+ * Пустая документация здесь не создаётся: если ни об одном файле ничего не
+ * сказано, значит провалился разбор, а не проект оказался пустым. Записать
+ * такой результат означало бы выдать отказ за успех, и дальше по цепочке
+ * поднялось бы приложение без единой страницы и без объяснения причины.
+ */
+export function renderRepresentation(input: EmitInput): RenderedRepresentation {
   const componentByFile = new Map<string, Component>();
   for (const component of input.topology.components) {
     for (const fileId of component.fileIds) componentByFile.set(fileId, component);
@@ -76,10 +90,6 @@ export function emitRepresentation(input: EmitInput): EmitResult {
     return component !== undefined && input.representations.has(component.id);
   });
 
-  // Пустая документация — не документация. Если ни об одном файле ничего не
-  // сказано, значит провалился разбор, а не проект оказался пустым: записать
-  // такой результат означало бы выдать отказ за успех, и дальше по цепочке
-  // поднялось бы приложение без единой страницы и без объяснения причины.
   if (documented.length === 0) {
     throw new Error(
       'Ни один файл не разобран: записывать нечего. Смотрите предупреждения выше — ' +
@@ -87,7 +97,7 @@ export function emitRepresentation(input: EmitInput): EmitResult {
     );
   }
 
-  const payload = renderDocumentation({
+  const content = renderDocumentation({
     documented,
     graph: input.graph,
     capabilities: input.capabilities,
@@ -104,17 +114,34 @@ export function emitRepresentation(input: EmitInput): EmitResult {
     purpose: input.purpose,
   });
 
-  const documentPath = join(outputRoot, DOCUMENTATION_FILE);
-  const updated = existsSync(documentPath);
-
-  mkdirSync(dirname(documentPath), { recursive: true });
-  writeFileSync(documentPath, payload, 'utf-8');
-
   return {
-    rootDir: outputRoot,
-    documentPath,
+    document: {
+      content,
+      projectName: input.projectName,
+      pages: documented.length,
+      groups: input.capabilities.length,
+    },
     pages: documented.length,
     groups: input.capabilities.length,
-    updated,
+  };
+}
+
+/**
+ * Отдаёт готовую документацию порту и сообщает, где она теперь и была ли
+ * там раньше. Сбой записи — сбой прогона: документация и есть его результат.
+ */
+export async function emitRepresentation(
+  output: OutputSink,
+  input: EmitInput,
+): Promise<EmitResult> {
+  const rendered = renderRepresentation(input);
+  const receipt = await output.writeDocumentation(rendered.document);
+
+  return {
+    rootDir: dirname(receipt.location),
+    documentPath: receipt.location,
+    pages: rendered.pages,
+    groups: rendered.groups,
+    updated: receipt.updated ?? false,
   };
 }

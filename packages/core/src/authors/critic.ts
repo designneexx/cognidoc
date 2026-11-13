@@ -1,5 +1,5 @@
 import { AuthorRole } from '../config';
-import { FileStore, type FileReader } from '../system/being/fileStore';
+import { FileStore, type SyncFileReader } from '../system/being/fileStore';
 import { STATUS_LABELS } from '../system/claims';
 import { S } from '../system/io/json';
 import { itemDone, itemFailed } from '../system/io/logger';
@@ -57,7 +57,7 @@ export type MechanicalCheck =
 const MAX_EXCERPT_LINES = 60;
 
 /** SystemModel по существу: ни одного обращения к LLM, чистая проверка фактов. */
-export function checkEvidence(claim: Claim, being: Being, store: FileReader): MechanicalCheck {
+export function checkEvidence(claim: Claim, being: Being, store: SyncFileReader): MechanicalCheck {
   if (claim.evidence.length === 0) {
     return {
       ok: false,
@@ -181,7 +181,7 @@ export async function verifyOneClaim(
   ctx: AuthorContext,
   claim: Claim,
   being: Being,
-  store: FileReader,
+  store: SyncFileReader,
 ): Promise<ClaimOutcome> {
   const where = whereOf(claim);
   const startedAt = Date.now();

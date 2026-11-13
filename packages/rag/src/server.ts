@@ -73,6 +73,37 @@ export async function startServer(projectDir: string, port: number): Promise<voi
   });
 
   /**
+   * Документация для фронта — из базы, в формате, который пишет ядро.
+   *
+   * Отдаётся текстом как хранится: повторно сериализовать 6–7 МБ на каждый
+   * запрос незачем, и форма гарантированно та же, что у артефакта. Поколение
+   * уходит в ETag: пока его не сменила новая публикация, браузер получает 304
+   * и не перекачивает документацию заново.
+   */
+  app.get('/api/documentation', async (request, response) => {
+    try {
+      const stored = await wiki.documentation();
+      if (!stored) {
+        response.status(404).json({ error: 'Документация ещё не опубликована в базе' });
+        return;
+      }
+
+      const etag = `"${stored.generation}"`;
+      if (request.headers['if-none-match'] === etag) {
+        response.status(304).end();
+        return;
+      }
+
+      response.setHeader('ETag', etag);
+      response.type('application/json').send(stored.content);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
+      log.error(`документация не выдана: ${message}`);
+      response.status(503).json({ error: `База недоступна: ${message}` });
+    }
+  });
+
+  /**
    * Готовые планы живут в памяти процесса и раздаются по ссылке.
    *
    * Ссылка нужна, чтобы CLI не пересылал мегабайт JSON в аргументе командной
