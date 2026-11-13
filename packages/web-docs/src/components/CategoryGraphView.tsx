@@ -17,6 +17,7 @@ import type { CategoryGraph, GraphNode } from '../docs/categoryGraph';
 import { categoryRoute, nodeAnchor, routeOf } from '../docs/doc';
 import { paintSources } from '../docs/graphColors';
 import { assignPorts, handleId, portOffset, portsOf } from '../docs/graphPorts';
+import { MarkdownView } from './MarkdownView';
 
 /**
  * Граф категории: узлы, разложенные слоями, и связи между ними.
@@ -81,6 +82,7 @@ function layout(graph: CategoryGraph, selected: string | null): { nodes: Node[];
       ...(paint.get(node.id) ? { tint: paint.get(node.id) } : {}),
       incomingPorts: portsOf(ports.incoming.get(node.id)),
       outgoingPorts: portsOf(ports.outgoing.get(node.id)),
+      expanded: selected === node.id
     } as unknown as Record<string, unknown>,
   }));
 
@@ -141,6 +143,7 @@ function UnitNode({ data, selected }: NodeProps) {
     tint?: string;
     incomingPorts?: number;
     outgoingPorts?: number;
+    expanded?: boolean;
   };
 
   const incoming = node.incomingPorts ?? 1;
@@ -179,6 +182,12 @@ function UnitNode({ data, selected }: NodeProps) {
       <span className="graph__node-sub">Внешних зависимостей: {incoming}</span>
       <span className="graph__node-sub">Внутренних зависимостей: {outgoing}</span>
 
+      {node.expanded && node.kind === 'entity' && node.description ? (
+        <div className="graph__node-detail" onClick={(event) => event.stopPropagation()}>
+          <MarkdownView markdown={node.detail || node.description} />
+        </div>
+      ) : null}
+
       {Array.from({ length: outgoing }, (_, index) => (
         <Handle
           key={handleId('out', index)}
@@ -198,6 +207,7 @@ const NODE_TYPES = { unit: UnitNode };
 /** Боковая карточка выбранного узла. */
 function GraphDetail({ graph, selected }: { graph: CategoryGraph; selected: string | null }) {
   const node = graph.nodes.find((item) => item.id === selected);
+  const text = node?.detail ?? node?.description ?? '';
 
   if (!node || node.kind === 'category') {
     return (
@@ -213,6 +223,7 @@ function GraphDetail({ graph, selected }: { graph: CategoryGraph; selected: stri
       <p className="cat__detail-kind">{node.sublabel}</p>
       <h3>{node.label}</h3>
       {node.description ? <p className="cat__detail-text">{node.description}</p> : null}
+      {text ? <MarkdownView markdown={text} /> : null}
       {node.relPath ? (
         <p className="cat__detail-meta">
           <a href={detailHref(node)}>

@@ -125,6 +125,23 @@ function findNode(page: DocPage | undefined, name: string): DocNode | undefined 
   return page?.nodes.find((node) => node.name === name);
 }
 
+export function isCallableKind(kind: string): boolean {
+  return /функц|метод|function|method/i.test(kind);
+}
+
+export function isContainerKind(kind: string): boolean {
+  return /класс|объект|class|object/i.test(kind);
+}
+
+export function hasCallableInRange(item: DocCategory['nodes'][number], pages: Record<string, DocPage>): boolean {
+  return (pages[item.relPath]?.nodes ?? []).some(
+    (node) =>
+      isCallableKind(node.kind) &&
+      node.fromLine >= item.fromLine &&
+      node.toLine <= item.toLine,
+  );
+}
+
 /**
  * Кто зависит от кого — по всему корпусу, из одних только `dependencies`.
  *
@@ -164,8 +181,11 @@ export function buildCategoryGraph(
 ): CategoryGraph {
   const ownerOf = categoriesByEntity(categories);
   const reverse = buildReverseIndex(pages);
-  const own = category.nodes ?? [];
-
+  const own = (category.nodes ?? []).filter(
+    (item) =>
+      isCallableKind(item.kind) ||
+      (isContainerKind(item.kind) && hasCallableInRange(item, pages)),
+  );
   const ownKeys = new Set(own.map((node) => entityKey(node.relPath, node.name)));
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
