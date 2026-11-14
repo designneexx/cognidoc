@@ -22,13 +22,53 @@ import { join } from 'node:path';
 const IMAGE = 'pgvector/pgvector:pg18';
 const CONTAINER = 'cognidoc-pgvector';
 const USER = 'postgres';
-const PASSWORD = 'postgres';
+/** Пароль по умолчанию — только если в `.env` ещё нет адреса базы. */
+const DEFAULT_PASSWORD = 'postgres';
 const DATABASE = 'postgres';
 
 /** Порт наружу: 5433, чтобы не спорить с локальным PostgreSQL. */
 const PORT = process.env.COGNIDOC_DB_PORT?.trim() || '5433';
 
 const ROOT = join(import.meta.dirname, '..');
+
+/**
+ * Адрес базы из `.env`, если он там уже есть.
+ *
+ * Пароль контейнера обязан совпадать с тем, что записано в `.env`: человек
+ * подключается именно по этому адресу, и расхождение даёт «password
+ * authentication failed» при полностью живой базе. Проверено на себе:
+ * скрипт поднял контейнер со своим паролем, а прогон ходил по адресу из
+ * `.env` и не мог подключиться.
+ */
+function existingUrl() {
+  try {
+    const text = readFileSync(join(ROOT, '.env'), 'utf8');
+    const row = text.split('\n').find((line) => line.trim().startsWith('COGNIDOC_DATABASE_URL='));
+
+    return row?.slice('COGNIDOC_DATABASE_URL='.length).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function credentials() {
+  const url = existingUrl();
+  if (!url) {
+    return { user: USER, password: DEFAULT_PASSWORD, database: DATABASE, port: PORT, url: undefined };
+  }
+
+  const parsed = new URL(url);
+
+  return {
+    user: decodeURIComponent(parsed.username) || USER,
+    password: decodeURIComponent(parsed.password) || DEFAULT_PASSWORD,
+    database: parsed.pathname.replace(/^\//, '') || DATABASE,
+    port: parsed.port || PORT,
+    url,
+  };
+}
+
+const CREDENTIALS = credentials();
 
 const run = (command, args, options = {}) =>
   execFileSync(command, args, { encoding: 'utf8', stdio: 'pipe', ...options }).trim();
@@ -62,20 +102,20 @@ function pullImage() {
 }
 
 function createContainer() {
-  console.log(`· создаю контейнер ${CONTAINER} на порту ${PORT}`);
+  console.log(`· создаю контейнер ${CONTAINER} на порту ${CREDENTIALS.port}`);
   run('docker', [
     'run',
     '-d',
     '--name',
     CONTAINER,
     '-e',
-    `POSTGRES_PASSWORD=${PASSWORD}`,
+    `POSTGRES_PASSWORD=${CREDENTIALS.password}`,
     '-e',
-    `POSTGRES_USER=${USER}`,
+    `POSTGRES_USER=${CREDENTIALS.user}`,
     '-e',
-    `POSTGRES_DB=${DATABASE}`,
+    `POSTGRES_DB=${CREDENTIALS.database}`,
     '-p',
-    `${PORT}:5432`,
+    `${CREDENTIALS.port}:5432`,
     IMAGE,
   ]);
 }
@@ -84,7 +124,7 @@ function createContainer() {
 function waitReady(attempts = 30) {
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      run('docker', ['exec', CONTAINER, 'pg_isready', '-U', USER, '-d', DATABASE]);
+      run('docker', ['exec', CONTAINER, 'pg_isready', '-U', CREDENTIALS.user, '-d', CREDENTIALS.database]);
       return;
     } catch {
       execFileSync(process.execPath, ['-e', 'setTimeout(() => {}, 1000)']);
@@ -100,15 +140,23 @@ function ensureVectorExtension() {
     CONTAINER,
     'psql',
     '-U',
-    USER,
+    CREDENTIALS.user,
     '-d',
-    DATABASE,
+    CREDENTIALS.database,
     '-c',
     'CREATE EXTENSION IF NOT EXISTS vector',
   ]);
 }
 
-const DATABASE_URL = `postgresql://${USER}:${PASSWORD}@localhost:${PORT}/${DATABASE}`;
+/**
+ * Адрес, по которому будет подключаться прогон.
+ *
+ * Если в `.env` он уже есть — берётся оттуда слово в слово: менять его
+ * значило бы разойтись с тем, что человек видит в файле.
+ */
+const DATABASE_URL =
+  CREDENTIALS.url ??
+  `postgresql://${CREDENTIALS.user}:${CREDENTIALS.password}@localhost:${CREDENTIALS.port}/${CREDENTIALS.database}`;
 
 /**
  * Дописать переменную в `.env`, если её там нет.

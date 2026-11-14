@@ -115,19 +115,41 @@ export function sideOf(
   };
 }
 
-/** Утверждение о переходе: обе стороны названы, обе ссылки приложены. */
-export function claimOf(candidate: BoundaryCandidate, from: RelationSide, to: RelationSide): Claim {
+/**
+ * Утверждение о переходе: обе стороны названы, обе ссылки приложены.
+ *
+ * Формулировка строится из того, что действительно видно в строках, и это
+ * не стилистика. Прежнее ««runChat» обращается к «startServer»» было ложным
+ * по существу: маршрут объявлен внутри `startServer`, но `runChat` вызывает
+ * не функцию `startServer`, а адрес. Критик такие утверждения отвергает —
+ * и правильно, — а вместе с ними исчезал и настоящий переход: в базе
+ * оказывалось ноль связей при том, что обе стороны были на месте.
+ *
+ * Цитата берётся с запасом: `method: 'POST'` в подробном `fetch` стоит
+ * строкой ниже адреса, и по одной строке метод не подтверждается.
+ */
+export function claimOf(candidate: BoundaryCandidate): Claim {
+  const call = candidate.from;
+  const handler = candidate.to;
+
   return {
-    statement: `«${from.name}» в ${from.relPath} обращается к «${to.name}» в ${to.relPath} через ${candidate.detail}`,
+    statement:
+      `Клиент в ${call.relPath} на строке ${call.line} отправляет запрос ${candidate.detail}. ` +
+      `Обработчик этого маршрута объявлен в ${handler.relPath} на строке ${handler.line}.`,
     confidence: CEILINGS[candidate.basis],
-    evidence: [
-      {
-        relPath: candidate.from.relPath,
-        fromLine: candidate.from.line,
-        toLine: candidate.from.line,
-      },
-      { relPath: candidate.to.relPath, fromLine: candidate.to.line, toLine: candidate.to.line },
-    ],
+    evidence: [windowOf(call), windowOf(handler)],
+  };
+}
+
+/** Строки вокруг маршрута: метод и настройки запроса стоят рядом с адресом. */
+function windowOf(site: RouteSite): Evidence {
+  const BEFORE = 1;
+  const AFTER = 3;
+
+  return {
+    relPath: site.relPath,
+    fromLine: Math.max(1, site.line - BEFORE),
+    toLine: site.line + AFTER,
   };
 }
 
@@ -233,7 +255,7 @@ function prepare(candidates: BoundaryCandidate[], index: Map<string, EntityNode[
         to: sideOf(candidate.to.relPath, candidate.to.line, index),
       };
 
-      return { candidate, sides, claim: claimOf(candidate, sides.from.side, sides.to.side) };
+      return { candidate, sides, claim: claimOf(candidate) };
     });
 }
 

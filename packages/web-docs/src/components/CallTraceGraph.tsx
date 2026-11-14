@@ -132,21 +132,31 @@ function Legend({ flow }: { flow: AnswerCallFlow }) {
 
 export function CallTraceGraph({ flow }: { flow: AnswerCallFlow }) {
   const navigate = useNavigate();
-  const laid = useMemo(() => layout(flow.nodes, flow.edges), [flow.nodes, flow.edges]);
-
+  const functionNodes = useMemo(() => flow.nodes.filter((node) => node.kind === 'function'), [flow.nodes]);
+  const functionIds = useMemo(() => new Set(functionNodes.map((node) => node.id)), [functionNodes]);
+  const functionEdges = useMemo(
+    () => flow.edges.filter((edge) => functionIds.has(edge.source) && functionIds.has(edge.target)),
+    [flow.edges, functionIds],
+  );
+  const functionFlow = useMemo(
+    () => ({ ...flow, nodes: functionNodes, edges: functionEdges }),
+    [flow, functionNodes, functionEdges],
+  );
+  const laid = useMemo(() => layout(functionFlow.nodes, functionFlow.edges), [functionFlow.nodes, functionFlow.edges]);
   if (flow.nodes.length === 0) return null;
+  if (functionNodes.length === 0) return null;
 
   /** Шаг — это место в коде: клик открывает страницу файла. */
   const open = (id: string): void => {
-    const node = flow.nodes.find((item) => item.id === id);
-    if (!node) return;
+    const node = functionNodes.find((item) => item.id === id);
+        if (!node) return;
 
     navigate(`${routeOf(node.relPath)}#node-${encodeURIComponent(node.name)}`);
   };
 
   return (
     <div className="flow">
-      <Legend flow={flow} />
+      <Legend flow={functionFlow} />
       <div className="flow__canvas">
         <ReactFlow
           nodes={laid.nodes}

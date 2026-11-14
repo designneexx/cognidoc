@@ -6,16 +6,17 @@ import type { CallRoot } from './fromDocs';
  *
  * Вопрос «что будет при нажатии на кнопку Спросить» указывает на событие.
  * Событий в документации нет: локальные обработчики не описывались. Поэтому
- * корень выбирается из того, что описано: сущность страницы, чьё имя или
- * подпись ближе всего к словам вопроса.
+ * корень выбирается из того, что описано: сущность, чьё имя или подпись
+ * ближе всего к словам вопроса.
  *
- * Порядок предпочтений:
- * 1. Названная в вопросе сущность — если имя или подпись совпали.
- * 2. Самая связанная сущность первой отобранной страницы: у неё есть
- *    зависимости, и дерево от неё вырастет.
- * 3. Любая исполняемая сущность первой страницы — на случай, когда связей нет.
+ * Главная поправка — переход через границу. Когда он есть, корнем должен быть
+ * его дальний предок, а не сам вызывающий: трасса от `runChat` начинается
+ * в середине цепочки, и кнопка с компонентом в ней не появляются. Поэтому
+ * сначала ищется узел, который шлёт запрос, а затем от него вверх по связям —
+ * до тех пор, пока выше что-то есть. Верх цепочки и становится корнем.
  *
- * Решение принимает код по фактам из документации: имя, подпись, число связей.
+ * Всё это — факты из документации: переход уже проверен при генерации, связи
+ * посчитаны там же. Здесь только выбор точки начала.
  */
 
 /** Сколько страниц смотреть: дальше начинается шум. */
@@ -40,6 +41,100 @@ function relevance(name: string, label: string | undefined, question: string): n
 
 const EXECUTABLE = new Set(['функция', 'метод', 'компонент', 'хук', 'класс']);
 
+/** Слова вопроса, указывающие, что трасса начинается с интерфейса. */
+const UI_WORDS = ['кнопк', 'фронт', 'нажат', 'клик', 'интерф', 'форм'];
+
+/** Путь похож на клиентскую часть: там и живут обработчики кнопок. */
+function isUiPath(relPath: string): boolean {
+  const lowered = relPath.toLowerCase();
+
+  return ['web', 'client', 'front', '.tsx'].some((marker) => lowered.includes(marker));
+}
+
+/** Узел шлёт запрос за пределы своего файла: с него трасса уходит в другой пакет. */
+function leadsAcross(node: { dependencies?: { boundary?: unknown }[] }): boolean {
+  return (node.dependencies ?? []).some((relation) => relation.boundary !== undefined);
+}
+
+type Placed = { relPath: string; name: string };
+
+/**
+ * Кто ссылается на узел — по всему корпусу, а не по одной странице.
+ *
+ * `AskWiki` вызывает `runChat` из другого файла, и связь между ними видна
+ * только на уровне корпуса. Проверка в пределах страницы её не находила,
+ * поэтому корнем оставался `runChat`.
+ */
+function usersIndex(pages: CorpusPage[]): Map<string, Placed[]> {
+  const users = new Map<string, Placed[]>();
+
+  for (const page of pages) {
+    for (const node of page.nodes ?? []) {
+      for (const relation of node.dependencies ?? []) {
+        const key = `${relation.relPath}::${relation.name}`;
+        users.set(key, [...(users.get(key) ?? []), { relPath: page.path, name: node.name }]);
+      }
+    }
+  }
+
+  return users;
+}
+
+/**
+ * Верх цепочки, ведущей к переходу.
+ *
+ * Поднимаемся по ссылкам, пока есть кто-то выше. Цикл прерывается по
+ * посещённым: взаимные вызовы в проекте встречаются, и без этого обход
+ * не закончился бы.
+ */
+function topOf(start: Placed, users: Map<string, Placed[]>): Placed {
+  const visited = new Set<string>([`${start.relPath}::${start.name}`]);
+  let current = start;
+
+  for (;;) {
+    const above = (users.get(`${current.relPath}::${current.name}`) ?? []).filter(
+      (user) => !visited.has(`${user.relPath}::${user.name}`),
+    );
+    const next = above[0];
+    if (!next) return current;
+
+    visited.add(`${next.relPath}::${next.name}`);
+    current = next;
+  }
+}
+
+/** Узлы, с которых начинается переход, и их положение. */
+function acrossStarts(pages: CorpusPage[]): Placed[] {
+  return pages.slice(0, PAGE_LIMIT * 3).flatMap((page) =>
+    (page.nodes ?? [])
+      .filter((node) => leadsAcross(node))
+      .map((node) => ({ relPath: page.path, name: node.name })),
+  );
+}
+
+/**
+ * Корень от перехода: верх цепочки, предпочтительно с интерфейсной страницы.
+ *
+ * Интерфейс важнее потому, что вопрос начинается с кнопки: корень от сервера
+ * показал бы половину трассы — ту, где запрос уже принят.
+ */
+function rootFromBoundary(question: string, pages: CorpusPage[]): Placed[] {
+  const users = usersIndex(pages);
+  const wantsUi = UI_WORDS.some((word) => question.toLowerCase().includes(word));
+
+  const tops = acrossStarts(pages).map((start) => topOf(start, users));
+  const unique = new Map(tops.map((top) => [`${top.relPath}::${top.name}`, top]));
+
+  const ranked = [...unique.values()].sort(
+    (left, right) =>
+      Number(wantsUi && isUiPath(right.relPath)) - Number(wantsUi && isUiPath(left.relPath)) ||
+      relevance(right.name, undefined, question) - relevance(left.name, undefined, question),
+  );
+
+  return ranked.slice(0, 1);
+}
+
+/** Корень по словам вопроса: самая связанная сущность первых страниц. */
 function rootsForPage(page: CorpusPage, question: string): CallRoot[] {
   const scored = (page.nodes ?? [])
     .filter((node) => node.dependencies && node.dependencies.length > 0)
@@ -62,11 +157,14 @@ function rootsForPage(page: CorpusPage, question: string): CallRoot[] {
 /**
  * Корни трассы по вопросу и отобранному материалу.
  *
- * `pages` уже упорядочены поиском: первая — самая релевантная. Поэтому корни
- * берутся с первых страниц, а не со всего корпуса: трасса от случайной
- * страницы отвечает не на заданный вопрос.
+ * `pages` уже упорядочены поиском: первая — самая релевантная. Переход
+ * сильнее слов вопроса: он говорит, что исполнение действительно уходит
+ * в другой пакет. Если переходов нет, работает прежнее правило по словам.
  */
 export function resolveCallRoots(question: string, pages: CorpusPage[]): CallRoot[] {
+  const fromBoundary = rootFromBoundary(question, pages);
+  if (fromBoundary.length > 0) return fromBoundary;
+
   for (const page of pages.slice(0, PAGE_LIMIT)) {
     const roots = rootsForPage(page, question);
     if (roots.length > 0) return roots;
