@@ -19,7 +19,7 @@ import type { PipelineEdge, PipelineNode } from './events';
  */
 
 /** Что считается шагом работы. Остальное на граф не идёт. */
-const EXECUTABLE_KINDS = new Set(['функция', 'метод', 'класс']);
+const EXECUTABLE_KINDS = new Set(['функция', 'метод', 'класс', 'компонент']);
 
 /** Сколько узлов показывать: больше — уже не пайплайн, а карта проекта. */
 const MAX_NODES = 40;

@@ -87,7 +87,7 @@ function usersIndex(pages: CorpusPage[]): Map<string, Placed[]> {
  * посещённым: взаимные вызовы в проекте встречаются, и без этого обход
  * не закончился бы.
  */
-function topOf(start: Placed, users: Map<string, Placed[]>): Placed {
+function topOf(start: Placed, users: Map<string, Placed[]>, preferUi = false): Placed {
   const visited = new Set<string>([`${start.relPath}::${start.name}`]);
   let current = start;
 
@@ -95,7 +95,9 @@ function topOf(start: Placed, users: Map<string, Placed[]>): Placed {
     const above = (users.get(`${current.relPath}::${current.name}`) ?? []).filter(
       (user) => !visited.has(`${user.relPath}::${user.name}`),
     );
-    const next = above[0];
+    const next =
+      (preferUi ? above.find((user) => isUiPath(user.relPath)) : undefined) ??
+      (preferUi && isUiPath(current.relPath) ? undefined : above[0]);
     if (!next) return current;
 
     visited.add(`${next.relPath}::${next.name}`);
@@ -122,7 +124,7 @@ function rootFromBoundary(question: string, pages: CorpusPage[]): Placed[] {
   const users = usersIndex(pages);
   const wantsUi = UI_WORDS.some((word) => question.toLowerCase().includes(word));
 
-  const tops = acrossStarts(pages).map((start) => topOf(start, users));
+  const tops = acrossStarts(pages).map((start) => topOf(start, users, wantsUi));
   const unique = new Map(tops.map((top) => [`${top.relPath}::${top.name}`, top]));
 
   const ranked = [...unique.values()].sort(

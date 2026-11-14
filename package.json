@@ -14,6 +14,7 @@
     "yalc:remove": "yalc remove @cognidoc/core",
     "yalc:push": "yalc push packages/core",
     "generate:jsdoc": "auto-js-doc-gen generate --dir C:\\Users\\designexx\\Desktop\\first_project",
+    "apply:doc": "auto-js-doc-gen edit http://localhost:4455/build/582e7d9e-bca3-454c-8528-9f414a585756 --yes",
     "postgenerate:jsdoc": "npm run docs:index && npm run docs:serve",
     "docs:index": "npm run index --workspace @cognidoc/rag",
     "docs:serve": "npm run build --workspace @cognidoc/core && npm run build --workspace @cognidoc/cli && concurrently -n вики,фронт,core,cli -c magenta,cyan,green,yellow \"npm:docs:api\" \"npm:docs:web\" \"npm:docs:core\" \"npm:docs:cli\"",

@@ -1,38 +1,17 @@
 :root {
-  --bg: #fbfaf8;
-  --surface: #ffffff;
-  --border: #e6e2db;
-  --text: #22201d;
-  --muted: #6f6a62;
-  --accent: #9a5b2c;
-  --accent-soft: #f3e9e0;
-  --code-bg: #f3f1ed;
-  /*
-   * Цвета связей на графе. Отдельно от акцента, потому что их три и они
-   * должны различаться между собой, а не с интерфейсом: акцент один,
-   * а направлений у связи два.
-   */
-  --edge-outer: #4a6fa5;
-  --edge-incoming: #2f7a52;
+  --bg: #17161a;
+  --surface: #1e1d22;
+  --border: #312f37;
+  --text: #e8e5e0;
+  --muted: #9b958c;
+  --accent: #d99a63;
+  --accent-soft: #2c2520;
+  --code-bg: #26242b;
+  /* Те же смыслы, светлее: на тёмном фоне тёмно-синий не читается. */
+  --edge-outer: #7fa8d9;
+  --edge-incoming: #6cbb8e;
   --header-h: 52px;
-  color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #17161a;
-    --surface: #1e1d22;
-    --border: #312f37;
-    --text: #e8e5e0;
-    --muted: #9b958c;
-    --accent: #d99a63;
-    --accent-soft: #2c2520;
-    --code-bg: #26242b;
-    /* Те же смыслы, светлее: на тёмном фоне тёмно-синий не читается. */
-    --edge-outer: #7fa8d9;
-    --edge-incoming: #6cbb8e;
-    color-scheme: dark;
-  }
+  color-scheme: dark;
 }
 
 * {
@@ -931,6 +910,23 @@ pre {
   overflow: hidden;
   background: var(--surface);
 }
+
+.react-flow__controls {
+  border: 1px solid var(--border) !important;
+  background: var(--surface) !important;
+}
+
+.react-flow__controls-button {
+  border-bottom: 1px solid var(--border) !important;
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  fill: var(--text) !important;
+}
+
+.react-flow__controls-button:hover {
+  background: var(--code-bg) !important;
+}
+
 
 .cat__detail {
   position: sticky;
