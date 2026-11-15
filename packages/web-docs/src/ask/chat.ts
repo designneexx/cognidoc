@@ -51,6 +51,8 @@ export type CallFlowNode = {
   toLine: number;
   /** Строка объявления: сигнатуру видно, не открывая файл. */
   declaration?: string;
+  /** Описание сущности из документации для объяснения трассы. */
+  description?: string;
   /** Это точка входа, с которой начали обход. */
   root: boolean;
 };
@@ -79,6 +81,7 @@ export type CallFlowEvent = {
   roots: string[];
   /** Сколько связей не показано: обрыв по лимиту или неописанные сущности. */
   truncated: number;
+  explanation: string;
 };
 
 export type ChatEvent =

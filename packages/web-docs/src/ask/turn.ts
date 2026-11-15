@@ -62,6 +62,7 @@ export type AnswerCallFlow = {
   roots: string[];
   /** Сколько связей не показано: обрыв по лимиту или неописанные сущности. */
   truncated: number;
+  explanation: string;
 };
 
 /**

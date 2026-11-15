@@ -235,6 +235,7 @@ export function AskWiki() {
           edges: event.edges,
           roots: event.roots,
           truncated: event.truncated,
+          explanation: event.explanation
         };
         flushPipeline();
         return;

@@ -88,6 +88,8 @@ export type CallFlowNode = {
   toLine: number;
   /** Строка объявления: сигнатуру видно, не открывая файл. */
   declaration?: string;
+  /** Описание сущности из документации для объяснения трассы. */
+  description?: string;
   /** Это точка входа, с которой начали обход. */
   root: boolean;
 };
@@ -165,6 +167,8 @@ export type ChatEvent =
       roots: string[];
       /** Сколько связей не показано: обрыв по лимиту или неописанные сущности. */
       truncated: number;
+      /** Связное объяснение порядка работы, составленное по описаниям узлов. */
+      explanation: string;
     }
   /** Текст ответа. Один растущий поток, как в чате с моделью. */
   | { type: 'delta'; text: string; section?: number }

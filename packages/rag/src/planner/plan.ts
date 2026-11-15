@@ -1,4 +1,6 @@
 import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply';
+import { readFile } from 'node:fs/promises';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { RagConfig } from '../config';
 import type { CorpusSource } from '../corpus/load';
 import type { Llm } from '../llm';
@@ -291,11 +293,47 @@ function whyNoOperations(draft: Draft, material: Material, stop: string): string
   return reasons;
 }
 
+async function loadSelectedSources(
+  projectDir: string,
+  source: CorpusSource,
+  selection: FileSelection,
+): Promise<{ source: CorpusSource; missing: string[] }> {
+  const selected = new Set([...selection.edit, ...selection.read]);
+  const root = resolve(projectDir);
+  const missing: string[] = [];
+  const pages = [];
+
+  for (const page of source.pages) {
+    if (!selected.has(page.path)) {
+      pages.push(page);
+      continue;
+    }
+
+    const absolute = resolve(root, page.path);
+    const rel = relative(root, absolute);
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      missing.push(`${page.path}: путь выходит за пределы проекта`);
+      pages.push(page);
+      continue;
+    }
+
+    try {
+      pages.push({ ...page, raw: await readFile(absolute, 'utf8') });
+    } catch {
+      missing.push(`${page.path}: не удалось прочитать полный исходник с диска`);
+      pages.push(page);
+    }
+  }
+
+  return { source: { ...source, pages }, missing };
+}
+
 export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
   const selection = await chooseFiles(params);
-  const material = renderMaterial(params.source, selection, budgetOf(params), params.config);
+  const loaded = await loadSelectedSources(params.projectDir, params.source, selection);
+  const material = renderMaterial(loaded.source, selection, budgetOf(params), params.config);
 
-  const missing = [...selection.missing, ...material.missing];
+  const missing = [...selection.missing, ...loaded.missing, ...material.missing];
   if (selection.edit.length === 0) {
     missing.push('по оглавлению не нашлось файла, который нужно менять');
   }

@@ -217,12 +217,66 @@ export async function runChat(params: ChatParams): Promise<void> {
       });
 
       if (flow.edges.length > 0) {
+        const functionalKinds = new Set([
+          'класс',
+          'объект с методами',
+          'объект с функциями',
+        ]);
+        const functionalNodes = flow.nodes
+          .filter(
+            (node) =>
+              node.kind === 'function' || functionalKinds.has(node.rawKind.toLowerCase()),
+          )
+          .map((node) => ({
+            id: node.id,
+            name: node.name,
+            label: node.label?.trim() || node.name,
+          }));
+        const functionalNodeIds = new Set(functionalNodes.map((node) => node.id));
+        const callTree = {
+          nodes: functionalNodes,
+          edges: flow.edges.filter(
+            (edge) => functionalNodeIds.has(edge.source) && functionalNodeIds.has(edge.target),
+          ),
+          roots: flow.roots.filter((root) => functionalNodeIds.has(root)),
+        };
+
+        let explanation = '';
+        if (functionalNodes.length > 0) {
+          const sourceText = JSON.stringify(callTree, null, 2);
+          try {
+            explanation = await params.llm.complete({
+              model: params.config.answerModel,
+              messages: [
+                {
+                  role: 'system',
+                  content: [
+                    'Тебе будет предоставлено дерево вызовов, каждый узел содержит:',
+                    'label - краткое описание какой функционал выполняет узел;',
+                    'name - название узла в коде.',
+                    'Составь общую картину того, что произошло, учитывай также и само дерево - ',
+                    'что произошло пошагово за следующее событие:',
+                    questionState.question,
+                    '',
+                    'Не повторяй названия узлов, методов, функций, параметр, только восстанови что произошло за событие.',
+                    'Постарайся упростить текст перед ответом'
+                  ].join('\n'),
+                },
+                { role: 'user', content: sourceText },
+              ],
+            });
+          } catch {
+            explanation = sourceText;
+          }
+        }
+
         send({
           type: 'call-flow',
           nodes: flow.nodes,
           edges: flow.edges,
           roots: flow.roots,
           truncated: flow.truncated,
+          explanation,
         });
       }
     }

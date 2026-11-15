@@ -302,7 +302,14 @@ export function Bubble({
         система», дерево — «что выполняется по порядку». Показывать вместо
         одного другое значит отвечать не на тот вопрос.
       */}
-      {message.callFlow ? <CallTraceGraph flow={message.callFlow} /> : null}
+      {message.callFlow ? (
+        <>
+          <CallTraceGraph flow={message.callFlow} />
+          {message.callFlow.explanation ? (
+            <MarkdownView markdown={message.callFlow.explanation} />
+          ) : null}
+        </>
+      ) : null}
 
       {hasSections ? (
         <AnswerSections sections={message.sections ?? []} />
