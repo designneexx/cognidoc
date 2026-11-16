@@ -253,6 +253,7 @@ export async function startServer(projectDir: string, port: number): Promise<voi
     try {
       await wiki.chat(parsed.data.question, send, {
         ...(parsed.data.history ? { history: parsed.data.history } : {}),
+        mode: parsed.data.mode,
         isAlive: () => alive,
       });
     } catch (error) {

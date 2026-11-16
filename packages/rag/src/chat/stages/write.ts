@@ -66,6 +66,14 @@ const SYSTEM = [
   'Отвечай по-русски, markdown-ом.',
 ].join('\n');
 
+const SHORT_SYSTEM = [
+  'Ты — Вики, помощник по документации этого проекта.',
+  'Ответь прямо на вопрос, сухо и по делу, без вступления и воды.',
+  'Используй только предоставленные материалы; не додумывай отсутствующие факты.',
+  'Обычно достаточно одного-двух предложений. Не составляй разделы и списки, если без них можно ответить.',
+  'Ссылайся на источники, называя путь в обратных кавычках. Отвечай по-русски, markdown-ом.',
+].join('\n');
+
 const DETAILED_UNITS = 4;
 
 /**
@@ -215,6 +223,7 @@ export async function writeSingle(params: {
   history: ChatMessage[];
   llm: Llm;
   config: RagConfig;
+  mode?: 'full' | 'short';
   emit: Emit;
 }): Promise<{ truncated: string[]; text: string }> {
   params.emit({ type: 'stage', stage: 'write', note: 'Пишу ответ' });
@@ -238,7 +247,7 @@ export async function writeSingle(params: {
   }
 
   const messages: ChatMessage[] = [
-    { role: 'system', content: SYSTEM },
+    { role: 'system', content: params.mode === 'short' ? SHORT_SYSTEM : SYSTEM },
     ...params.history,
     {
       role: 'user',

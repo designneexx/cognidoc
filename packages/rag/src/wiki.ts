@@ -35,7 +35,7 @@ export type Wiki = {
   chat(
     question: string,
     emit: (event: ChatEvent) => void,
-    options?: { history?: ChatMessage[]; isAlive?: () => boolean },
+    options?: { history?: ChatMessage[]; isAlive?: () => boolean; mode?: 'short' | 'full' },
   ): Promise<void>;
   /**
    * Составить план правки: пошаговое руководство и, если удастся,
@@ -153,6 +153,7 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
         ...(semantic ? { semantic } : {}),
         ...(chatOptions?.history ? { history: chatOptions.history } : {}),
         ...(chatOptions?.isAlive ? { isAlive: chatOptions.isAlive } : {}),
+        ...(chatOptions?.mode ? {mode: chatOptions?.mode} : {})
       });
     },
 

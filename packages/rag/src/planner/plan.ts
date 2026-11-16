@@ -85,12 +85,43 @@ function maxTokensOf(config: RagConfig): number {
 async function chooseFiles(params: PlanParams): Promise<FileSelection> {
   params.emit?.({ type: 'stage', stage: 'select', note: 'Выбираю файлы, которые придётся менять' });
 
-  const selection = await selectFiles({
+  let selection = await selectFiles({
     task: params.task,
     source: params.source,
     llm: params.llm,
     config: params.config,
   });
+
+  const edit = new Set(selection.edit);
+  const read = new Set(selection.read);
+
+  while (selection.missing.length > 0) {
+    const next = await selectFiles({
+      task: `${params.task}\n\nПредыдущий отбор не нашёл:\n${selection.missing
+        .map((item) => `- ${item}`)
+        .join('\n')}\nВыбери дополнительные файлы, содержащие необходимые данные.`,
+      source: params.source,
+      llm: params.llm,
+      config: params.config,
+    });
+
+    let added = false;
+    for (const path of next.edit) {
+      if (!edit.has(path)) {
+        edit.add(path);
+        added = true;
+      }
+    }
+    for (const path of next.read) {
+      if (!read.has(path)) {
+        read.add(path);
+        added = true;
+      }
+    }
+
+    selection = { edit: [...edit], read: [...read], missing: next.missing };
+    if (selection.missing.length === 0 || !added) break;
+  }
 
   params.emit?.({
     type: 'selection',

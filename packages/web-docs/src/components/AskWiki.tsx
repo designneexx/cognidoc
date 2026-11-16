@@ -62,7 +62,7 @@ function withStage(process: Process, note: string): Process {
 
 export function AskWiki() {
   const [mode, setMode] = useState<Mode>('ask');
-  const [threads, setThreads] = useState<Record<Mode, Thread>>({ ask: [], plan: [] });
+  const [threads, setThreads] = useState<Record<Mode, Thread>>({ ask: [], plan: [], askShort: [] });
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(false);
   const [openProcess, setOpenProcess] = useState<number | null>(null);
@@ -314,7 +314,7 @@ export function AskWiki() {
       }
     };
 
-    return runChat(question, history, handle, controller.signal)
+    return runChat(question, history, handle, controller.signal, mode === 'askShort' ? 'short' : 'full')
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
         text = text || `⚠️ ${message}`;
@@ -505,6 +505,7 @@ export function AskWiki() {
         >
           <option value="ask">Спроси Вики</option>
           <option value="plan">Планировщик правок</option>
+          <option value="askShort">Спроси Вики (коротко)</option>
         </select>
       </label>
 

@@ -1,5 +1,7 @@
 import type { ChatRole } from './api';
 
+export type ChatMode = 'full' | 'short';
+
 /**
  * Клиент разговора.
  *
@@ -162,6 +164,7 @@ export async function runChat(
   history: readonly AskRequestMessage[],
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
+  mode: ChatMode = 'full',
 ): Promise<void> {
   let response: Response;
 
@@ -169,7 +172,7 @@ export async function runChat(
     response = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, history }),
+      body: JSON.stringify({ question, history, mode }),
       ...(signal ? { signal } : {}),
     });
   } catch (error) {

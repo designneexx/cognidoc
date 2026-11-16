@@ -33,6 +33,7 @@ import { createState, materialPages, type ChatState } from './state';
 export type ChatParams = {
   question: string;
   history?: ChatMessage[];
+  mode?: 'full' | 'short';
   source: CorpusSource;
   map: CorpusMap;
   llm: Llm;
@@ -281,7 +282,10 @@ export async function runChat(params: ChatParams): Promise<void> {
       }
     }
 
-    const shape = shapeOf(questionState, pages, params.config);
+    const shape =
+      params.mode === 'short'
+        ? { kind: 'single' as const, why: 'режим «Спроси Вики (коротко)» ограничивает ответ одним вызовом' }
+        : shapeOf(questionState, pages, params.config);
 
     if (shape.kind === 'single') {
       const result = await writeSingle({
@@ -291,6 +295,7 @@ export async function runChat(params: ChatParams): Promise<void> {
         history: historyMessages(params.history, params.config.historyTurns),
         llm: params.llm,
         config: params.config,
+        mode: params.mode,
         emit: send,
       });
 

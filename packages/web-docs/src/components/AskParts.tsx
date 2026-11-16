@@ -22,7 +22,7 @@ import { ProcessPanel } from './ProcessPanel';
  * сам, когда ответ не влезает в один вызов. Осталось то, что действительно
  * требует другого инструмента, — планировщик правок.
  */
-export type Mode = 'ask' | 'plan';
+export type Mode = 'ask' | 'plan' | 'askShort';
 
 export const EXAMPLES: Record<Mode, string[]> = {
   ask: [
@@ -31,16 +31,20 @@ export const EXAMPLES: Record<Mode, string[]> = {
     'Что произойдёт, если разбор одного файла провалится?',
   ],
   plan: [],
+  askShort: []
 };
 
 export const MODE_LABELS: Record<Mode, string> = {
   ask: 'Спроси Вики',
   plan: 'Планировщик правок',
+  askShort: 'Спроси Вики (коротко)'
 };
 
 export const MODE_PLACEHOLDERS: Record<Mode, string> = {
   ask: 'Вопрос о проекте',
   plan: 'Задача для планировщика',
+  askShort: 'Спроси Вики (коротко)'
+
 };
 
 /**
