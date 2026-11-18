@@ -122,6 +122,21 @@ export type Documentation = {
  */
 const DOCUMENTATION_URL = '/api/documentation';
 
+let SOURCE_ROOT: string | undefined;
+
+/** Формирует ссылку VS Code на исходник проекта и, если задана, строку. */
+export function sourceUrl(relPath: string, line?: number): string | undefined {
+  if (!SOURCE_ROOT) return undefined;
+
+  const root = SOURCE_ROOT.replace(/[\\/]+$/, '');
+  const fullPath = `${root}/${relPath}`.replace(/\\/g, '/');
+  const encodedPath = encodeURI(fullPath).replace(/#/g, '%23').replace(/\?/g, '%3F');
+  const vscodePath = encodedPath.startsWith('/') ? encodedPath : `/${encodedPath}`;
+
+  return `vscode://file${vscodePath}${line ? `:${line}` : ''}`;
+}
+
+
 /**
  * Документация. Появляется после `loadDocumentation()`; до этого —
  * `undefined`, и интерфейс честно показывает «не создана».
@@ -143,6 +158,15 @@ export function loadDocumentation(): Promise<void> {
     try {
       const response = await fetch(DOCUMENTATION_URL);
       if (!response.ok) return;
+
+      const sourceRoot = response.headers.get('X-Source-Root');
+      if (sourceRoot) {
+        try {
+          SOURCE_ROOT = decodeURIComponent(sourceRoot);
+        } catch {
+          SOURCE_ROOT = sourceRoot;
+        }
+      }
 
       DOC = (await response.json()) as Documentation;
     } catch {

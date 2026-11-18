@@ -1,3 +1,4 @@
+import type { CoreSettings } from '@cognidoc/contracts';
 import type { Provider } from './llm/provider';
 
 /**
@@ -132,22 +133,42 @@ export type ConfigOverrides = Partial<
   Pick<Config, 'dryRun' | 'useCache' | 'verbose' | 'tokenBudget' | 'concurrency'>
 >;
 
-export function loadConfig(overrides: ConfigOverrides = {}): Config {
-  const fast = env('LLM_MODEL_FAST') ?? env('OPENAI_MODEL') ?? FALLBACK_MODEL;
-  const heavy = env('LLM_MODEL_HEAVY') ?? fast;
+/** Настройка из конфига важнее окружения: файл проекта конкретнее машины. */
+function pick<T>(value: T | undefined, fallback: T): T {
+  return value === undefined ? fallback : value;
+}
+
+/**
+ * Собирает конфигурацию прогона.
+ *
+ * Три источника, и порядок между ними не случаен: конфиг проекта важнее
+ * окружения (он описывает именно этот проект, а .env — машину), окружение
+ * важнее встроенных значений, а `overrides` — флаги командной строки —
+ * важнее всего. Раньше конфига не было вовсе, поэтому пустой `settings`
+ * даёт ровно прежнее поведение, включая OpenAI по умолчанию.
+ */
+export function loadConfig(overrides: ConfigOverrides = {}, settings: CoreSettings = {}): Config {
+  const fast =
+    pick(settings.models?.fast, env('LLM_MODEL_FAST') ?? env('OPENAI_MODEL')) ?? FALLBACK_MODEL;
+  const heavy = pick(settings.models?.heavy, env('LLM_MODEL_HEAVY')) ?? fast;
 
   return {
     apiKey: env('OPEN_AI_API_KEY') ?? env('OPENAI_API_KEY') ?? '',
-    baseURL: env('OPEN_AI_BASE_URL') ?? env('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1',
+    baseURL:
+      pick(settings.baseURL, env('OPEN_AI_BASE_URL') ?? env('OPENAI_BASE_URL')) ??
+      'https://api.openai.com/v1',
     models: { fast, heavy },
 
-    concurrency: intEnv('COGNIDOC_CONCURRENCY', 4),
-    requestTimeoutMs: intEnv('COGNIDOC_TIMEOUT_MS', 120_000),
-    maxRetries: intEnv('COGNIDOC_MAX_RETRIES', 3),
+    concurrency: pick(settings.concurrency, intEnv('COGNIDOC_CONCURRENCY', 4)),
+    requestTimeoutMs: pick(settings.requestTimeoutMs, intEnv('COGNIDOC_TIMEOUT_MS', 120_000)),
+    maxRetries: pick(settings.maxRetries, intEnv('COGNIDOC_MAX_RETRIES', 3)),
 
-    maxFileChars: intEnv('COGNIDOC_MAX_FILE_CHARS', 24_000),
-    chunkChars: intEnv('COGNIDOC_CHUNK_CHARS', 12_000),
-    hardFileCharLimit: intEnv('COGNIDOC_HARD_FILE_LIMIT', 400_000),
+    maxFileChars: pick(settings.maxFileChars, intEnv('COGNIDOC_MAX_FILE_CHARS', 24_000)),
+    chunkChars: pick(settings.chunkChars, intEnv('COGNIDOC_CHUNK_CHARS', 12_000)),
+    hardFileCharLimit: pick(
+      settings.hardFileCharLimit,
+      intEnv('COGNIDOC_HARD_FILE_LIMIT', 400_000),
+    ),
 
     synthesisCharBudget: intEnv('COGNIDOC_SYNTHESIS_BUDGET', 1_800),
     synthesisTolerance: 1.25,
@@ -161,10 +182,10 @@ export function loadConfig(overrides: ConfigOverrides = {}): Config {
     verifyClaimLimit: intEnv('COGNIDOC_VERIFY_LIMIT', 40),
     maxClaimsPerComponent: intEnv('COGNIDOC_MAX_CLAIMS_PER_COMPONENT', 2),
 
-    tokenBudget: intEnv('COGNIDOC_TOKEN_BUDGET', 0),
+    tokenBudget: pick(settings.tokenBudget, intEnv('COGNIDOC_TOKEN_BUDGET', 0)),
 
     dryRun: false,
-    useCache: true,
+    useCache: pick(settings.useCache, true),
     verbose: false,
     ...overrides,
   };

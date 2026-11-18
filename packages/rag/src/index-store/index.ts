@@ -3,6 +3,7 @@ import type pg from 'pg';
 import type { CorpusPage } from '../corpus/types';
 import type { IndexStoreConfig } from './config';
 import { readActiveDocumentation, type StoredDocumentation } from './documentation';
+import { providedEmbedding } from './embeddingProvider';
 import { info } from './log';
 import { migrate } from './migrate';
 import { createPageSearcher, storeFor, type PageSearcher } from './retriever';
@@ -80,7 +81,10 @@ export type DocIndexOptions = {
 
 export function createDocIndex(config: IndexStoreConfig, options: DocIndexOptions = {}): DocIndex {
   const pool = createPool(config);
-  const embedding = options.embedding ?? createEmbedding(config);
+  // Свой поставщик из конфига важнее OpenAI по умолчанию, а готовый адаптер
+  // из тестов важнее обоих: он подставлен вызывающим явно.
+  const embedding =
+    options.embedding ?? providedEmbedding(config.embedding.provider) ?? createEmbedding(config);
 
   return {
     config,

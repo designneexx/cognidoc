@@ -1,3 +1,4 @@
+import type { RagSettings } from '@cognidoc/contracts';
 import dotenv from 'dotenv';
 import { join } from 'pathe';
 import { findProjectRoot } from './root';
@@ -99,6 +100,11 @@ function intEnv(name: string, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/** Значение из конфига важнее окружения: файл проекта конкретнее машины. */
+function pick<T>(value: T | undefined, fallback: T): T {
+  return value === undefined ? fallback : value;
+}
+
 /**
  * Модель по умолчанию согласована с базовым путём по умолчанию.
  *
@@ -110,32 +116,34 @@ function intEnv(name: string, fallback: number): number {
  */
 const FALLBACK_MODEL = 'gpt-6-luna';
 
-export function loadRagConfig(): RagConfig {
+export function loadRagConfig(settings: RagSettings = {}): RagConfig {
   const fast = env('LLM_MODEL_FAST') ?? env('OPENAI_MODEL') ?? FALLBACK_MODEL;
+  const heavy = env('LLM_MODEL_HEAVY') ?? fast;
+  const models = settings.models ?? {};
 
   return {
     apiKey: env('OPEN_AI_API_KEY') ?? env('OPENAI_API_KEY') ?? '',
     // RAG_BASE_URL отделяет Вики от генерации: у них может быть разный
     // поставщик, и тогда общий OPEN_AI_BASE_URL ведёт один из двух не туда.
     baseURL:
-      env('RAG_BASE_URL') ??
-      env('OPEN_AI_BASE_URL') ??
-      env('OPENAI_BASE_URL') ??
-      'https://api.openai.com/v1',
-    routerModel: env('RAG_ROUTER_MODEL') ?? fast,
-    answerModel: env('RAG_ANSWER_MODEL') ?? env('LLM_MODEL_HEAVY') ?? fast,
-    heavyModel: env('RAG_HEAVY_MODEL') ?? env('LLM_MODEL_HEAVY') ?? fast,
+      pick(
+        settings.baseURL,
+        env('RAG_BASE_URL') ?? env('OPEN_AI_BASE_URL') ?? env('OPENAI_BASE_URL'),
+      ) ?? 'https://api.openai.com/v1',
+    routerModel: models.router ?? env('RAG_ROUTER_MODEL') ?? fast,
+    answerModel: models.answer ?? env('RAG_ANSWER_MODEL') ?? heavy,
+    heavyModel: models.heavy ?? env('RAG_HEAVY_MODEL') ?? heavy,
 
-    maxPages: intEnv('RAG_MAX_PAGES', 6),
+    maxPages: pick(settings.maxPages, intEnv('RAG_MAX_PAGES', 10)),
     /**
      * Бюджет контекста в символах. Конечный по умолчанию: при Infinity бюджет
      * в планировщике становился бесконечным, и обрезка исходников не работала
      * вовсе — модель получала первый файл целиком и ничего больше.
      */
-    contextCharBudget: intEnv('RAG_CONTEXT_CHARS', 96_000),
+    contextCharBudget: pick(settings.contextCharBudget, intEnv('RAG_CONTEXT_CHARS', 1_000_000)),
     historyTurns: intEnv('RAG_HISTORY_TURNS', 4),
-    maxUnitChars: intEnv('RAG_MAX_UNIT_CHARS', 24_000),
-    fastContextChars: intEnv('RAG_FAST_CONTEXT_CHARS', 28_000),
+    maxUnitChars: intEnv('RAG_MAX_UNIT_CHARS', 48_000),
+    fastContextChars: pick(settings.fastContextChars, intEnv('RAG_FAST_CONTEXT_CHARS', 28_000)),
 
     /** Сколько возможностей показывать планировщику: карта, а не перечень. */
     mapCapabilities: intEnv('RAG_MAP_CAPABILITIES', 40),
@@ -143,16 +151,16 @@ export function loadRagConfig(): RagConfig {
     deepUnitsPerSection: intEnv('RAG_DEEP_UNITS', 5),
     /** Какой объём вопроса считать «длинным» и сжимать до плана. */
     deepQuestionChars: intEnv('RAG_DEEP_QUESTION_CHARS', 12_000),
-    planPages: intEnv('RAG_PLAN_PAGES', 8),
+    planPages: intEnv('RAG_PLAN_PAGES', 12),
     planChunkChars: intEnv('RAG_PLAN_CHUNK_CHARS', 22_000),
     planOverlapLines: intEnv('RAG_PLAN_OVERLAP', 10),
-    planMaxFragments: intEnv('RAG_PLAN_MAX_FRAGMENTS', 12),
+    planMaxFragments: intEnv('RAG_PLAN_MAX_FRAGMENTS', 28),
     outputCharBudget: intEnv('RAG_OUTPUT_CHARS', 26_000),
 
-    maxRounds: Math.max(1, intEnv('RAG_MAX_ROUNDS', 2)),
+    maxRounds: Math.max(1, pick(settings.maxRounds, intEnv('RAG_MAX_ROUNDS', 2))),
     gateBriefs: intEnv('RAG_GATE_BRIEFS', 12),
     sectionsMinPages: intEnv('RAG_SECTIONS_MIN_PAGES', 4),
 
-    requestTimeoutMs: intEnv('RAG_TIMEOUT_MS', 120_000),
+    requestTimeoutMs: pick(settings.requestTimeoutMs, intEnv('RAG_TIMEOUT_MS', 120_000)),
   };
 }

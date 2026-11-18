@@ -1,4 +1,6 @@
 import { relative, resolve, sep } from 'node:path';
+import { loadProjectConfig } from '@cognidoc/config';
+import type { ProjectSettings } from '@cognidoc/contracts';
 import { type ConfigOverrides } from '@cognidoc/core';
 import { watch as watchFiles } from 'chokidar';
 import { Command } from 'commander';
@@ -39,6 +41,7 @@ philosophy-doc-gen — представление о проекте, соста�
 
 type GenerateOptions = {
   dir?: string;
+  config?: string;
   dry?: boolean;
   cache?: boolean;
   budget?: string;
@@ -46,7 +49,13 @@ type GenerateOptions = {
   verbose?: boolean;
 };
 
-type GenerateArgs = { targetDir: string; overrides: ConfigOverrides; help: boolean };
+type GenerateArgs = {
+  targetDir: string;
+  overrides: ConfigOverrides;
+  help: boolean;
+  /** Настройки из конфига проекта; пусто — конфига нет. */
+  settings?: ProjectSettings;
+};
 
 type Handlers = {
   generate: (args: GenerateArgs) => Promise<void>;
@@ -56,6 +65,7 @@ type Handlers = {
 function addGenerateOptions(command: Command): Command {
   return command
     .option('--dir <каталог>', 'проект для разбора (по умолчанию текущий каталог)')
+    .option('-c, --config <файл>', 'файл конфигурации cognidoc.config.*')
     .option('--dry', 'прогнать конвейер на заглушках, без обращений к модели')
     .option('--no-cache', 'игнорировать кэш ответов')
     .option('--budget <N>', 'потолок в токенах на прогон (0 — без ограничения)')
@@ -63,7 +73,18 @@ function addGenerateOptions(command: Command): Command {
     .option('-v, --verbose', 'подробный след работы');
 }
 
-function generateArgs(targetDir: string | undefined, options: GenerateOptions): GenerateArgs {
+/**
+ * Собирает аргументы прогона, догружая конфигурацию проекта.
+ *
+ * Каталог выбирается в таком порядке: `--dir`, позиционный аргумент,
+ * `projectDir` из конфига, cwd. Конфиг при этом ищется от того каталога,
+ * который известен до его загрузки: явный `--dir` важнее, иначе запуск
+ * `generate --dir ../other` читал бы конфиг текущего каталога.
+ */
+async function generateArgs(
+  targetDir: string | undefined,
+  options: GenerateOptions,
+): Promise<GenerateArgs> {
   if (options.dir === '') throw new Error('--dir требует путь к каталогу');
 
   const overrides: ConfigOverrides = {};
@@ -76,7 +97,25 @@ function generateArgs(targetDir: string | undefined, options: GenerateOptions): 
     overrides.concurrency = Number.parseInt(options.concurrency, 10) || 4;
   }
 
-  return { targetDir: options.dir || targetDir || process.cwd(), overrides, help: false };
+  const start = options.dir || targetDir || process.cwd();
+  const { settings } = await loadProjectConfig({
+    ...(options.config ? { explicit: options.config } : {}),
+    start,
+  });
+
+  /**
+   * Порядок важен: `projectDir` из конфига заполняет пустое место, но не
+   * перебивает явно выбранный каталог. Конфиг описывает проект, а `--dir`
+   * говорит, что человек сейчас смотрит в другое место.
+   */
+  const resolvedDir = options.dir || targetDir || settings.projectDir || process.cwd();
+
+  return {
+    targetDir: resolvedDir,
+    overrides,
+    help: false,
+    ...(Object.keys(settings).length > 0 ? { settings } : {}),
+  };
 }
 
 function shouldIgnoreWatchPath(rootDir: string, path: string): boolean {
@@ -207,7 +246,7 @@ export function createProgram(handlers: Handlers): Command {
       program.outputHelp();
       return;
     }
-    await handlers.generate(generateArgs(targetDir, options));
+    await handlers.generate(await generateArgs(targetDir, options));
   });
 
   const generate = program
@@ -219,11 +258,19 @@ export function createProgram(handlers: Handlers): Command {
     // Опции до команды принадлежат корневой команде, после неё — generate.
     const rootOptions = program.opts<GenerateOptions>();
     const merged: GenerateOptions = {};
-    for (const key of ['dir', 'dry', 'cache', 'budget', 'concurrency', 'verbose'] as const) {
+    for (const key of [
+      'dir',
+      'config',
+      'dry',
+      'cache',
+      'budget',
+      'concurrency',
+      'verbose',
+    ] as const) {
       const value = generate.getOptionValueSource(key) === 'cli' ? options[key] : rootOptions[key];
       if (value !== undefined) Object.assign(merged, { [key]: value });
     }
-    await handlers.generate(generateArgs(targetDir, merged));
+    await handlers.generate(await generateArgs(targetDir, merged));
   });
 
   const watch = program
@@ -232,7 +279,7 @@ export function createProgram(handlers: Handlers): Command {
     .argument('[каталог]', 'проект для разбора');
   addGenerateOptions(watch);
   watch.action(async (targetDir: string | undefined, options: GenerateOptions) => {
-    await watchProject(generateArgs(targetDir, options), handlers.generate);
+    await watchProject(await generateArgs(targetDir, options), handlers.generate);
   });
 
   program

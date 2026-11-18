@@ -7,12 +7,15 @@ import { createRagPorts } from './ports';
 async function main(): Promise<void> {
   const program = createProgram({
     generate: async (args) => {
-      // Создаём RAG-порты, если база настроена
-      const ragPorts = await createRagPorts(args.targetDir);
+      // Создаём RAG-порты, если база настроена — в окружении или в конфиге.
+      const ragPorts = await createRagPorts(args.targetDir, args.settings?.rag ?? {});
 
       await run({
-        ...args,
+        targetDir: args.targetDir,
+        overrides: args.overrides,
+        help: args.help,
         ports: ragPorts?.ports,
+        ...(args.settings?.core ? { settings: args.settings.core } : {}),
       });
 
       // После генерации закрываем соединение с базой

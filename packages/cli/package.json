@@ -38,6 +38,7 @@
   ],
   "dependencies": {
     "@cognidoc/apply": "^0.1.0",
+    "@cognidoc/config": "^0.1.0",
     "@cognidoc/contracts": "^0.1.0",
     "@cognidoc/core": "^0.1.0",
     "@cognidoc/rag": "^0.1.0",

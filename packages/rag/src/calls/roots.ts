@@ -107,11 +107,13 @@ function topOf(start: Placed, users: Map<string, Placed[]>, preferUi = false): P
 
 /** Узлы, с которых начинается переход, и их положение. */
 function acrossStarts(pages: CorpusPage[]): Placed[] {
-  return pages.slice(0, PAGE_LIMIT * 3).flatMap((page) =>
-    (page.nodes ?? [])
-      .filter((node) => leadsAcross(node))
-      .map((node) => ({ relPath: page.path, name: node.name })),
-  );
+  return pages
+    .slice(0, PAGE_LIMIT * 3)
+    .flatMap((page) =>
+      (page.nodes ?? [])
+        .filter((node) => leadsAcross(node))
+        .map((node) => ({ relPath: page.path, name: node.name })),
+    );
 }
 
 /**

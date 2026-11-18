@@ -1,5 +1,6 @@
 {
   "packages": [
+    "packages/config",
     "packages/contracts",
     "packages/core",
     "packages/cli",

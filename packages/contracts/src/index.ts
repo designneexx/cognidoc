@@ -2,6 +2,16 @@
 // не разрешится у потребителя с `moduleResolution: NodeNext`.
 export type { CachedResponse, ResponseCache } from './cache.js';
 export type {
+  ChatMessage,
+  ChatProvider,
+  ChatRequest,
+  ChatResponse,
+  ChatRole,
+  ChatStopReason,
+} from './chat.js';
+export type { EmbeddingProvider } from './embedding.js';
+export type { CoreSettings, LoadedConfig, ProjectSettings, RagSettings } from './settings.js';
+export type {
   FileCategory,
   FileClassification,
   FileSource,

@@ -15,7 +15,16 @@ function node(overrides: Partial<RawNode> & { name: string; relPath: string }): 
 }
 
 function page(path: string, nodes: RawNode[]): CorpusPage {
-  return { path, title: path, summary: '', text: '', brief: '', nodes, capabilities: [], kind: 'page' };
+  return {
+    path,
+    title: path,
+    summary: '',
+    text: '',
+    brief: '',
+    nodes,
+    capabilities: [],
+    kind: 'page',
+  };
 }
 
 const boundary = {
@@ -65,7 +74,11 @@ describe('корень трассы', () => {
   it('без перехода работает прежнее правило по словам', () => {
     const plain = [
       page('web/chat.ts', [
-        node({ name: 'runChat', relPath: 'web/chat.ts', dependencies: [relation('drain', 'web/chat.ts')] }),
+        node({
+          name: 'runChat',
+          relPath: 'web/chat.ts',
+          dependencies: [relation('drain', 'web/chat.ts')],
+        }),
         node({ name: 'drain', relPath: 'web/chat.ts' }),
       ]),
     ];
@@ -78,11 +91,13 @@ describe('корень трассы', () => {
 
   it('не зацикливается на взаимных ссылках', () => {
     const cyclic = [
-      page('a.ts', [
-        node({ name: 'a', relPath: 'a.ts', dependencies: [relation('b', 'b.ts')] }),
-      ]),
+      page('a.ts', [node({ name: 'a', relPath: 'a.ts', dependencies: [relation('b', 'b.ts')] })]),
       page('b.ts', [
-        node({ name: 'b', relPath: 'b.ts', dependencies: [relation('a', 'a.ts'), relation('srv', 's.ts', true)] }),
+        node({
+          name: 'b',
+          relPath: 'b.ts',
+          dependencies: [relation('a', 'a.ts'), relation('srv', 's.ts', true)],
+        }),
       ]),
       page('s.ts', [node({ name: 'srv', relPath: 's.ts' })]),
     ];

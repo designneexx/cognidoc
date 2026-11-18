@@ -1,3 +1,9 @@
+import type {
+  ChatMessage as PortMessage,
+  ChatProvider,
+  ChatRequest,
+  ChatStopReason,
+} from '@cognidoc/contracts';
 import OpenAI from 'openai';
 import type { RagConfig } from './config';
 
@@ -96,7 +102,58 @@ const explainingFetch: typeof fetch = async (input, init) => {
   });
 };
 
-export function createLlm(config: RagConfig): Llm {
+/**
+ * Адаптер пользовательского провайдера к внутреннему `Llm`.
+ *
+ * Разница только в форме: снаружи сообщения и потолок ответа, внутри — те же
+ * сообщения и `stop`. Провайдер, не умеющий поток, не отказ: текст придёт
+ * одним куском, и разговор останется работоспособным.
+ */
+function adapterOf(provider: ChatProvider): Llm {
+  const requestOf = (params: CompleteParams): ChatRequest => ({
+    model: params.model,
+    messages: params.messages.map((message): PortMessage => ({
+      role: message.role,
+      content: message.content,
+    })),
+    ...(params.json === undefined ? {} : { json: params.json }),
+    ...(params.maxTokens === undefined ? {} : { maxTokens: params.maxTokens }),
+  });
+
+  const stopOf = (stop: ChatStopReason | undefined): StopReason => stop ?? 'stop';
+
+  return {
+    async complete(params): Promise<string> {
+      return (await provider.complete(requestOf(params))).text;
+    },
+
+    async completeFull(params): Promise<CompleteResult> {
+      const response = await provider.complete(requestOf(params));
+
+      return { text: response.text, stop: stopOf(response.stop) };
+    },
+
+    async stream(params, onDelta): Promise<CompleteResult> {
+      if (!provider.stream) {
+        // Не поток, но и не тупик: ответ отдаётся целиком одним куском.
+        const response = await provider.complete(requestOf(params));
+        if (response.text) onDelta(response.text);
+
+        return { text: response.text, stop: stopOf(response.stop) };
+      }
+
+      const response = await provider.stream(requestOf(params), onDelta);
+
+      return { text: response.text, stop: stopOf(response.stop) };
+    },
+  };
+}
+
+export function createLlm(config: RagConfig, custom?: ChatProvider): Llm {
+  // Свой провайдер работает от своего ключа: требовать OPEN_AI_API_KEY от
+  // того, кто ходит не в OpenAI, значит заставлять его завести фиктивный ключ.
+  if (custom) return adapterOf(custom);
+
   if (!config.apiKey) {
     throw new Error('Не задан OPEN_AI_API_KEY — «Спроси Вики» без ключа работать не может.');
   }

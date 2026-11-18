@@ -24,15 +24,7 @@ import { ProcessPanel } from './ProcessPanel';
  */
 export type Mode = 'ask' | 'plan' | 'askShort';
 
-export const EXAMPLES: Record<Mode, string[]> = {
-  ask: [
-    'Как запустить генерацию документации в этом проекте?',
-    'Как система защищается от того, что модель выдумает факт?',
-    'Что произойдёт, если разбор одного файла провалится?',
-  ],
-  plan: [],
-  askShort: []
-};
+export type AskExamples = readonly string[];
 
 export const MODE_LABELS: Record<Mode, string> = {
   ask: 'Спроси Вики',
@@ -334,10 +326,12 @@ export function Intro({
   mode,
   onPick,
   pending,
+  examples,
 }: {
   mode: Mode;
   onPick: (question: string) => void;
   pending: boolean;
+  examples: AskExamples;
 }) {
   if (mode === 'plan') {
     return (
@@ -353,7 +347,7 @@ export function Intro({
         разделы сам — переключать режим не нужно.
       </p>
       <ul className="ask__examples">
-        {EXAMPLES[mode].map((example) => (
+        {examples.map((example) => (
           <li key={example}>
             <button type="button" disabled={pending} onClick={() => onPick(example)}>
               {example}

@@ -1,4 +1,4 @@
-import type { CorePorts } from '@cognidoc/contracts';
+import type { CorePorts, RagSettings } from '@cognidoc/contracts';
 import { createDocIndex, loadIndexStoreConfig, type DocIndex } from '@cognidoc/rag';
 import { createRagOutputSink } from './ragOutputSink';
 import { createRagSearchProvider } from './ragSearchProvider';
@@ -16,13 +16,19 @@ export type RagPortsResult = {
  * из базы доходит до вопросов через поиск: найденное становится материалом
  * встроенного Разрешителя, и его ссылки проверяются как обычно.
  *
- * Без `COGNIDOC_DATABASE_URL` возвращает `undefined`: ядро работает с файлами.
+ * Без адреса базы — в окружении или в конфиге проекта — возвращает
+ * `undefined`: ядро работает с файлами.
  */
-export async function createRagPorts(projectDir: string): Promise<RagPortsResult | undefined> {
+export async function createRagPorts(
+  projectDir: string,
+  settings: RagSettings = {},
+): Promise<RagPortsResult | undefined> {
   try {
-    const storeConfig = loadIndexStoreConfig(projectDir);
+    const storeConfig = loadIndexStoreConfig(projectDir, process.env, settings);
     if (!storeConfig) {
-      process.stderr.write('[ports] COGNIDOC_DATABASE_URL не задан — работаем без базы\n');
+      process.stderr.write(
+        '[ports] база не настроена (COGNIDOC_DATABASE_URL или rag.database.url) — работаем без неё\n',
+      );
       return undefined;
     }
 

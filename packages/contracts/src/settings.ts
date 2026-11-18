@@ -1,0 +1,77 @@
+import type { ChatProvider } from './chat.js';
+import type { EmbeddingProvider } from './embedding.js';
+import type { LlmProvider } from './llm.js';
+
+/**
+ * Что проект может задать о себе в `cognidoc.config.*`.
+ *
+ * Это не копия внутренних конфигураций пакетов. Ядро (`Config`) и Вики
+ * (`RagConfig`) содержат десятки тонких настроек конвейера, и выносить их все
+ * наружу значило бы обещать стабильность тому, что меняется вместе с кодом.
+ * Здесь только то, что действительно принадлежит проекту: каким провайдером
+ * считать, какие модели, какой каталог читать, какую базу использовать.
+ *
+ * Секретов здесь нет намеренно. Ключи остаются в окружении: конфиг лежит
+ * в репозитории и попадает в историю, а .env — нет.
+ */
+
+export type CoreSettings = {
+  /** Классы моделей: `fast` — извлечение по файлу, `heavy` — синтез и письмо. */
+  models?: { fast?: string; heavy?: string };
+  /** Адрес OpenAI-совместимого эндпоинта. Ключ берётся из OPEN_AI_API_KEY. */
+  baseURL?: string;
+  /** Свой транспорт к модели. Заменяет обращение к OpenAI целиком. */
+  llm?: LlmProvider;
+  concurrency?: number;
+  /** Потолок токенов на прогон, 0 — без ограничения. */
+  tokenBudget?: number;
+  maxFileChars?: number;
+  chunkChars?: number;
+  hardFileCharLimit?: number;
+  requestTimeoutMs?: number;
+  maxRetries?: number;
+  /** Ложь — не читать и не писать кэш ответов. */
+  useCache?: boolean;
+};
+
+export type RagSettings = {
+  /** Модели разговора: маршрутизатор, ответчик и углублённый разбор. */
+  models?: { router?: string; answer?: string; heavy?: string };
+  baseURL?: string;
+  /** Свой транспорт диалога. Заменяет OpenAI-клиент Вики целиком. */
+  provider?: ChatProvider;
+  /** Своя модель эмбеддингов. Заменяет OpenAIEmbedding целиком. */
+  embedding?: EmbeddingProvider;
+  database?: {
+    /** Строка подключения PostgreSQL. Без неё индекс выключен. */
+    url?: string;
+    projectId?: string;
+    chunkSize?: number;
+    chunkOverlap?: number;
+    topK?: number;
+    connectionTimeoutMs?: number;
+    generationTtlMs?: number;
+  };
+  maxPages?: number;
+  contextCharBudget?: number;
+  fastContextChars?: number;
+  maxRounds?: number;
+  requestTimeoutMs?: number;
+};
+
+export type ProjectSettings = {
+  /**
+   * Каталог проекта для разбора. Относительный путь считается от каталога
+   * самого конфига, а не от cwd: `--dir` из чужого каталога иначе читал бы
+   * не тот проект, который описан рядом с конфигом.
+   */
+  projectDir?: string;
+  core?: CoreSettings;
+  rag?: RagSettings;
+};
+
+/** Конфиг вместе с тем, откуда он взят. `path` пуст, когда конфига нет. */
+export type LoadedConfig = {
+  path: string | undefined;
+  settings: ProjectSettings;
+};

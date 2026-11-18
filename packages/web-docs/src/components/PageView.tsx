@@ -6,6 +6,7 @@ import {
   kindLabel,
   nodeAnchor,
   routeOf,
+  sourceUrl,
   type DocClaim,
   type DocNeighbour,
   type DocNode,
@@ -63,9 +64,18 @@ function Claims({ items }: { items: DocClaim[] }) {
         <li key={claim.statement}>
           {claim.statement}
           <span className="claims__where">
-            {claim.evidence
-              .map((item) => `${item.relPath}:${item.fromLine}–${item.toLine}`)
-              .join(', ')}
+            {claim.evidence.map((item, index) => (
+              <span key={`${item.relPath}:${item.fromLine}:${index}`}>
+                {index > 0 ? ', ' : ''}
+                {sourceUrl(item.relPath, item.fromLine) ? (
+                  <a href={sourceUrl(item.relPath, item.fromLine)}>
+                    {item.relPath}:{item.fromLine}–{item.toLine}
+                  </a>
+                ) : (
+                  `${item.relPath}:${item.fromLine}–${item.toLine}`
+                )}
+              </span>
+            ))}
           </span>
         </li>
       ))}
@@ -84,7 +94,13 @@ function Node({ node }: { node: DocNode }) {
         {node.name}
         <span className="node__kind">{node.kind}</span>
         <span className="node__lines">
-          {node.relPath}:{node.fromLine}–{node.toLine}
+          {sourceUrl(node.relPath, node.fromLine) ? (
+            <a href={sourceUrl(node.relPath, node.fromLine)}>
+              {node.relPath}:{node.fromLine}–{node.toLine}
+            </a>
+          ) : (
+            <>{node.relPath}:{node.fromLine}–{node.toLine}</>
+          )}
         </span>
       </h3>
 
@@ -116,7 +132,11 @@ function Header({ page }: { page: DocPage }) {
   return (
     <header className="page__head">
       <h1>{page.title}</h1>
-      <p className="page__path">{page.relPath}</p>
+      <p className="page__path">
+        {sourceUrl(page.relPath) ? (
+          <a href={sourceUrl(page.relPath)}>{page.relPath}</a>
+        ) : page.relPath}
+      </p>
       <p className="page__facts">
         {page.groups.map((group) => (
           <Link key={group} to={categoryRoute(group)} className="page__group">

@@ -1,8 +1,15 @@
+import type { RagSettings } from '@cognidoc/contracts';
 import type { ChatEvent } from './chat/events';
 import { runChat } from './chat/session';
 import type { SemanticSearch } from './chat/stages/search';
 import { loadRagConfig, type RagConfig } from './config';
-import { corpusOf, parseDocumentation, renderInventory, type CorpusSource } from './corpus/load';
+import {
+  corpusOf,
+  parseDocumentation,
+  renderCatalog,
+  renderInventory,
+  type CorpusSource,
+} from './corpus/load';
 import {
   createDocIndex,
   loadIndexStoreConfig,
@@ -50,6 +57,7 @@ export type Wiki = {
   index(): DocIndex;
   /** Документация активного поколения — для фронта, в том виде, как её пишет ядро. */
   documentation(): Promise<StoredDocumentation | undefined>;
+  suggestions(): Promise<string[]>;
 };
 
 export type WikiOptions = {
@@ -57,6 +65,11 @@ export type WikiOptions = {
   llm?: Llm;
   /** Готовый индекс: тесты и MCP передают свой, чтобы не поднимать второй пул. */
   index?: DocIndex;
+  /**
+   * Настройки из `cognidoc.config.*`: модели, транспорт диалога, база
+   * и поставщик векторов. Пусто — работает окружение, как прежде.
+   */
+  settings?: RagSettings;
 };
 
 /**
@@ -101,10 +114,14 @@ function semanticOf(index: DocIndex | undefined): SemanticSearch | undefined {
  * Без `COGNIDOC_DATABASE_URL` сервису не по чему отвечать, и сказать об этом
  * при старте честнее, чем подниматься с пустым корпусом.
  */
-async function openIndex(projectDir: string, given: DocIndex | undefined): Promise<DocIndex> {
+async function openIndex(
+  projectDir: string,
+  given: DocIndex | undefined,
+  settings: RagSettings,
+): Promise<DocIndex> {
   if (given) return given;
 
-  const storeConfig = loadIndexStoreConfig(projectDir);
+  const storeConfig = loadIndexStoreConfig(projectDir, process.env, settings);
   if (!storeConfig) {
     throw new Error(
       'Не задан COGNIDOC_DATABASE_URL: документация хранится в PostgreSQL, без базы отвечать не по чему.',
@@ -130,12 +147,61 @@ async function loadKnowledge(
 const NOT_GENERATED =
   'Документации в базе нет: выполни генерацию или импорт (`npm run docs:index`).';
 
+async function suggestionsFor(
+  source: CorpusSource,
+  llm: Llm,
+  config: RagConfig,
+): Promise<string[]> {
+  const fallback = source.pages
+    .filter((page) => page.kind === 'category')
+    .slice(0, 3)
+    .map((page) => `Что в проекте отвечает за «${page.title}»?`);
+
+  if (source.pages.length === 0) return [];
+
+  try {
+    const catalog = renderCatalog(source.pages).slice(0, 20_000);
+    const text = await llm.complete({
+      model: config.routerModel,
+      json: true,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'Составь ровно три коротких вопроса-подсказки для раздела «Спроси Вики».',
+            'Вопросы должны быть разными, конкретными и отвечаться по предоставленному каталогу документации.',
+            'Не придумывай названия компонентов и факты. Верни JSON вида {"questions":["...","...","..."]}.',
+          ].join('\n'),
+        },
+        { role: 'user', content: catalog },
+      ],
+    });
+    const parsed = JSON.parse(text) as { questions?: unknown };
+    const questions = Array.isArray(parsed.questions)
+      ? [
+          ...new Set(
+            parsed.questions
+              .filter((item): item is string => typeof item === 'string')
+              .map((item) => item.trim())
+              .filter(Boolean),
+          ),
+        ].slice(0, 3)
+      : [];
+
+    return questions.length === 3 ? questions : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export async function createWiki(projectDir: string, options: WikiOptions = {}): Promise<Wiki> {
-  const resolved = options.config ?? loadRagConfig();
-  const llm: Llm = options.llm ?? createLlm(resolved);
-  const index = await openIndex(projectDir, options.index);
+  const settings: RagSettings = options.settings ?? {};
+  const resolved = options.config ?? loadRagConfig(settings);
+  const llm: Llm = options.llm ?? createLlm(resolved, settings.provider);
+  const index = await openIndex(projectDir, options.index, settings);
   const semantic = semanticOf(index);
   let knowledge = await loadKnowledge(index, projectDir);
+  let suggestions: Promise<string[]> | undefined;
 
   return {
     async chat(question, emit, chatOptions): Promise<void> {
@@ -153,7 +219,7 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
         ...(semantic ? { semantic } : {}),
         ...(chatOptions?.history ? { history: chatOptions.history } : {}),
         ...(chatOptions?.isAlive ? { isAlive: chatOptions.isAlive } : {}),
-        ...(chatOptions?.mode ? {mode: chatOptions?.mode} : {})
+        ...(chatOptions?.mode ? { mode: chatOptions?.mode } : {}),
       });
     },
 
@@ -175,11 +241,16 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
 
     async reload(): Promise<number> {
       knowledge = await loadKnowledge(index, projectDir);
+      suggestions = undefined;
       index.searcher.invalidate();
       return knowledge.source.pages.length;
     },
 
     size: (): number => knowledge.source.pages.length,
+    suggestions: (): Promise<string[]> => {
+      suggestions ??= suggestionsFor(knowledge.source, llm, resolved);
+      return suggestions;
+    },
     index: (): DocIndex => index,
     documentation: (): Promise<StoredDocumentation | undefined> => index.documentation(),
   };

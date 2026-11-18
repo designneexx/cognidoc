@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@cognidoc/apply": "^0.1.0",
+    "@cognidoc/config": "^0.1.0",
     "@llamaindex/openai": "^0.4.20",
     "@llamaindex/postgres": "^0.0.65",
     "commander": "^12.1.0",

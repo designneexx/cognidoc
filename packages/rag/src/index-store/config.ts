@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { EmbeddingProvider, RagSettings } from '@cognidoc/contracts';
 import { resolve } from 'pathe';
 import { z } from 'zod';
 
@@ -31,9 +32,18 @@ const DEFAULT_CONNECTION_TIMEOUT_MS = 30_000;
 export type EmbeddingConfig = {
   model: string;
   dimensions: number;
+  /** Ключ OpenAI. Пуст, когда векторы считает свой провайдер. */
   apiKey: string;
   /** Адрес, совместимый с OpenAI. Не задан — SDK берёт свой. */
   baseURL: string | undefined;
+  /**
+   * Свой поставщик векторов вместо OpenAI.
+   *
+   * Живёт здесь, а не в настройках индекса, потому что дальше не расходится:
+   * `createDocIndex` создаёт эмбеддинг ровно из этого поля, и второй путь
+   * подключения провайдера означал бы, что один из них разойдётся.
+   */
+  provider?: EmbeddingProvider;
 };
 
 export type IndexStoreConfig = {
@@ -103,32 +113,42 @@ export function tableFor(dimensions: number): string {
 /**
  * Читает конфигурацию. `undefined` — база не настроена: вызывающий решает,
  * откатиться на лексический поиск или сказать об этом явно.
+ *
+ * Значения из конфига проекта (`settings.database`, `settings.embedding`)
+ * важнее окружения: они описывают этот проект, а не машину. Ключ из конфига
+ * не берётся вовсе — секреты остаются в `.env`.
  */
 export function loadIndexStoreConfig(
   projectDir: string,
   env: NodeJS.ProcessEnv = process.env,
+  settings: RagSettings = {},
 ): IndexStoreConfig | undefined {
-  const databaseURL = read(env['COGNIDOC_DATABASE_URL']);
+  const database = settings.database ?? {};
+  const databaseURL = database.url ?? read(env['COGNIDOC_DATABASE_URL']);
   if (!databaseURL) return undefined;
 
-  const dimensions = intOf(env['COGNIDOC_EMBED_DIMENSIONS'], DEFAULT_EMBED_DIMENSIONS);
-  const apiKey = read(env['OPEN_AI_API_KEY']) ?? read(env['OPENAI_API_KEY']);
+  const provider = settings.embedding;
+  const dimensions =
+    provider?.dimensions ?? intOf(env['COGNIDOC_EMBED_DIMENSIONS'], DEFAULT_EMBED_DIMENSIONS);
+  const apiKey = read(env['OPEN_AI_API_KEY']) ?? read(env['OPENAI_API_KEY']) ?? '';
 
   /**
    * Ключ здесь обязателен, и молчание было бы хуже отказа: без него sync
-   * падал бы на первом же фрагменте, уже записав часть поколения.
+   * падал бы на первом же фрагменте, уже записав часть поколения. Свой
+   * провайдер ключа не требует — он ходит от своего.
    */
-  if (!apiKey) {
+  if (!apiKey && !provider) {
     throw new Error(
-      'Индекс в PostgreSQL настроен, но нет ключа модели эмбеддингов: задай OPEN_AI_API_KEY.',
+      'Индекс в PostgreSQL настроен, но нет ключа модели эмбеддингов: задай OPEN_AI_API_KEY ' +
+        'или укажи своего поставщика в cognidoc.config.* (rag.embedding).',
     );
   }
 
   return {
-    projectId: projectIdOf(projectDir, env['COGNIDOC_PROJECT_ID']),
+    projectId: projectIdOf(projectDir, database.projectId ?? env['COGNIDOC_PROJECT_ID']),
     databaseURL,
     embedding: {
-      model: read(env['COGNIDOC_EMBED_MODEL']) ?? DEFAULT_EMBED_MODEL,
+      model: provider?.model ?? read(env['COGNIDOC_EMBED_MODEL']) ?? DEFAULT_EMBED_MODEL,
       dimensions,
       apiKey,
       baseURL:
@@ -136,12 +156,18 @@ export function loadIndexStoreConfig(
         read(env['RAG_BASE_URL']) ??
         read(env['OPEN_AI_BASE_URL']) ??
         read(env['OPENAI_BASE_URL']),
+      ...(provider ? { provider } : {}),
     },
     tableName: tableFor(dimensions),
-    chunkSize: intOf(env['COGNIDOC_CHUNK_SIZE'], DEFAULT_CHUNK_SIZE),
-    chunkOverlap: intOf(env['COGNIDOC_CHUNK_OVERLAP'], DEFAULT_CHUNK_OVERLAP, 0),
-    topK: intOf(env['COGNIDOC_TOP_K'], DEFAULT_TOP_K),
-    generationTtlMs: intOf(env['COGNIDOC_GENERATION_TTL_MS'], DEFAULT_GENERATION_TTL_MS, 0),
-    connectionTimeoutMs: intOf(env['COGNIDOC_DB_TIMEOUT_MS'], DEFAULT_CONNECTION_TIMEOUT_MS),
+    chunkSize: database.chunkSize ?? intOf(env['COGNIDOC_CHUNK_SIZE'], DEFAULT_CHUNK_SIZE),
+    chunkOverlap:
+      database.chunkOverlap ?? intOf(env['COGNIDOC_CHUNK_OVERLAP'], DEFAULT_CHUNK_OVERLAP, 0),
+    topK: database.topK ?? intOf(env['COGNIDOC_TOP_K'], DEFAULT_TOP_K),
+    generationTtlMs:
+      database.generationTtlMs ??
+      intOf(env['COGNIDOC_GENERATION_TTL_MS'], DEFAULT_GENERATION_TTL_MS, 0),
+    connectionTimeoutMs:
+      database.connectionTimeoutMs ??
+      intOf(env['COGNIDOC_DB_TIMEOUT_MS'], DEFAULT_CONNECTION_TIMEOUT_MS),
   };
 }

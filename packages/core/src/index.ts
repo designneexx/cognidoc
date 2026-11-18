@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import type { CorePorts, FileSource } from '@cognidoc/contracts';
+import type { CorePorts, CoreSettings, FileSource } from '@cognidoc/contracts';
 import { loadConfig, type ConfigOverrides } from './config';
 import type { Provider } from './llm/provider';
 import { logMessages } from './logMessages';
@@ -17,6 +17,12 @@ export type ParsedArgs = {
   /** Собственный провайдер; без него используется OpenAI. В режиме dry игнорируется. */
   provider?: Provider;
   /**
+   * Настройки из `cognidoc.config.*`. Необязательны: без них конфигурация
+   * собирается из окружения, как прежде. Провайдер отсюда подключается тем же
+   * путём, что и `ports.llm`, — второго способа задать транспорт нет.
+   */
+  settings?: CoreSettings;
+  /**
    * Источник файлов вместо диска. Необязателен: без него проект читается
    * с файловой системы, как прежде. Работает и в режиме dry.
    */
@@ -29,7 +35,7 @@ export type ParsedArgs = {
 };
 
 async function main(params: ParsedArgs): Promise<void> {
-  const { targetDir, overrides, provider, files, ports } = params;
+  const { targetDir, overrides, provider, files, ports, settings } = params;
 
   const rootDir = resolve(targetDir);
   // Каталог проверяется только для диска: внешний источник сам знает, что за
@@ -38,7 +44,7 @@ async function main(params: ParsedArgs): Promise<void> {
     throw new Error(`Не каталог: ${rootDir}`);
   }
 
-  const config = loadConfig(overrides);
+  const config = loadConfig(overrides, settings ?? {});
   if (provider && !config.dryRun) {
     config.provider = provider;
     // Ключи кэша не различают провайдеров: старые ответы нельзя выдавать за новые.
@@ -55,7 +61,23 @@ async function main(params: ParsedArgs): Promise<void> {
   if (config.tokenBudget > 0) output(logMessages.budget(config.tokenBudget));
 
   const started = Date.now();
-  const result = await conduct(rootDir, config, { ...ports, ...(files ? { files } : {}) });
+  /**
+   * Транспорт из конфига подключается портом, а не подменой `config.provider`:
+   * порт уже умеет и учёт бюджета, и пустой ответ как ошибку. Явный `provider`
+   * в аргументах важнее конфига — он пришёл от того, кто вызвал `run`.
+   */
+  const configuredLlm = provider ? undefined : settings?.llm;
+  const runPorts: CorePorts = {
+    ...ports,
+    ...(files ? { files } : {}),
+    ...(configuredLlm ? { llm: configuredLlm } : {}),
+  };
+  if (configuredLlm) {
+    // Кэш не различает провайдеров: чужой ответ нельзя выдать за свой.
+    config.useCache = false;
+  }
+
+  const result = await conduct(rootDir, config, runPorts);
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
 
   const { usage } = result;
@@ -103,6 +125,7 @@ export type { CompletionRequest, CompletionResult, Provider } from './llm/provid
 export type { Shape } from './system/io/json';
 export type {
   CorePorts,
+  CoreSettings,
   FileSource,
   LlmProvider,
   LlmRequest,

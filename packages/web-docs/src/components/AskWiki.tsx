@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { planTask, type PlanEvent } from '../ask/api';
 import { runChat, type ChatEvent, type ChatUsage, type Hit, type MissingItem } from '../ask/chat';
 import type {
@@ -62,6 +62,7 @@ function withStage(process: Process, note: string): Process {
 
 export function AskWiki() {
   const [mode, setMode] = useState<Mode>('ask');
+  const [suggestions, setSuggestions] = useState<string[]>([]);
   const [threads, setThreads] = useState<Record<Mode, Thread>>({ ask: [], plan: [], askShort: [] });
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(false);
@@ -69,6 +70,29 @@ export function AskWiki() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const messages = threads[mode];
+
+  useEffect(() => {
+    let active = true;
+
+    void fetch('/api/suggestions')
+      .then((response) => (response.ok ? response.json() : undefined))
+      .then((data: unknown) => {
+        if (
+          active &&
+          typeof data === 'object' &&
+          data !== null &&
+          'suggestions' in data &&
+          Array.isArray(data.suggestions)
+        ) {
+          setSuggestions(data.suggestions.filter((item): item is string => typeof item === 'string'));
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const input = inputRef.current;
@@ -510,7 +534,7 @@ export function AskWiki() {
       </label>
 
       {messages.length === 0 ? (
-        <Intro mode={mode} onPick={(example) => void send(example)} pending={pending} />
+        <Intro mode={mode} onPick={(example) => void send(example)} pending={pending} examples={suggestions} />
       ) : null}
 
       <div className="ask__thread">

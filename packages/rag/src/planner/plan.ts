@@ -1,6 +1,6 @@
-import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply';
 import type { RagConfig } from '../config';
 import type { CorpusSource } from '../corpus/load';
 import type { Llm } from '../llm';
@@ -176,6 +176,37 @@ type Draft = {
 
 function createDraft(): Draft {
   return { summary: '', steps: [], operations: [], dropped: [], notes: [] };
+}
+
+async function findAdditionalFiles(
+  params: PlanParams,
+  draft: Draft,
+  previous: FileSelection,
+): Promise<FileSelection> {
+  const report = [
+    draft.summary,
+    ...draft.steps.flatMap((step) => [step.file, step.entity, step.action, step.why, step.code]),
+  ].join('\n');
+
+  if (
+    !/(не хват|не найден|не наш[её]л|не предостав|не показ|нет исходник|missing|not provided)/i.test(
+      report,
+    )
+  ) {
+    return { edit: [], read: [], missing: [] };
+  }
+
+  const next = await selectFiles({
+    task: `${params.task}\n\nПервый план сообщает о нехватке исходников. Найди по оглавлению дополнительные файлы, которые разрешают эту нехватку. Сообщение модели:\n${report}`,
+    source: params.source,
+    llm: params.llm,
+    config: params.config,
+  });
+  const known = new Set([...previous.edit, ...previous.read]);
+  const edit = next.edit.filter((path) => !known.has(path));
+  const read = next.read.filter((path) => !known.has(path) && !edit.includes(path));
+
+  return { edit, read, missing: next.missing };
 }
 
 function absorb(draft: Draft, result: Attempt, notes: string[] = []): void {
@@ -391,6 +422,50 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
 
   const first = await callPlan(params, draft, content);
   absorb(draft, first);
+
+  const additional = await findAdditionalFiles(params, draft, selection);
+  if (additional.edit.length > 0 || additional.read.length > 0) {
+    params.emit?.({
+      type: 'stage',
+      stage: 'select',
+      note: 'Ищу исходники, которых не хватило для плана',
+    });
+    const loadedAdditional = await loadSelectedSources(
+      params.projectDir,
+      loaded.source,
+      additional,
+    );
+    const additionalMaterial = renderMaterial(
+      loadedAdditional.source,
+      additional,
+      budgetOf(params),
+      params.config,
+    );
+
+    missing.push(...loadedAdditional.missing, ...additionalMaterial.missing);
+    params.emit?.({
+      type: 'selection',
+      edit: [...selection.edit, ...additional.edit],
+      read: [...selection.read, ...additional.read],
+      missing,
+    });
+
+    const retryContent = requestText(
+      params,
+      missing,
+      [...additionalMaterial.files.map((file) => file.text), ...additionalMaterial.context].join(
+        '\n\n---\n\n',
+      ),
+    );
+    const retry = await callPlan(params, draft, retryContent);
+    if (retry.instructions.summary.trim()) draft.summary = retry.instructions.summary;
+    absorb(draft, retry);
+    await retryPerFile(params, draft, additionalMaterial.files, missing, retry.stop);
+
+    for (const chunk of additionalMaterial.chunked) {
+      await planChunked(params, draft, chunk, missing);
+    }
+  }
 
   await retryPerFile(params, draft, material.files, missing, first.stop);
 

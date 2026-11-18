@@ -218,15 +218,10 @@ export async function runChat(params: ChatParams): Promise<void> {
       });
 
       if (flow.edges.length > 0) {
-        const functionalKinds = new Set([
-          'класс',
-          'объект с методами',
-          'объект с функциями',
-        ]);
+        const functionalKinds = new Set(['класс', 'объект с методами', 'объект с функциями']);
         const functionalNodes = flow.nodes
           .filter(
-            (node) =>
-              node.kind === 'function' || functionalKinds.has(node.rawKind.toLowerCase()),
+            (node) => node.kind === 'function' || functionalKinds.has(node.rawKind.toLowerCase()),
           )
           .map((node) => ({
             id: node.id,
@@ -260,7 +255,7 @@ export async function runChat(params: ChatParams): Promise<void> {
                     questionState.question,
                     '',
                     'Не повторяй названия узлов, методов, функций, параметр, только восстанови что произошло за событие.',
-                    'Постарайся упростить текст перед ответом'
+                    'Постарайся упростить текст перед ответом',
                   ].join('\n'),
                 },
                 { role: 'user', content: sourceText },
@@ -284,7 +279,10 @@ export async function runChat(params: ChatParams): Promise<void> {
 
     const shape =
       params.mode === 'short'
-        ? { kind: 'single' as const, why: 'режим «Спроси Вики (коротко)» ограничивает ответ одним вызовом' }
+        ? {
+            kind: 'single' as const,
+            why: 'режим «Спроси Вики (коротко)» ограничивает ответ одним вызовом',
+          }
         : shapeOf(questionState, pages, params.config);
 
     if (shape.kind === 'single') {

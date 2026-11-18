@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { loadProjectConfig } from '@cognidoc/config';
+import type { RagSettings } from '@cognidoc/contracts';
 import { Command } from 'commander';
 import { readArtifact } from './corpus/artifact';
 import { syncInputOf } from './corpus/load';
@@ -22,6 +24,16 @@ function describeSync(result: SyncResult | undefined): string {
   );
 }
 
+/** Настройки RAG из конфига проекта; пустой объект — работаем на окружении. */
+async function settingsFor(dir: string, explicit?: string): Promise<RagSettings> {
+  const { settings } = await loadProjectConfig({
+    ...(explicit ? { explicit } : {}),
+    start: dir,
+  });
+
+  return settings.rag ?? {};
+}
+
 const program = new Command();
 
 program.name('cognidoc-rag').description('«Спроси Вики» — ответы по представлению проекта');
@@ -31,8 +43,11 @@ program
   .description('Поднять HTTP-сервис для фронта')
   .option('-d, --dir <path>', 'корень проекта', findProjectRoot())
   .option('-p, --port <number>', 'порт', String(DEFAULT_PORT))
-  .action(async (options: { dir: string; port: string }) => {
-    await startServer(options.dir, Number.parseInt(options.port, 10) || DEFAULT_PORT);
+  .option('-c, --config <файл>', 'файл конфигурации cognidoc.config.*')
+  .action(async (options: { dir: string; port: string; config?: string }) => {
+    const settings = await settingsFor(options.dir, options.config);
+
+    await startServer(options.dir, Number.parseInt(options.port, 10) || DEFAULT_PORT, settings);
   });
 
 program
@@ -40,9 +55,11 @@ program
   .description('Задать вопрос из терминала')
   .argument('<question>', 'вопрос о проекте')
   .option('-d, --dir <path>', 'корень проекта', findProjectRoot())
+  .option('-c, --config <файл>', 'файл конфигурации cognidoc.config.*')
   .option('-q, --quiet', 'только текст ответа, без отчёта о процессе')
-  .action(async (question: string, options: { dir: string; quiet?: boolean }) => {
-    const wiki = await createWiki(options.dir);
+  .action(async (question: string, options: { dir: string; quiet?: boolean; config?: string }) => {
+    const settings = await settingsFor(options.dir, options.config);
+    const wiki = await createWiki(options.dir, { settings });
 
     // В терминале события процесса идут в stderr: текст ответа остаётся
     // пригодным для перенаправления в файл, а не смешивается с отчётом.
@@ -69,9 +86,11 @@ program
   .command('index')
   .description('Опубликовать готовый артефакт генерации в PostgreSQL: документацию и векторы')
   .option('-d, --dir <path>', 'корень проекта', findProjectRoot())
+  .option('-c, --config <файл>', 'файл конфигурации cognidoc.config.*')
   .option('--force', 'переиндексировать, даже если артефакт не менялся')
-  .action(async (options: { dir: string; force?: boolean }) => {
-    const storeConfig = loadIndexStoreConfig(options.dir);
+  .action(async (options: { dir: string; force?: boolean; config?: string }) => {
+    const settings = await settingsFor(options.dir, options.config);
+    const storeConfig = loadIndexStoreConfig(options.dir, process.env, settings);
 
     if (!storeConfig) {
       /**

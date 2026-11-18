@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Instructions } from '@cognidoc/apply';
+import type { RagSettings } from '@cognidoc/contracts';
 import express from 'express';
 import type { ChatEvent } from './chat/events';
 import { log } from './logger';
@@ -58,14 +59,28 @@ function toPlanResponse(result: PlanBuildResult): PlanResponse {
 
 type InstructionStep = Instructions['steps'][number];
 
-export async function startServer(projectDir: string, port: number): Promise<void> {
-  const wiki = await createWiki(projectDir);
+export async function startServer(
+  projectDir: string,
+  port: number,
+  settings: RagSettings = {},
+): Promise<void> {
+  const wiki = await createWiki(projectDir, { settings });
   const app = express();
 
   app.use(express.json({ limit: BODY_LIMIT }));
 
   app.get('/api/health', (_request, response) => {
     response.json({ status: 'ok', pages: wiki.size() });
+  });
+
+  app.get('/api/suggestions', async (_request, response) => {
+    try {
+      response.json({ suggestions: await wiki.suggestions() });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
+      log.error(`подсказки не выданы: ${message}`);
+      response.status(503).json({ error: `Не удалось получить подсказки: ${message}` });
+    }
   });
 
   app.post('/api/reload', async (_request, response) => {
@@ -89,6 +104,7 @@ export async function startServer(projectDir: string, port: number): Promise<voi
       }
 
       const etag = `"${stored.generation}"`;
+      response.setHeader('X-Source-Root', encodeURIComponent(projectDir));
       if (request.headers['if-none-match'] === etag) {
         response.status(304).end();
         return;
