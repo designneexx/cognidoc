@@ -1,15 +1,15 @@
 :root {
-  --bg: #17161a;
-  --surface: #1e1d22;
-  --border: #312f37;
-  --text: #e8e5e0;
-  --muted: #9b958c;
-  --accent: #d99a63;
-  --accent-soft: #2c2520;
-  --code-bg: #26242b;
+  --bg: #090b14;
+  --surface: #101522;
+  --border: #26334a;
+  --text: #e3f7ff;
+  --muted: #8496ad;
+  --accent: #00e5ff;
+  --accent-soft: #102b38;
+  --code-bg: #141c2b;
   /* Те же смыслы, светлее: на тёмном фоне тёмно-синий не читается. */
-  --edge-outer: #7fa8d9;
-  --edge-incoming: #6cbb8e;
+  --edge-outer: #8b7cff;
+  --edge-incoming: #39f5b6;
   --header-h: 52px;
   color-scheme: dark;
 }
@@ -20,7 +20,10 @@
 
 body {
   margin: 0;
-  background: var(--bg);
+  background:
+    radial-gradient(ellipse at 12% 0%, rgb(0 229 255 / 8%), transparent 35%),
+    radial-gradient(ellipse at 88% 18%, rgb(139 124 255 / 7%), transparent 32%),
+    var(--bg);
   color: var(--text);
   font:
     16px/1.65 ui-sans-serif,
@@ -56,7 +59,8 @@ pre {
   height: var(--header-h);
   padding: 0 20px;
   background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--accent);
+  box-shadow: 0 1px 14px rgb(0 229 255 / 12%);
 }
 
 .header__count {
