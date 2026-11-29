@@ -13,6 +13,19 @@ import { createWiki } from './wiki';
 
 const DEFAULT_PORT = 4455;
 
+/**
+ * Каталог проекта по умолчанию.
+ *
+ * Флаг важнее окружения, окружение — важнее поиска вверх. Переменная та же,
+ * что у плагина MCP: сервис и плагин часто смотрят в одну и ту же копию
+ * исходников, и второй способ назвать её незачем.
+ */
+function defaultDir(): string {
+  const fromEnv = process.env.COGNIDOC_PROJECT_DIR?.trim();
+
+  return fromEnv && fromEnv.length > 0 ? fromEnv : findProjectRoot();
+}
+
 function describeSync(result: SyncResult | undefined): string {
   if (!result) return 'база актуальна: артефакт и модель не менялись';
   if (result.documentationOnly) return `в поколение ${result.generation} дописана документация`;
@@ -41,7 +54,7 @@ program.name('cognidoc-rag').description('«Спроси Вики» — отве
 program
   .command('serve')
   .description('Поднять HTTP-сервис для фронта')
-  .option('-d, --dir <path>', 'корень проекта', findProjectRoot())
+  .option('-d, --dir <path>', 'корень проекта', defaultDir())
   .option('-p, --port <number>', 'порт', String(DEFAULT_PORT))
   .option('-c, --config <файл>', 'файл конфигурации cognidoc.config.*')
   .action(async (options: { dir: string; port: string; config?: string }) => {
@@ -54,7 +67,7 @@ program
   .command('ask')
   .description('Задать вопрос из терминала')
   .argument('<question>', 'вопрос о проекте')
-  .option('-d, --dir <path>', 'корень проекта', findProjectRoot())
+  .option('-d, --dir <path>', 'корень проекта', defaultDir())
   .option('-c, --config <файл>', 'файл конфигурации cognidoc.config.*')
   .option('-q, --quiet', 'только текст ответа, без отчёта о процессе')
   .action(async (question: string, options: { dir: string; quiet?: boolean; config?: string }) => {
@@ -85,7 +98,7 @@ program
 program
   .command('index')
   .description('Опубликовать готовый артефакт генерации в PostgreSQL: документацию и векторы')
-  .option('-d, --dir <path>', 'корень проекта', findProjectRoot())
+  .option('-d, --dir <path>', 'корень проекта', defaultDir())
   .option('-c, --config <файл>', 'файл конфигурации cognidoc.config.*')
   .option('--force', 'переиндексировать, даже если артефакт не менялся')
   .action(async (options: { dir: string; force?: boolean; config?: string }) => {

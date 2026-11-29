@@ -14,7 +14,7 @@ export type ProcLine =
   | { kind: 'stage'; note: string; done: boolean }
   | { kind: 'search'; query: string; scanned: number; hits: import('./chat').Hit[] }
   | { kind: 'missing'; round: number; items: import('./chat').MissingItem[] }
-  | { kind: 'reading'; paths: string[]; chars: number }
+  | { kind: 'reading'; paths: string[]; chars: number; unavailable: string[] }
   | { kind: 'shape'; note: string };
 
 export type Process = {
@@ -25,13 +25,10 @@ export type Process = {
 };
 
 /**
- * Раздел ответа: суть и тело отдельно.
+ * Раздел ответа: суть и подробное тело.
  *
- * Читатель уже знает часть системы, и пересказ ему не нужен — нужен ответ.
- * Поэтому по умолчанию видна только суть: одно-два предложения, ближайшие
- * к вопросу. Тело раскрывается по клику, когда подробности действительно
- * требуются. Так длинный разбор перестаёт быть стеной текста, в которой
- * нужное лежит в конце.
+ * Интерфейс сразу показывает тело раздела; краткое содержание остаётся
+ * частью данных ответа, но не заменяет подробное описание.
  */
 export type AnswerSection = {
   index: number;

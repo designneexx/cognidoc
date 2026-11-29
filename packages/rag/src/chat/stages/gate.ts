@@ -5,6 +5,7 @@ import type { Llm } from '../../llm';
 import { gateSchema, type Gate } from '../../schemas/chat';
 import type { Emit, MissingItem } from '../events';
 import { account, materialPages, type ChatState } from '../state';
+import { isNameCandidate } from './read';
 
 /**
  * Проверка достаточности материала.
@@ -38,6 +39,9 @@ const SYSTEM = [
   'всех единиц проекта ниже. Если нужной единицы в перечне нет — оставь candidates пустым',
   'и заполни queries.',
   '',
+  'Если нехватка в теле метода, а путь страницы не подходит, пиши имя через точку:',
+  '  "Task.run", "Bench.add". Такое имя будет прочитано из исходника по объявлению.',
+  '',
   'queries — слова для поиска, если подходящего пути не видно. Пиши так, как это',
   'называется в документации, а не как спрашивают.',
   '',
@@ -53,13 +57,15 @@ function renderBriefs(state: ChatState, limit: number): string {
     .join('\n\n');
 }
 
-/** Только существующие пути: выдуманный кандидат — это потраченный круг. */
+/** Только существующие пути и имена: выдуманный кандидат — это потраченный круг. */
 function existingPaths(items: MissingItem[], source: CorpusSource): MissingItem[] {
   const known = new Set(source.pages.map((page) => page.path));
 
   return items.map((item) => ({
     ...item,
-    candidates: item.candidates.filter((path) => known.has(path.trim())),
+    candidates: item.candidates.filter(
+      (path) => known.has(path.trim()) || isNameCandidate(path),
+    ),
   }));
 }
 

@@ -127,6 +127,14 @@ export type Documentation = {
   project: string;
   purpose: string;
   generatedAt: string;
+  /**
+   * Абсолютный корень, от которого считались `relPath`.
+   *
+   * Без него потребитель не может отличить «файла нет» от «читаю не тот
+   * каталог»: документация живёт в базе отдельно от исходников, и сервис
+   * не обязан запускаться из каталога проекта.
+   */
+  rootDir?: string;
   /** Обзор от Писателя: единственная проза, написанная моделью целиком. */
   overview: string;
   summary: { files: number; groups: number; layers: number; verifiedClaims: number };
@@ -153,6 +161,8 @@ export type DocumentationInput = {
   overview: string;
   projectName: string;
   purpose: string;
+  /** Корень, от которого считались пути: читателю нужен для доступа к исходникам. */
+  rootDir?: string;
   /** Переходы между пакетами и сервисами: вкладываются в связи узлов страницы. */
   boundaries: TracedBoundary[];
 };
@@ -163,6 +173,7 @@ function categoryNodes(input: DocumentationInput): CategoryNode[] {
     (representation.nodes ?? []).map((node) => ({
       key: nodeKey(node),
       name: node.name,
+      ...(node.owner ? { owner: node.owner } : {}),
       kind: node.kind,
       description: node.description,
       relPath: node.relPath,
@@ -209,6 +220,7 @@ export function buildDocumentation(input: DocumentationInput): Documentation {
     project: input.projectName,
     purpose: input.purpose,
     generatedAt: new Date().toISOString(),
+    ...(input.rootDir ? { rootDir: input.rootDir } : {}),
     overview: input.overview.trim(),
     summary: {
       files: pages.length,

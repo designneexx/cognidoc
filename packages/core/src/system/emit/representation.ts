@@ -115,6 +115,7 @@ export function renderRepresentation(input: EmitInput): RenderedRepresentation {
     overview: input.mainDocument,
     projectName: input.projectName,
     purpose: input.purpose,
+    rootDir: input.being.rootDir,
     boundaries: input.boundaries,
   });
 

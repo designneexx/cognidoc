@@ -8,6 +8,7 @@ import type { ChatEvent, Emit } from './events';
 import { buildPipeline, wantsCallFlow, wantsPipeline } from './pipeline';
 import { checkSufficiency } from './stages/gate';
 import { decompose } from './stages/plan';
+import { isNameCandidate, nameOfCandidate, readNames, readNamedSources } from './stages/read';
 import { addPaths, searchRound, type SemanticSearch } from './stages/search';
 import { writeSections, planSections } from './stages/sections';
 import { shapeOf } from './stages/shape';
@@ -101,17 +102,54 @@ async function gather(params: {
 
     if (gate.enough || !params.alive()) return;
 
-    const paths = gate.missing.flatMap((item) => item.candidates);
+    const candidates = gate.missing.flatMap((item) => item.candidates);
     const queries = gate.missing.flatMap((item) => item.queries);
 
-    if (paths.length === 0 && queries.length === 0) return;
+    if (candidates.length === 0 && queries.length === 0) return;
 
-    addPaths({ paths, source: params.source, state: params.state, emit: params.emit });
+    collectMissing({
+      candidates,
+      source: params.source,
+      state: params.state,
+      emit: params.emit,
+    });
 
     params.state.plan = {
       ...(params.state.plan ?? { expects: 'fact', expectsLong: false }),
       queries,
     };
+  }
+}
+
+/**
+ * Добор по проверке достаточности: пути и имена — разными путями.
+ *
+ * Путь ведёт на страницу: описание и исходник файла. Имя (`Task.run`) ведёт
+ * на участок по объявлению — то, чего в описании страницы нет вовсе. Смешивать
+ * их нельзя: поиск по имени файла бессмыслен, а страница по имени метода
+ * не находится.
+ */
+function collectMissing(params: {
+  candidates: string[];
+  source: CorpusSource;
+  state: ChatState;
+  emit: Emit;
+}): void {
+  const paths = params.candidates.filter((value) => !isNameCandidate(value));
+  const names = params.candidates
+    .filter((value) => isNameCandidate(value))
+    .flatMap((value) => nameOfCandidate(value) ?? []);
+
+  addPaths({ paths, source: params.source, state: params.state, emit: params.emit });
+
+  if (names.length > 0) {
+    readNames({
+      names,
+      source: params.source,
+      state: params.state,
+      emit: params.emit,
+      origin: 'по нехватке материала',
+    });
   }
 }
 
@@ -182,6 +220,20 @@ export async function runChat(params: ChatParams): Promise<void> {
     });
 
     if (!alive()) return;
+
+    /**
+     * Добор по именам из вопроса — после поиска и до выбора формы ответа.
+     *
+     * Поиск идёт по назначению, а `Bench.run()` в назначении не упомянут:
+     * страница могла не найтись вовсе. Здесь имя даёт участок файла, и он
+     * попадает в материал наравне с найденными страницами.
+     */
+    readNamedSources({
+      question: questionState.question,
+      source: params.source,
+      state: questionState,
+      emit: send,
+    });
 
     const pages = materialPages(questionState).slice(0, params.config.maxPages);
 
@@ -289,6 +341,7 @@ export async function runChat(params: ChatParams): Promise<void> {
       const result = await writeSingle({
         state: questionState,
         pages,
+        source: params.source,
         inventory: renderInventory(params.source.pages),
         history: historyMessages(params.history, params.config.historyTurns),
         llm: params.llm,

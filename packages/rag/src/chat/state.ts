@@ -22,6 +22,14 @@ export type ChatState = {
   readonly candidates: Map<string, Candidate>;
   /** Запросы, которые уже прогоняли: повтор не приносит нового. */
   readonly triedQueries: Set<string>;
+  /**
+   * Единицы, названные в самом вопросе (`Bench.run`), — их видит каждый раздел.
+   *
+   * Раздел получает свой набор из пяти единиц, и названная в вопросе часть
+   * вытеснялась попаданиями по словам раздела. Ответ в результате говорил
+   * «исходник недоступен» о файле, который был разобран двумя разделами выше.
+   */
+  readonly pinned: Set<string>;
   rounds: number;
   calls: number;
   chars: number;
@@ -42,6 +50,7 @@ export function createState(params: {
     plan: undefined,
     candidates: new Map(),
     triedQueries: new Set(),
+    pinned: new Set(),
     rounds: 0,
     calls: 0,
     chars: 0,
@@ -62,6 +71,11 @@ export function takePage(state: ChatState, page: CorpusPage, score: number): voi
   if (existing && existing.score >= score) return;
 
   state.candidates.set(page.path, { page, score });
+}
+
+/** Закрепляет единицу за всеми разделами: её назвали в вопросе, а не в разделе. */
+export function pinPage(state: ChatState, path: string): void {
+  state.pinned.add(path);
 }
 
 /** Материал по убыванию веса: порядок в контексте — это порядок важности. */

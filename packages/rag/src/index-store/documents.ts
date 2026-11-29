@@ -63,10 +63,15 @@ const EMBED_EXCLUDED = [
   'declared',
 ];
 
+/** Имя сущности в индексе: метод обязан быть отличим от одноимённого в другом классе. */
+function nodeName(node: RawNode): string {
+  return node.owner ? `${node.owner}.${node.name}` : node.name;
+}
+
 /** Текст сущности: только имеющиеся поля, без выдуманных связей и доказательств. */
 function nodeText(node: RawNode): string {
   return [
-    `${node.name} — ${node.kind}`,
+    `${nodeName(node)} — ${node.kind}`,
     node.label ? `Смысл: ${node.label}` : '',
     node.description,
     node.detail ?? '',
@@ -178,15 +183,15 @@ function nodeDocument(
   index: number,
 ): IndexedDocument {
   return {
-    id: `${projectId}:${page.path}#${node.relPath}:${node.name}:${index}`,
+    id: `${projectId}:${page.path}#${node.relPath}:${node.owner ?? ''}:${node.name}:${index}`,
     text: nodeText(node),
     metadata: {
       projectId,
       path: page.path,
       kind: page.kind,
-      title: `${node.name} — ${page.title}`,
+      title: `${nodeName(node)} — ${page.title}`,
       capabilities: [...new Set([...(node.capabilities ?? []), ...(page.capabilities ?? [])])],
-      name: node.name,
+      name: nodeName(node),
       nodeKind: node.kind,
       relPath: node.relPath,
       fromLine: node.fromLine,

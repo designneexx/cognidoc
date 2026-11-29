@@ -1,5 +1,6 @@
 import type { RagConfig } from '../../config';
-import type { CorpusSource } from '../../corpus/load';
+import { isTestPath, type CorpusSource } from '../../corpus/load';
+import { sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
 import { extractJson } from '../../json';
 import type { ChatMessage, Llm } from '../../llm';
@@ -8,7 +9,17 @@ import { lexicalScores } from '../../retrieve/lexical';
 import type { CorpusMap } from '../../retrieve/map';
 import { sectionsSchema, type SectionsPlan } from '../../schemas/chat';
 import type { Emit } from '../events';
-import { account, materialPages, takePage, type ChatState } from '../state';
+import { renderLedger, sourceLedger, type SourceLedger } from '../ledger';
+import { account, materialPages, pinPage, takePage, type ChatState } from '../state';
+import {
+  GAP_CLOSE,
+  GAP_OPEN,
+  missingGaps,
+  resolveGaps,
+  splitGaps,
+  visibleLength,
+  withSupplement,
+} from './repair';
 
 /**
  * Ответ по разделам — то, что прежде было отдельным режимом.
@@ -44,6 +55,9 @@ const WRITE_SYSTEM = [
   'исходный текст файлов, проверенные против кода.',
   '',
   'ФОРМАТ РАЗДЕЛА — обязателен и проверяется:',
+  'Если в блоке «УЖЕ НАПИСАНО» сказано «Это первый раздел», начни ответ отдельной',
+  'строкой «💡 Коротко: ...» — одним предложением с главным выводом разбора.',
+  'Затем продолжай формат раздела ниже без иных изменений.',
   'Первое предложение — СУТЬ: один-два предложения, отвечающие на вопрос раздела',
   'прямо. Без вступлений, без «в этом разделе рассмотрим». Читатель по умолчанию',
   'увидит ТОЛЬКО его, поэтому оно должно быть самодостаточным.',
@@ -55,11 +69,25 @@ const WRITE_SYSTEM = [
   '- используй всё, что дали: команды, строки скриптов, значения параметров',
   '  приводи дословно — это самый проверяемый вид ответа;',
   '- различай, что установлено кодом, что выведено из описаний и что ты предполагаешь;',
+  '- «входящих связей не найдено» — результат разбора, а не доказательство, что',
+  '  сущность не используется: публичная сущность может вызываться только снаружи;',
+  '- если исходник помечен «НЕДОСТУПЕН» или «ПУСТ» — это состояние чтения, а не',
+  '  вывод о проекте: скажи об этом прямо, но не выдавай сбой за отсутствие кода;',
+  '- у каждого раздела свой набор единиц. Строка «НЕ ПРИВЕДЁН В ЭТОМ РАЗДЕЛЕ»',
+  '  относится только к этому разделу: не говори, что кода нет или он недоступен,',
+  '  если в предыдущих разделах он был разобран, и не называй недоступным приведённое;',
+  '- строка «В РАЗБОРЕ ЕСТЬ ИСХОДНИК» — про весь разбор: этот файл доступен,',
+  '  возможно в другом разделе. «В РАЗБОРЕ НЕТ ИСХОДНИКА» — про сбой чтения;',
+  '- не восстанавливай связи, которых нет в твоём материале, и не утверждай',
+  '  «исходник недоступен» о том, чего ты просто не видишь в этом разделе;',
   '- связи между частями — главное. Если A влияет на B, скажи через что:',
   '  вызов, общая возможность, общий контракт;',
   '- называй пути в обратных кавычках: читатель должен иметь возможность проверить;',
-  '- не пересказывай материал списком. Объясняй, почему устроено так;',
-  '- никаких вступлений и общих слов. Каждый абзац несёт факт, путь или связь;',
+  '- в «УЖЕ НАПИСАНО» перечислены суть прежних разделов и их единицы: не повторяй',
+  '  это и не называй отсутствующим то, что там уже разобрано; добавляй новое;',
+  '- включай только важные пояснения; списки используй, когда они делают несколько',
+  '  пунктов яснее;',
+  '- никаких вступлений и заключений; каждый абзац несёт факт, путь или связь;',
   '',
   'ЕСЛИ ВОПРОС ПРО ИЗМЕНЕНИЕ КОДА — раздел обязан сказать, где и что менять:',
   '- файл — в обратных кавычках, полным путём;',
@@ -76,12 +104,30 @@ const WRITE_SYSTEM = [
   '  и только если этого действительно нет в показанном материале;',
   '- markdown, без заголовка первого уровня: заголовок раздела уже задан.',
   '',
-  'Длина — по потребности вопроса, но не больше 900 слов на раздел.',
-  'Суть — не больше 250 знаков: карточка свёрнута, длинное в неё не влезет.',
+  'Длина — по потребности вопроса: сначала суть, затем только важные детали.',
+  'Не больше 900 слов на раздел. Суть — не больше 250 знаков: карточка свёрнута, длинное в неё не влезет.',
+  '',
+  'ЕСЛИ В МАТЕРИАЛЕ НЕ ХВАТАЕТ КОДА — не описывай нехватку прозой, а в самом конце',
+  'текста добавь блок:',
+  GAP_OPEN,
+  'src/файл.ts:120-160',
+  GAP_CLOSE,
+  'Блок читается с диска, и раздел переписывается с этими строками. Поэтому фразы',
+  '«тело не приведено», «содержимое не показано», «этих тестов нет в материале»',
+  'бесполезны: их место — этот блок. Путь бери только из перечня единиц, строки —',
+  'точным диапазоном. Если приведённого достаточно — блока нет.'
 ].join('\n');
 
 const RELATED_PER_HIT = 2;
+/** Сколько попаданий брать по одному запросу: обычный раздел и тестовый. */
 const HITS_PER_QUERY = 3;
+const TEST_HITS_PER_QUERY = 5;
+
+/** Слова тестового раздела: перечисление проверок требует больше единиц, чем вывод. */
+const TEST_WORDS = ['тест', 'test', 'spec', 'фикстур'];
+
+/** Насколько расширить окно раздела, который говорит о тестах. */
+const TEST_SECTION_BONUS = 3;
 
 function shapeHint(): string {
   return JSON.stringify({
@@ -165,7 +211,7 @@ export async function planSections(params: {
  * разделы выглядели хуже ранних при том же проекте. Собранное относится
  * к вопросу целиком и пригодится любому разделу.
  */
-function materialOf(params: {
+export function materialOf(params: {
   section: SectionsPlan['sections'][number];
   state: ChatState;
   source: CorpusSource;
@@ -174,10 +220,22 @@ function materialOf(params: {
   const byPath = new Map(params.source.pages.map((page) => [page.path, page]));
   const own = new Set<string>();
 
+  /**
+   * Тестовому разделу нужно больше единиц.
+   *
+   * Вопрос «какие тесты это проверяют» отвечается перечислением файлов, а не
+   * выводом: пяти страниц хватало на два теста, и раздел писал, что остальных
+   * в материалах нет. Поэтому тестовый раздел и находит, и берёт больше —
+   * иначе расширенное окно осталось бы пустым.
+   */
+  const about = `${params.section.title} ${params.section.question}`.toLowerCase();
+  const testByWords = TEST_WORDS.some((word) => about.includes(word));
+  const perQuery = testByWords ? TEST_HITS_PER_QUERY : HITS_PER_QUERY;
+
   for (const query of params.section.queries) {
     const hits = lexicalScores(query, params.source.pages)
       .filter((item) => item.page.kind === 'page')
-      .slice(0, HITS_PER_QUERY);
+      .slice(0, perQuery);
 
     for (const hit of hits) {
       own.add(hit.page.path);
@@ -191,12 +249,27 @@ function materialOf(params: {
   }
 
   const gathered = materialPages(params.state).filter((page) => page.kind === 'page');
-  const limit = params.state.maxSectionPages;
 
-  return [
+  const isTestSection = testByWords || [...own].some((path) => isTestPath(path));
+  const limit = params.state.maxSectionPages + (isTestSection ? TEST_SECTION_BONUS : 0);
+
+  /**
+   * Закреплённые идут первыми и всегда.
+   *
+   * Это единицы, названные в самом вопросе. Раздел, у которого свои попадания
+   * заняли весь лимит, не видел их — и писал «исходник недоступен» о том, что
+   * уже разобрано. Потолок остаётся прежним: закреплённые лишь меняют состав.
+   */
+  const pinned = [...params.state.pinned]
+    .map((path) => byPath.get(path))
+    .filter((page): page is CorpusPage => page !== undefined && page.kind === 'page');
+
+  const rest = [
     ...gathered.filter((page) => own.has(page.path)),
     ...gathered.filter((page) => !own.has(page.path)),
-  ].slice(0, limit);
+  ].filter((page) => !params.state.pinned.has(page.path));
+
+  return [...pinned, ...rest].slice(0, Math.max(limit, pinned.length));
 }
 
 /**
@@ -213,10 +286,33 @@ function materialOf(params: {
  */
 const DESCRIPTION_CAP = 2_000;
 
-function renderSectionMaterial(
+/**
+ * Что именно приведено в разделе.
+ *
+ * Раздел — отдельный вызов со своим набором единиц, и отсутствие исходника
+ * в нём модель трактовала как отсутствие кода в проекте. Строка отделяет
+ * «не приведено здесь» от «недоступно вообще»: первое — свойство раздела,
+ * второе — сбой чтения, и только о нём можно сказать читателю.
+ */
+function availabilityOf(rendered: { path: string; hasSource: boolean }[]): string {
+  const withSource = rendered.filter((item) => item.hasSource).map((item) => item.path);
+  const withoutSource = rendered.filter((item) => !item.hasSource).map((item) => item.path);
+
+  return [
+    withSource.length > 0 ? `ИСХОДНИК ПРИВЕДЁН: ${withSource.join(', ')}` : '',
+    withoutSource.length > 0
+      ? `ИСХОДНИК НЕ ПРИВЕДЁН В ЭТОМ РАЗДЕЛЕ: ${withoutSource.join(', ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function renderSectionMaterial(
   pages: CorpusPage[],
   budget: number,
   config: RagConfig,
+  ledger?: SourceLedger,
 ): {
   text: string;
   truncated: string[];
@@ -226,7 +322,7 @@ function renderSectionMaterial(
    * ответе: манифест в два килобайта и модуль в пятнадцать не должны получать
    * одинаковый срез, иначе мелкому не хватит его же короткого текста.
    */
-  const needs = pages.map((page) => (page.raw ?? page.text).length + DESCRIPTION_CAP);
+  const needs = pages.map((page) => (page.raw || page.text).length + DESCRIPTION_CAP);
   const limits = allocateByNeed(needs, budget);
 
   const rendered = pages.map((page, index) => {
@@ -235,10 +331,19 @@ function renderSectionMaterial(
     const limit = Math.min(limits[index] ?? 0, config.maxUnitChars);
 
     if (!raw) {
+      const text = [
+        page.summary ? `Назначение: ${page.summary}\n` : '',
+        sourceNotice(page.path, page.rawState),
+        description,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
       return {
         path: page.path,
-        text: description.slice(0, limit),
-        truncated: description.length > limit,
+        text: text.slice(0, limit),
+        truncated: text.length > limit,
+        hasSource: false,
       };
     }
 
@@ -261,21 +366,55 @@ function renderSectionMaterial(
         '```',
       ].join('\n'),
       truncated: description.length > descriptionShare || raw.length > sourceShare,
+      hasSource: true,
     };
   });
 
+  const availability = availabilityOf(rendered);
+  const ledgerText = ledger ? renderLedger(ledger) : '';
+
   return {
-    text: rendered.map((item) => `### \`${item.path}\`\n\n${item.text}`).join('\n\n---\n\n'),
+    text: [
+      /**
+       * Реестр разбора идёт первым: он отвечает на «есть ли это вообще»,
+       * и только потом читатель видит, что есть в этом разделе.
+       */
+      ledgerText,
+      availability,
+      rendered.map((item) => `### \`${item.path}\`\n\n${item.text}`).join('\n\n---\n\n'),
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
     truncated: rendered.filter((item) => item.truncated).map((item) => item.path),
   };
 }
 
-function previousText(written: { title: string; tail: string }[]): string {
+type WrittenSection = { title: string; summary: string; paths: string[] };
+
+/**
+ * Что уже сказано.
+ *
+ * Прежде следующему разделу отдавался хвост предыдущего — то есть вывод без
+ * начала. Раздел не видел, о чём уже сказано, и повторял это своими словами,
+ * а иногда и объявлял те же сведения отсутствующими. Суть и перечень единиц
+ * дают ровно то, что нужно: что покрыто и на чём.
+ */
+function previousText(written: WrittenSection[]): string {
   if (written.length === 0) return 'Это первый раздел.';
 
+  const items = written.map((item) =>
+    [
+      `## ${item.title}`,
+      item.summary ? `Суть: ${item.summary}` : '',
+      item.paths.length > 0 ? `Единицы: ${item.paths.join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  );
+
   return [
-    'УЖЕ НАПИСАНО (не повторяйся, опирайся на введённые понятия):',
-    ...written.map((item) => `## ${item.title}\n…${item.tail}`),
+    'УЖЕ НАПИСАНО (это уже сказано — не повторяй и не называй эти сведения отсутствующими):',
+    ...items,
   ].join('\n\n');
 }
 
@@ -322,6 +461,129 @@ export function splitSummary(text: string): { summary: string; body: string } {
   };
 }
 
+/**
+ * Сколько раз раздел переписывается после заявки на недостающий код.
+ *
+ * Три — включая первую попытку: одной дочитки обычно хватает, вторая
+ * страхует неточный диапазон. Дальше растёт только время ожидания.
+ */
+const MAX_ATTEMPTS = 3;
+
+/** Первая попытка идёт потоком; починки — без него: черновик уже показан. */
+async function streamSection(params: {
+  messages: ChatMessage[];
+  llm: Llm;
+  model: string;
+  emit: Emit;
+  index: number;
+}): Promise<string> {
+  let accumulated = '';
+  let shown = 0;
+  let summarySent = false;
+
+  const answer = await params.llm.stream(
+    { model: params.model, messages: params.messages },
+    (delta) => {
+      accumulated += delta;
+
+      // Служебный блок не для читателя: хвост, который может оказаться его
+      // началом, придерживается до следующего куска.
+      const visible = accumulated.slice(0, visibleLength(accumulated));
+      if (visible.length > shown) {
+        params.emit({ type: 'delta', text: visible.slice(shown), section: params.index });
+        shown = visible.length;
+      }
+
+      if (summarySent) return;
+
+      const split = splitSummary(visible);
+      if (split.body.length > 0 || visible.length > SUMMARY_LIMIT) {
+        params.emit({ type: 'section-summary', index: params.index, summary: split.summary });
+      }
+    },
+  );
+
+  // Придержанный хвост отдаётся после потока: короткий раздел иначе не показал
+  // бы ни одного символа, пока маркер не будет исключён окончательно.
+  const tail = answer.text.slice(0, visibleLength(answer.text));
+  if (tail.length > shown) {
+    params.emit({ type: 'delta', text: tail.slice(shown), section: params.index });
+  }
+
+  return answer.text;
+}
+
+
+/**
+ * Текст раздела с починкой по заявке.
+ *
+ * Раздел сам называет адрес, которого ему не хватило. Адрес проверяется по
+ * корпусу и файлу, участок читается с диска, раздел переписывается. Пустое
+ * место вместо тела метода перестаёт быть тупиком — и остаётся в пределах
+ * трёх попыток, о которых договорились.
+ */
+async function writeSectionText(params: {
+  messages: ChatMessage[];
+  source: CorpusSource;
+  state: ChatState;
+  llm: Llm;
+  config: RagConfig;
+  emit: Emit;
+  index: number;
+  present: string[];
+  alive: () => boolean;
+}): Promise<string> {
+  let text = '';
+  let supplement = '';
+  let draft = '';
+  const present = new Set(params.present);
+
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    if (!params.alive()) break;
+
+    const messages = withSupplement(params.messages, supplement, draft);
+    account(params.state, messages);
+
+    text =
+      attempt === 0
+        ? await streamSection({
+            messages,
+            llm: params.llm,
+            model: params.config.heavyModel,
+            emit: params.emit,
+            index: params.index,
+          })
+        : await params.llm.complete({ model: params.config.heavyModel, messages });
+
+    const { body, gaps } = splitGaps(text);
+    text = body;
+
+    // Заявка бывает и прозой: «тело не приведено» рядом с путём. Такой путь
+    // тоже читается — иначе честная фраза раздела остаётся тупиком.
+    const wanted = missingGaps({ body, explicit: gaps, source: params.source, present });
+    const resolved = resolveGaps({ gaps: wanted, source: params.source });
+    if (resolved.paths.length === 0) break;
+
+    for (const path of resolved.paths) {
+      present.add(path);
+      // Дочитанное одним разделом остаётся всем следующим: факт, найденный
+      // один раз, не должен снова считаться отсутствующим в соседнем разделе.
+      pinPage(params.state, path);
+    }
+
+    params.emit({
+      type: 'stage',
+      stage: 'write',
+      note: `Дочитываю для раздела: ${resolved.paths.join(', ')}`,
+    });
+
+    supplement = [supplement, resolved.text].filter(Boolean).join('\n\n');
+    draft = body;
+  }
+
+  return text;
+}
+
 export async function writeSections(params: {
   plan: SectionsPlan;
   state: ChatState;
@@ -332,7 +594,7 @@ export async function writeSections(params: {
   emit: Emit;
   alive: () => boolean;
 }): Promise<string[]> {
-  const written: { title: string; tail: string }[] = [];
+  const written: WrittenSection[] = [];
   const sources = new Set<string>();
   const budget = Math.max(4_000, params.config.contextCharBudget / 2);
 
@@ -352,14 +614,21 @@ export async function writeSections(params: {
       source: params.source,
       map: params.map,
     });
-    const { text, truncated } = renderSectionMaterial(pages, budget, params.config);
+
+    /**
+     * Реестр считается по всему собранному, а не по набору раздела: он отвечает
+     * на «есть ли это в разборе вообще», и именно этого не знал раздел.
+     */
+    const ledger = sourceLedger(materialPages(params.state));
+    const { text, truncated } = renderSectionMaterial(pages, budget, params.config, ledger);
 
     for (const page of pages.slice(0, 6)) {
       params.emit({
         type: 'reading',
         path: page.path,
-        chars: page.text.length,
+        chars: (page.raw || page.text).length,
         truncated: truncated.includes(page.path),
+        source: { state: page.rawState ?? 'ok', chars: (page.raw ?? '').length },
       });
     }
 
@@ -386,38 +655,23 @@ export async function writeSections(params: {
       },
     ];
 
-    account(params.state, messages);
+    const answer = await writeSectionText({
+      messages,
+      source: params.source,
+      state: params.state,
+      llm: params.llm,
+      config: params.config,
+      emit: params.emit,
+      index,
+      present: pages.map((page) => page.path),
+      alive: params.alive,
+    });
 
-    /**
-     * Поток идёт в состояние как есть, но суть отделяется на лету.
-     *
-     * Как только первый абзац закрыт, отдаём `section-summary`: карточка
-     * раздела показывает выжимку сразу, не дожидаясь конца раздела. Без
-     * этого читатель ждал бы весь текст — а он и есть то, что сворачивается.
-     */
-    let accumulated = '';
-    let summarySent = false;
+    const split = splitSummary(answer);
 
-    const answer = await params.llm.stream(
-      { model: params.config.heavyModel, messages },
-      (delta) => {
-        accumulated += delta;
-        params.emit({ type: 'delta', text: delta, section: index });
-
-        if (summarySent) return;
-
-        const split = splitSummary(accumulated);
-        // Первый абзац закрыт — выжимка готова, тело уже началось.
-        if (split.body.length > 0 || accumulated.length > SUMMARY_LIMIT) {
-          summarySent = true;
-          params.emit({ type: 'section-summary', index, summary: split.summary });
-        }
-      },
-    );
-
-    const split = splitSummary(answer.text);
-
-    if (!summarySent && split.summary) {
+    // Суть уточняется по итоговому тексту: первая попытка могла не содержать
+    // дочитанных строк, а карточка обязана показывать последнюю версию.
+    if (split.summary) {
       params.emit({ type: 'section-summary', index, summary: split.summary });
     }
 
@@ -431,15 +685,12 @@ export async function writeSections(params: {
     params.emit({ type: 'section', index, title: section.title, phase: 'end' });
 
     for (const page of pages) sources.add(page.path);
-    written.push({ title: section.title, tail: tailOf(answer.text) });
+    written.push({
+      title: section.title,
+      summary: split.summary,
+      paths: pages.map((page) => page.path),
+    });
   }
 
   return [...sources];
-}
-
-/** Хвост раздела: следующему нужно знать, о чём уже сказано. */
-function tailOf(text: string, limit = 700): string {
-  const flat = text.trim();
-
-  return flat.length <= limit ? flat : `…${flat.slice(flat.length - limit)}`;
 }

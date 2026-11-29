@@ -76,7 +76,7 @@ function documentation(): RawDocumentation {
 }
 
 describe('шум в индексе', () => {
-  it('не индексирует файлы, отсеянные как шум', async () => {
+  it('не индексирует артефакты, но тесты оставляет', async () => {
     const project = projectWith(documentation());
 
     try {
@@ -85,9 +85,9 @@ describe('шум в индексе', () => {
       const paths = documents.map((document) => document.metadata.path);
 
       expect(paths).toContain('src/live.ts');
+      expect(paths).toContain('src/__tests__/a.test.ts');
       expect(paths).not.toContain('src/conductor.ts.bak');
       expect(paths).not.toContain('package-lock.json');
-      expect(paths).not.toContain('src/__tests__/a.test.ts');
     } finally {
       project.cleanup();
     }

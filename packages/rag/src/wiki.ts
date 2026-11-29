@@ -96,10 +96,38 @@ function semanticOf(index: DocIndex | undefined): SemanticSearch | undefined {
 
       const outcome = await index.searcher.search(query, limit);
 
-      return outcome.pages.map((page: { path: string; score: number }) => ({
-        path: page.path,
-        score: page.score,
-      }));
+      /**
+       * Фрагменты сущностей не выбрасываются.
+       *
+       * Прежде наружу уходили только страницы, и точное попадание в метод
+       * превращалось в «страница целиком». Здесь сохраняется адрес участка:
+       * по нему материал читает тело, а не пересказ о нём.
+       */
+      const seen = new Set<string>();
+      const entities = outcome.fragments.flatMap((fragment) => {
+        const { name, relPath, fromLine, toLine } = fragment;
+        if (!name || !relPath || fromLine === undefined || toLine === undefined) return [];
+
+        const key = `${fragment.path}:${relPath}:${name}:${fromLine}`;
+        if (seen.has(key)) return [];
+        seen.add(key);
+
+        return [
+          {
+            path: fragment.path,
+            score: fragment.score,
+            entity: { name, relPath, fromLine, toLine },
+          },
+        ];
+      });
+
+      return [
+        ...outcome.pages.map((page: { path: string; score: number }) => ({
+          path: page.path,
+          score: page.score,
+        })),
+        ...entities,
+      ];
     } catch (error) {
       // Повторная попытка при следующем вопросе: база могла подняться.
       prepared = undefined;

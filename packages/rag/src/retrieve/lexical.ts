@@ -1,3 +1,4 @@
+import { isTestPath } from '../corpus/load';
 import type { CorpusPage } from '../corpus/types';
 
 /**
@@ -266,12 +267,25 @@ function scoreOf(page: CorpusPage, needles: Set<string>): number {
   }, 0);
 }
 
+/**
+ * Вес тестовой страницы ниже исходной.
+ *
+ * Тест называет проверяемый модуль и повторяет его слова, поэтому на вопросе
+ * о самом модуле он мог встать выше него. Найти тест это не мешает — он
+ * по-прежнему участвует и приходит связью, — но материал начинается с кода.
+ */
+const TEST_WEIGHT = 0.7;
+
 export function lexicalScores(question: string, pages: CorpusPage[]): Scored[] {
   const needles = new Set(keysOfText(question));
   if (needles.size === 0) return [];
 
   return pages
-    .map((page) => ({ page, score: scoreOf(page, needles) }))
+    .map((page) => {
+      const score = scoreOf(page, needles);
+
+      return { page, score: isTestPath(page.path) ? score * TEST_WEIGHT : score };
+    })
     .filter((item) => item.score > 0)
     .sort((left, right) => right.score - left.score);
 }

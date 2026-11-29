@@ -5,6 +5,7 @@ import {
   findPage,
   kindLabel,
   nodeAnchor,
+  nodeTitle,
   routeOf,
   sourceUrl,
   type DocClaim,
@@ -91,7 +92,7 @@ function Node({ node }: { node: DocNode }) {
   return (
     <div className="node" id={nodeAnchor(node.name)}>
       <h3 className="node__name">
-        {node.name}
+        {nodeTitle(node)}
         <span className="node__kind">{node.kind}</span>
         <span className="node__lines">
           {sourceUrl(node.relPath, node.fromLine) ? (
@@ -213,7 +214,7 @@ export function PageView() {
       {page.nodes.length > 0 ? (
         <Section title="Из чего состоит">
           {page.nodes.map((node) => (
-            <Node key={node.name} node={node} />
+            <Node key={nodeTitle(node)} node={node} />
           ))}
         </Section>
       ) : null}

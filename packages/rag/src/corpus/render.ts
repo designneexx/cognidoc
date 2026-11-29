@@ -44,9 +44,14 @@ function section(title: string, items: string[]): string {
   return items.length > 0 ? `${title}:\n${items.map((item) => `- ${item}`).join('\n')}\n` : '';
 }
 
+/** Имя сущности для читателя: метод показывается с классом. */
+function nodeName(node: { name: string; owner?: string }): string {
+  return node.owner ? `${node.owner}.${node.name}` : node.name;
+}
+
 function renderNode(node: RawNode): string {
   const lines = [
-    `${node.name} (${node.kind}, строки ${node.fromLine}–${node.toLine}) — ${node.description}`,
+    `${nodeName(node)} (${node.kind}, строки ${node.fromLine}–${node.toLine}) — ${node.description}`,
     node.declaration ? `Объявление: ${node.declaration}` : '',
     typeof node.selfDescriptveness === 'number'
       ? `Самодостаточность описания: ${node.selfDescriptveness}`
@@ -59,7 +64,9 @@ function renderNode(node: RawNode): string {
       : '',
     (node.dependents ?? []).length > 0
       ? `Используется в: ${(node.dependents ?? []).map(renderRelation).join('; ')}`
-      : '',
+      : // Отсутствие — результат разбора, а не свойство проекта: сущность может
+        // вызываться только снаружи, и молчание здесь читалось как «не используется».
+        'Входящих связей в документации не найдено',
     node.detail ?? '',
   ].filter(Boolean);
 
@@ -91,7 +98,7 @@ export function renderBrief(
     nodes.length > 0
       ? `Сущности: ${nodes
           .slice(0, 8)
-          .map((node) => `${node.name} (${node.kind}) — ${firstSentence(node.description)}`)
+          .map((node) => `${nodeName(node)} (${node.kind}) — ${firstSentence(node.description)}`)
           .join('; ')}`
       : '',
     `Заголовок: ${title}`,
@@ -149,7 +156,7 @@ export function renderCategory(category: RawCategory): string {
       'Сущности возможности',
       (category.nodes ?? []).map(
         (node) =>
-          `${node.name} — \`${node.relPath}\`${node.fromLine ? `:${node.fromLine}–${node.toLine ?? node.fromLine}` : ''}`,
+          `${node.owner ? `${node.owner}.` : ''}${node.name} — \`${node.relPath}\`${node.fromLine ? `:${node.fromLine}–${node.toLine ?? node.fromLine}` : ''}`,
       ),
     ),
     (category.coveredParts ?? []).length > 0

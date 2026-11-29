@@ -38,6 +38,17 @@ export type RolesInput = {
 
 export type RolesResult = { described: number; tagged: number };
 
+/**
+ * Имя сущности для Аналитика: `Bench.run`, а не `run`.
+ *
+ * В одной компоненте бывает два метода с одинаковым именем, и карта ответов
+ * по голому имени прикрепляла одно описание к обоим. Граф при этом продолжает
+ * жить по `name`: связи в документации называют метод без владельца.
+ */
+function qualified(node: EntityNode): string {
+  return node.owner ? `${node.owner}.${node.name}` : node.name;
+}
+
 /** Нормализация тега: словарь и так поплывёт, регистр плодить незачем. */
 function normaliseTags(tags: string[]): string[] {
   const cleaned = tags
@@ -198,7 +209,7 @@ export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Pro
         relPaths: representation.relPaths,
         purpose: representation.purpose,
         nodes: nodes.map((node) => ({
-          name: node.name,
+          name: qualified(node),
           kind: node.kind,
           description: node.description,
           usages: usagesOf(node, input.index, input.being, input.graph, input.usageLimit),
@@ -222,9 +233,18 @@ export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Pro
     // Сверка по именам: автор описывает уже проверенные сущности и не может
     // добавить новую. Несовпавшее имя просто не находит, к чему прикрепиться.
     const byName = new Map(answer.nodes.map((item) => [item.name, item]));
+    const plain = new Map<string, number>();
+    for (const node of nodes) plain.set(node.name, (plain.get(node.name) ?? 0) + 1);
 
     for (const node of nodes) {
-      const enriched = byName.get(node.name);
+      /**
+       * Основной ключ — `Class.method`. Запасной по голому имени допустим,
+       * только если оно единственное: иначе описание одного `run` досталось
+       * бы обоим.
+       */
+      const enriched =
+        byName.get(qualified(node)) ??
+        (plain.get(node.name) === 1 ? byName.get(node.name) : undefined);
       if (!enriched) continue;
 
       node.detail = enriched.detail;

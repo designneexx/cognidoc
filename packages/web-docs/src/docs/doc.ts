@@ -13,6 +13,8 @@ export type DocConnection = { question: string; answer: string; evidence: DocEvi
 export type DocNeighbour = { relPath: string; purpose: string };
 export type DocNode = {
   name: string;
+  /** Класс метода: `Bench` для `Bench.run`. */
+  owner?: string;
   kind: string;
   description: string;
   /** Развёрнутое описание роли в системе. */
@@ -70,6 +72,8 @@ export type DocPage = {
 export type DocCategoryNode = {
   key: string;
   name: string;
+  /** Класс метода: в категории два `run` иначе неразличимы. */
+  owner?: string;
   kind: string;
   description: string;
   relPath: string;
@@ -196,6 +200,13 @@ export function findCategory(name: string): DocCategory | undefined {
 /** Подкатегории по имени родителя. */
 export function childrenOf(name?: string): DocCategory[] {
   return (DOC?.categories ?? []).filter((category) => category.parent === name);
+}
+
+/** Имя сущности для читателя: метод показывается с классом. */
+export function nodeTitle(node: { name?: string; owner?: string }): string {
+  const name = node.name ?? '';
+
+  return node.owner && name ? `${node.owner}.${name}` : name;
 }
 
 /** Якорь сущности на странице файла: по нему ведёт ссылка из навигации. */

@@ -30,6 +30,7 @@ function matchesCategory(category: DocCategory, query: string): boolean {
     (category.nodes ?? []).some(
       (node) =>
         node.name.toLowerCase().includes(needle) ||
+        (node.owner ?? '').toLowerCase().includes(needle) ||
         (node.label ?? '').toLowerCase().includes(needle) ||
         node.description.toLowerCase().includes(needle),
     )

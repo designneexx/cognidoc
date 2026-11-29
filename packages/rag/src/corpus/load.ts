@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'pathe';
 import { renderBrief, renderCategory, renderPage } from './render';
+import { describeSourceRoot, resolveSourceRoot } from './root';
+import { readSource, type SourceCache } from './source';
 import type { CorpusPage, CorpusSource, RawDocumentation, RawNode } from './types';
 
 export type { CorpusSource };
@@ -20,9 +20,6 @@ export type { CorpusSource };
  * внутри обработчика HTTP. Кэш убирает разницу между «прочитать файл» и
  * «прочитать файл повторно», а она здесь и была источником задержки.
  */
-
-/** Потолок на исходник: один минифицированный файл иначе съедает весь контекст. */
-const MAX_RAW_CHARS = 40_000;
 
 const OVERVIEW_PATH = 'Обзор проекта';
 export const CATEGORY_PREFIX = 'возможность: ';
@@ -49,25 +46,6 @@ export function parseDocumentation(text: string): RawDocumentation {
   return parsed;
 }
 
-function rawSource(projectDir: string, relPath: string, cache: Map<string, string>): string {
-  const cached = cache.get(relPath);
-  if (cached !== undefined) return cached;
-
-  let text: string;
-  try {
-    text = readFileSync(join(projectDir, relPath), 'utf8');
-  } catch {
-    // Файл мог быть удалён после генерации: страница о нём всё ещё осмысленна.
-    text = '';
-  }
-
-  const capped =
-    text.length > MAX_RAW_CHARS ? `${text.slice(0, MAX_RAW_CHARS)}\n…[исходник обрезан]` : text;
-  cache.set(relPath, capped);
-
-  return capped;
-}
-
 function capabilitiesOfNodes(nodes: RawNode[]): string[] {
   return [...new Set(nodes.flatMap((node) => node.capabilities ?? []))];
 }
@@ -82,9 +60,6 @@ function capabilitiesOfNodes(nodes: RawNode[]): string[] {
  * Роль таких файлов видна из пути, и решать это кодом дешевле, чем моделью.
  */
 const NOISE = [
-  '__tests__',
-  '.test.',
-  '.spec.',
   '.bak',
   'package-lock.json',
   'yalc.lock',
@@ -95,6 +70,26 @@ const NOISE = [
   'settings.local.json',
   '.yalc/',
 ];
+
+/**
+ * Тест — часть проекта, а не шум.
+ *
+ * Прежде тестовые страницы отсеивались здесь же, и связь «код ↔ тест» не
+ * существовала ни в корпусе, ни в карте: вопрос о проверках упирался в
+ * документацию, из которой проверки удалены. Отсеиваются только артефакты,
+ * по которым отвечать бессмысленно.
+ */
+const TEST_MARKERS = ['__tests__/', '.test.', '.spec.', '/test/', '/tests/'];
+
+export function isTestPath(relPath: string): boolean {
+  const normalized = relPath.split('\\').join('/').toLowerCase();
+
+  return (
+    TEST_MARKERS.some((marker) => normalized.includes(marker)) ||
+    normalized.startsWith('test/') ||
+    normalized.startsWith('tests/')
+  );
+}
 
 function isNoise(relPath: string): boolean {
   const normalized = relPath.split('\\').join('/');
@@ -109,8 +104,11 @@ function isNoise(relPath: string): boolean {
  * PostgreSQL: повторять правила отбора страниц в отдельном загрузчике значило
  * бы завести вторую правду о том, что попадает в корпус и что отсеяно как шум.
  */
-export function toPages(doc: RawDocumentation, projectDir: string): CorpusPage[] {
-  const rawCache = new Map<string, string>();
+export function toPages(
+  doc: RawDocumentation,
+  projectDir: string,
+  sources: SourceCache = new Map(),
+): CorpusPage[] {
 
   const overview: CorpusPage = {
     path: OVERVIEW_PATH,
@@ -158,9 +156,14 @@ export function toPages(doc: RawDocumentation, projectDir: string): CorpusPage[]
         text: renderPage(page),
         brief: renderBrief(page.title ?? page.relPath, page.purpose ?? '', capabilities, nodes),
         get raw(): string {
-          return rawSource(projectDir, page.relPath, rawCache);
+          return readSource(projectDir, page.relPath, sources).text;
+        },
+        get rawState() {
+          return readSource(projectDir, page.relPath, sources).status;
         },
         nodes,
+        dependsOn: (page.dependsOn ?? []).map((neighbour) => neighbour.relPath),
+        usedBy: (page.usedBy ?? []).map((neighbour) => neighbour.relPath),
         capabilities,
         kind: 'page' as const,
       };
@@ -177,19 +180,31 @@ export function corpusOf(doc: RawDocumentation | undefined, projectDir: string):
   const cache: LineCache = new Map();
   // Один кэш исходников на корпус: иначе lines() и ленивый raw читали бы
   // тот же файл независимо, и кэш существовал бы только по названию.
-  const sources = new Map<string, string>();
+  const sources: SourceCache = new Map();
+
+  /**
+   * Каталог исходников проверяется по путям корпуса, а не берётся на веру.
+   * Документация из базы принадлежит тому проекту, откуда её сгенерировали,
+   * а сервис может работать из другого каталога — и тогда каждый `relPath`
+   * указывает в пустоту при том, что файлы существуют.
+   */
+  const chosen = resolveSourceRoot(projectDir, doc);
+  const note = describeSourceRoot(chosen, projectDir, doc?.rootDir);
+  if (note) process.stderr.write(note);
+
+  const root = chosen.root;
 
   const lines = (relPath: string): string[] => {
     const cached = cache.get(relPath);
     if (cached) return cached;
 
-    cache.set(relPath, splitLines(rawSource(projectDir, relPath, sources)));
+    cache.set(relPath, splitLines(readSource(root, relPath, sources).text));
 
     return cache.get(relPath) ?? [];
   };
 
   return {
-    pages: doc ? toPages(doc, projectDir) : [],
+    pages: doc ? toPages(doc, root, sources) : [],
     lines,
     slice(relPath: string, fromLine: number, toLine: number): string {
       return lines(relPath)
@@ -214,7 +229,11 @@ export function syncInputOf(
     throw new Error('в документации нет generatedAt — перегенерируй её');
   }
 
-  return { documentation: text, generatedAt: doc.generatedAt, pages: toPages(doc, projectDir) };
+  // Индексация читает те же исходники, что и ответы: `package.json` и конфиги
+  // попадают в векторы текстом, и неверный корень молча лишал бы их содержимого.
+  const root = resolveSourceRoot(projectDir, doc).root;
+
+  return { documentation: text, generatedAt: doc.generatedAt, pages: toPages(doc, root) };
 }
 
 /** Перечень всего, что есть в корпусе, без описаний: дёшево и снимает «этого нет в проекте». */

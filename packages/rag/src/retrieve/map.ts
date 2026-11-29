@@ -138,6 +138,22 @@ function adjacency(pages: CorpusPage[]): { out: Adjacency; into: Adjacency } {
         add(into, page.path, relation.relPath);
       }
     }
+
+    /**
+     * Связи уровня файла.
+     *
+     * У тестов сущностей почти нет, а импорт проверяемого модуля есть:
+     * без этих рёбер страница теста оставалась изолированной, и связь
+     * «код ↔ тест» не находилась ни в одну сторону.
+     */
+    for (const relPath of page.dependsOn ?? []) {
+      add(out, page.path, relPath);
+      add(into, relPath, page.path);
+    }
+    for (const relPath of page.usedBy ?? []) {
+      add(out, relPath, page.path);
+      add(into, page.path, relPath);
+    }
   }
 
   return { out, into };

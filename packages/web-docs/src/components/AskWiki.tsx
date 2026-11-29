@@ -38,6 +38,7 @@ function pushLine(process: Process, line: ProcLine): Process {
       kind: 'reading',
       paths: [...new Set([...last.paths, ...line.paths])],
       chars: last.chars + line.chars,
+      unavailable: [...new Set([...last.unavailable, ...line.unavailable])],
     };
 
     return { ...process, lines: [...process.lines.slice(0, -1), merged] };
@@ -293,6 +294,10 @@ export function AskWiki() {
           kind: 'reading',
           paths: [event.path],
           chars: event.chars,
+          unavailable:
+            event.source.state === 'missing' || event.source.state === 'unreadable'
+              ? [event.path]
+              : [],
         });
         flush();
         return;
@@ -418,6 +423,7 @@ export function AskWiki() {
             kind: 'reading',
             paths: [event.path],
             chars: event.chars,
+            unavailable: [],
           });
           flush();
           return;

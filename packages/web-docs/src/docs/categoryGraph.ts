@@ -28,6 +28,8 @@ export type GraphNode = {
   /** Для сущности — где она объявлена, чтобы показать и открыть. */
   relPath?: string;
   name?: string;
+  /** Класс метода: `Bench` для `Bench.run`. */
+  owner?: string;
   line?: number;
   category?: string;
   description?: string;
@@ -121,8 +123,8 @@ function categoriesByEntity(categories: DocCategory[]): Map<string, string[]> {
 }
 
 /** Сущность на странице файла: она несёт связи, которых нет в списке категории. */
-function findNode(page: DocPage | undefined, name: string): DocNode | undefined {
-  return page?.nodes.find((node) => node.name === name);
+function findNode(page: DocPage | undefined, name: string, owner?: string): DocNode | undefined {
+  return page?.nodes.find((node) => node.name === name && node.owner === owner);
 }
 
 export function isCallableKind(kind: string): boolean {
@@ -229,13 +231,14 @@ export function buildCategoryGraph(
       sublabel: item.label ? item.name : item.kind,
       relPath: item.relPath,
       name: item.name,
+      ...(item.owner ? { owner: item.owner } : {}),
       line: item.fromLine,
       description: item.description,
       detail: pageNode?.detail || item.description,
     });
 
     const page = pages[item.relPath];
-    const source = findNode(page, item.name);
+    const source = findNode(page, item.name, item.owner);
 
     /**
      * Два списка, и оба нужны, но по разным причинам.

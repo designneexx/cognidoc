@@ -90,7 +90,13 @@ export type ChatEvent =
   | { type: 'stage'; stage: ChatStage; note: string }
   | { type: 'queries'; queries: string[] }
   | { type: 'hits'; query: string; scanned: number; hits: Hit[] }
-  | { type: 'reading'; path: string; chars: number; truncated: boolean }
+  | {
+      type: 'reading';
+      path: string;
+      chars: number;
+      truncated: boolean;
+      source: { state: 'ok' | 'empty' | 'missing' | 'unreadable' | 'capped'; chars: number };
+    }
   | { type: 'missing'; round: number; items: MissingItem[] }
   | {
       type: 'shape';

@@ -12,6 +12,8 @@
  * третий — самому ответу.
  */
 
+import type { SourceStatus } from '../corpus/types';
+
 export type ChatStage = 'understand' | 'plan' | 'search' | 'gate' | 'shape' | 'write' | 'sections';
 
 export type Hit = { path: string; score: number; kind: 'overview' | 'category' | 'page' };
@@ -113,8 +115,20 @@ export type ChatEvent =
   | { type: 'queries'; queries: string[] }
   /** Что нашлось по одному запросу, с числом просмотренных единиц. */
   | { type: 'hits'; query: string; scanned: number; hits: Hit[] }
-  /** Что попало в контекст: читатель видит, какие файлы модель читает. */
-  | { type: 'reading'; path: string; chars: number; truncated: boolean }
+  /**
+   * Что попало в контекст: читатель видит, какие файлы модель читает.
+   *
+   * `source` отделён от `chars`: `chars` — сколько знаков материала ушло,
+   * `source` — прочитан ли сам исходник. Без второго «прочитано» означало
+   * и файл целиком, и пустоту вместо удалённого файла.
+   */
+  | {
+      type: 'reading';
+      path: string;
+      chars: number;
+      truncated: boolean;
+      source: { state: SourceStatus; chars: number };
+    }
   /** Чего не хватило и откуда это взять. Повод для добирающего круга. */
   | { type: 'missing'; round: number; items: MissingItem[] }
   /** Выбранная форма ответа и её причина — решение, а не догадка. */

@@ -250,6 +250,14 @@ export type EntityRelation = {
  */
 export type EntityNode = {
   name: string;
+  /**
+   * Класс, которому принадлежит метод.
+   *
+   * Нужен, потому что `run` в `Bench` и `run` в `Task` — разные сущности
+   * с одинаковым именем. Граф по-прежнему ищет по `name`, а навигация
+   * и описание показывают `owner.name`.
+   */
+  owner?: string;
   kind: string;
   description: string;
   /** Развёрнутое описание роли в системе. Проставляется Аналитиком роли. */

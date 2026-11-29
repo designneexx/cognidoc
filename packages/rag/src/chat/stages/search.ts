@@ -56,8 +56,22 @@ function toHit(page: CorpusPage, score: number): Hit {
   return { path: page.path, score, kind: page.kind };
 }
 
-/** Семантическое попадание: путь страницы корпуса и сходство. */
-export type SemanticHit = { path: string; score: number };
+/** Адрес сущности, по которой нашёлся фрагмент: имя и участок в файле. */
+export type SemanticEntity = {
+  name: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+};
+
+/**
+ * Семантическое попадание: путь страницы корпуса и сходство.
+ *
+ * `entity` заполнен, когда вектор нашёлся по описанию сущности, а не страницы.
+ * Такой фрагмент несёт точный участок файла — именно его терял прежний путь,
+ * схлопывая всё в страницу и заставляя модель отвечать «тела нет».
+ */
+export type SemanticHit = { path: string; score: number; entity?: SemanticEntity };
 
 /**
  * Семантический поиск. `undefined` — индекс недоступен, и вызывающий работает
@@ -107,6 +121,10 @@ export function directHits(params: {
   for (const item of lexical) keep(item.page, lexicalWeight(item.score, top));
 
   for (const item of params.semantic) {
+    // Сущность обрабатывается отдельно: у неё есть участок файла, и сводить
+    // её к странице значит потерять то, ради чего она нашлась.
+    if (item.entity) continue;
+
     const page = byPath.get(item.path);
     if (!page) continue;
 
@@ -114,6 +132,51 @@ export function directHits(params: {
   }
 
   return [...best.values()].sort((left, right) => right.score - left.score);
+}
+
+/** Потолок участка сущности: тело на сотни строк отвечает хуже своего начала. */
+const MAX_ENTITY_CHARS = 12_000;
+
+/**
+ * Участки сущностей из семантической выдачи.
+ *
+ * Страницы может не быть среди прямых попаданий: вопрос был про метод, а
+ * описание страницы слова метода не содержит. Тогда участок добавляется
+ * как материал страницы — с пометкой исходника, а не вместо него.
+ */
+function addEntitySlices(params: {
+  semantic: SemanticHit[];
+  source: CorpusSource;
+  state: ChatState;
+  emit: Emit;
+}): void {
+  const byPath = new Map(params.source.pages.map((page) => [page.path, page]));
+
+  for (const hit of params.semantic) {
+    const entity = hit.entity;
+    if (!entity) continue;
+
+    const page = byPath.get(hit.path);
+    if (!page || params.state.candidates.has(page.path)) continue;
+
+    const text = params.source
+      .slice(entity.relPath, entity.fromLine, entity.toLine)
+      .slice(0, MAX_ENTITY_CHARS);
+    if (text.trim().length === 0) continue;
+
+    takePage(
+      params.state,
+      { ...page, raw: text, rawState: 'ok', rawMode: 'fragment' },
+      semanticWeight(hit.score) + 0.05,
+    );
+    params.emit({
+      type: 'reading',
+      path: page.path,
+      chars: text.length,
+      truncated: text.length >= MAX_ENTITY_CHARS,
+      source: { state: 'ok', chars: text.length },
+    });
+  }
 }
 
 /** Один запрос: попадания по смыслу и словам плюс их ближайшие связи. */
@@ -182,6 +245,13 @@ async function searchOnce(params: {
       takePage(params.state, page, RELATED_WEIGHT);
     }
   }
+
+  addEntitySlices({
+    semantic,
+    source: params.source,
+    state: params.state,
+    emit: params.emit,
+  });
 
   return ranked.map((item) => item.page);
 }

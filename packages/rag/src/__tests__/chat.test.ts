@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent } from '../chat/events';
 import { runChat } from '../chat/session';
+import { writeSingle } from '../chat/stages/write';
+import { createState } from '../chat/state';
 import type { CorpusSource } from '../corpus/load';
 import type { CorpusPage } from '../corpus/types';
 import type { Llm } from '../llm';
@@ -105,12 +107,27 @@ function stubLlm(handlers: Handlers = {}): Llm & { roles: string[]; sent: string
         );
       }
 
+      if (system.includes('один раздел ответа')) {
+        roles.push('section');
+        return handlers.section?.() ?? 'раздел';
+      }
+
       roles.push('compress');
       return 'сжатый вопрос';
     },
     async stream(params, onDelta): Promise<{ text: string; stop: 'stop' }> {
-      roles.push('answer');
+      const system = params.messages[0]?.content ?? '';
       sent.push(params.messages.map((message) => message.content).join('\n'));
+
+      if (system.includes('один раздел ответа')) {
+        roles.push('section');
+        const text = handlers.section?.() ?? 'раздел';
+        onDelta(text);
+
+        return { text, stop: 'stop' };
+      }
+
+      roles.push('answer');
       const text = handlers.answer?.(onDelta) ?? 'ответ';
 
       return { text, stop: 'stop' };
@@ -275,6 +292,124 @@ describe('разговор', () => {
     expect(shape).toBeTruthy();
   });
 
+  it('дочитывает файл, который раздел назвал прозой вместо блока заявки', async () => {
+    /**
+     * Раздел часто не ставит блок, а пишет «тело не приведено» и называет путь
+     * рядом. Такой путь тоже читается: иначе честная фраза остаётся тупиком,
+     * хотя файл лежит в корпусе и открывается одной операцией.
+     */
+    const big = Array.from({ length: 8 }, (_, index) =>
+      page(`src/big${index}.ts`, 'проверка доказательств '.repeat(600)),
+    );
+    const target = page('test/add.test.ts', 'тесты добавления задач');
+
+    const source: CorpusSource = {
+      pages: [target, ...big],
+      lines: (path) =>
+        path === 'test/add.test.ts' ? ['test("add", () => {', '  expect(add(1, 2)).toBe(3);', '});'] : [],
+      slice: () => '',
+    };
+
+    let calls = 0;
+    const llm = stubLlm({
+      section: () => {
+        calls += 1;
+
+        return calls === 1
+          ? 'Тело `test/add.test.ts` в материалах не приведено.'
+          : 'Тест складывает числа и проверяет результат.';
+      },
+    });
+
+    const { events, emit } = collect();
+
+    await runChat({
+      question: 'проверка доказательств',
+      source,
+      map: buildCorpusMap(source.pages),
+      llm,
+      config: config({ contextCharBudget: 20_000 }),
+      emit,
+    });
+
+    expect(llm.sent.join('\n')).toContain('expect(add(1, 2)).toBe(3);');
+    expect(
+      events.some((event) => event.type === 'stage' && event.note.includes('Дочитываю')),
+    ).toBe(true);
+    expect(events.at(-1)).toMatchObject({ type: 'done' });
+  });
+
+  it('делится дочитанным с соседними разделами и помнит, что уже сказано', async () => {
+    /**
+     * Факт, найденный одним разделом, не должен снова считаться отсутствующим
+     * в соседнем: дочитанный файл закрепляется за всем разбором. А следующий
+     * раздел видит суть и единицы предыдущего, иначе повторяет его словами.
+     */
+    const body = ['test("add", () => {', '  expect(add(1, 2)).toBe(3);', '});'].join('\n');
+    const big = Array.from({ length: 8 }, (_, index) =>
+      page(`src/big${index}.ts`, 'проверка доказательств '.repeat(600)),
+    );
+    const target: CorpusPage = {
+      ...page('test/add.test.ts', 'тесты добавления задач'),
+      get raw(): string {
+        return body;
+      },
+      rawState: 'ok',
+    };
+
+    const source: CorpusSource = {
+      pages: [target, ...big],
+      lines: (path) => (path === 'test/add.test.ts' ? body.split('\n') : []),
+      slice: () => '',
+    };
+
+    let calls = 0;
+    const llm = stubLlm({
+      sections: () =>
+        JSON.stringify({
+          thesis: 'тезис',
+          sections: [
+            {
+              title: 'Проверки',
+              question: 'какие тесты проверяют',
+              why: 'зачем',
+              queries: ['проверка'],
+            },
+            {
+              title: 'Поведение',
+              question: 'как ведёт себя задача',
+              why: 'зачем',
+              queries: ['проверка'],
+            },
+          ],
+        }),
+      section: () => {
+        calls += 1;
+
+        return calls === 1
+          ? 'Тело `test/add.test.ts` в материалах не приведено.'
+          : 'ответ раздела';
+      },
+    });
+
+    await runChat({
+      question: 'проверка доказательств',
+      source,
+      map: buildCorpusMap(source.pages),
+      llm,
+      config: config({ contextCharBudget: 20_000 }),
+      emit: () => undefined,
+    });
+
+    const withBody = llm.sent.filter((text) => text.includes('expect(add(1, 2)).toBe(3);'));
+
+    // Первый раз — дочитка первого раздела, второй — материал второго из закреплённого.
+    expect(withBody.length).toBeGreaterThanOrEqual(2);
+    expect(llm.sent.some((text) => text.includes('Суть: ответ раздела'))).toBe(true);
+    expect(llm.sent.some((text) => text.includes('Единицы: ') && text.includes('test/add.test.ts')))
+      .toBe(true);
+  });
+
   it('отдаёт модели исходник, а не только пересказ: иначе ответ «команд не приведено»', async () => {
     /**
      * Ровно тот случай, что был в жизни: описание корневого `package.json`
@@ -317,6 +452,100 @@ describe('разговор', () => {
     const answerContext = llm.sent.at(-1) ?? '';
     expect(answerContext).toContain('auto-js-doc-gen generate --dir .');
     expect(answerContext).toContain('ИСХОДНИК');
+  });
+
+  it('добирает тело сущности из семантического попадания', async () => {
+    const body = ['run() {', '  this.fn();', '}'].join('\n');
+    const engine: CorpusPage = {
+      ...page('src/engine.ts', 'движок задач'),
+      raw: '',
+      rawState: 'missing',
+    };
+    const engineSource: CorpusSource = {
+      pages: [engine],
+      lines: () => body.split('\n'),
+      slice: () => body,
+    };
+    const llm = stubLlm();
+    const { events, emit } = collect();
+
+    await runChat({
+      question: 'что делает run',
+      source: engineSource,
+      map: buildCorpusMap([engine]),
+      llm,
+      config: config(),
+      emit,
+      semantic: async () => [
+        {
+          path: 'src/engine.ts',
+          score: 0.9,
+          entity: { name: 'run', relPath: 'src/engine.ts', fromLine: 1, toLine: 3 },
+        },
+      ],
+    });
+
+    expect(llm.sent.at(-1)).toContain('this.fn()');
+    expect(events.some((event) => event.type === 'reading' && event.source.state === 'ok')).toBe(
+      true,
+    );
+  });
+
+  it('помечает недоступный исходник сбоем чтения, а не отсутствием кода', async () => {
+    const llm = stubLlm();
+    const broken: CorpusPage = {
+      ...page('src/bench.ts', 'описание Bench'),
+      raw: '',
+      rawState: 'missing',
+    };
+
+    await writeSingle({
+      state: createState({
+        question: 'что делает Bench.run',
+        ask: 'Bench.run',
+        normalised: false,
+        maxSectionPages: 3,
+      }),
+      pages: [broken],
+      source: source([broken]),
+      inventory: '- src/bench.ts',
+      history: [],
+      llm,
+      config: config(),
+      emit: () => undefined,
+    });
+
+    expect(llm.sent.join('\n')).toContain('ИСХОДНИК НЕДОСТУПЕН');
+  });
+
+  it('не теряет пометку у страницы, вытесненной в краткие', async () => {
+    const llm = stubLlm();
+    const normal = Array.from({ length: 4 }, (_, index) =>
+      page(`src/part${index}.ts`, 'описание части'),
+    );
+    const broken: CorpusPage = {
+      ...page('src/bench.ts', 'описание Bench'),
+      raw: '',
+      rawState: 'missing',
+    };
+
+    await writeSingle({
+      state: createState({
+        question: 'что делает Bench.run',
+        ask: 'Bench.run',
+        normalised: false,
+        maxSectionPages: 3,
+      }),
+      pages: [...normal, broken],
+      source: source([...normal, broken]),
+      inventory: '- src/bench.ts',
+      history: [],
+      llm,
+      config: config(),
+      emit: () => undefined,
+    });
+
+    expect(llm.sent.join('\n')).toContain('ИСХОДНИК НЕДОСТУПЕН');
   });
 
   it('отдаёт событие ошибки, а не молчит, когда корпус пуст', async () => {

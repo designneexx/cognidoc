@@ -53,6 +53,8 @@ export type EntityRelation = {
 
 export type RawNode = {
   name: string;
+  /** Класс метода: `Bench` для `Bench.run`. У прочих сущностей пусто. */
+  owner?: string;
   kind: string;
   description: string;
   /**
@@ -115,7 +117,15 @@ export type RawCategory = {
   parts?: string[];
   coveredParts?: string[];
   /** Сущности возможности. Категория задаётся ими, а не файлами. */
-  nodes?: { key?: string; name: string; relPath: string; fromLine?: number; toLine?: number }[];
+  nodes?: {
+    key?: string;
+    name: string;
+    /** Класс метода: `Bench` для `Bench.run`. */
+    owner?: string;
+    relPath: string;
+    fromLine?: number;
+    toLine?: number;
+  }[];
 };
 
 export type RawDocumentation = {
@@ -125,6 +135,14 @@ export type RawDocumentation = {
    * что артефакт уже опубликован: сравнение содержимого дороже и хрупче.
    */
   generatedAt?: string;
+  /**
+   * Корень, от которого считались `relPath` при генерации.
+   *
+   * Необязателен: документация старых прогонов его не несёт, и тогда корень
+   * остаётся за вызывающим. Новые прогоны записывают его всегда — без него
+   * сервис не может отличить «файла нет» от «читаю не тот каталог».
+   */
+  rootDir?: string;
   purpose?: string;
   overview?: string;
   categories?: RawCategory[];
@@ -157,13 +175,43 @@ export type CorpusPage = {
   readonly brief: string;
   /** Исходник читается лениво: в контекст попадают единицы, а корпус — весь. */
   readonly raw?: string;
+  /**
+   * Исход чтения исходника. `undefined` — единица не привязана к файлу
+   * (обзор, возможность), и пометки о недоступности у неё быть не может.
+   */
+  readonly rawState?: SourceStatus;
+  /**
+   * Что лежит в `raw`: файл целиком или участок, прочитанный по имени.
+   *
+   * Различие нужно читателю: «исходник приведён» о теле метода и о файле
+   * означает разное, и без пометки фрагмент выглядел бы всем содержимым.
+   */
+  readonly rawMode?: 'full' | 'fragment';
   readonly nodes: RawNode[];
+  /**
+   * Прямые связи уровня файла из документации.
+   *
+   * У тестов узлов почти нет — связи лежат на странице: тест импортирует
+   * проверяемый модуль. Без этих полей карта видела только связи сущностей
+   * и теряла ровно тот случай, ради которого тесты и нужны.
+   */
+  readonly dependsOn?: string[];
+  readonly usedBy?: string[];
   /** Возможности, которым служит эта единица корпуса. */
   readonly capabilities: string[];
   readonly kind: CorpusKind;
 };
 
 export type CorpusKind = 'overview' | 'category' | 'page';
+
+/**
+ * Исход чтения исходника.
+ *
+ * `missing` и `unreadable` — сбой чтения, а не факт о проекте; `empty` — файл
+ * есть, но пуст; `capped` — прочитан не целиком. Материал модели различает их
+ * пометкой, иначе отсутствие файла выглядит как отсутствие кода.
+ */
+export type SourceStatus = 'ok' | 'empty' | 'missing' | 'unreadable' | 'capped';
 
 export type CorpusSource = {
   pages: CorpusPage[];

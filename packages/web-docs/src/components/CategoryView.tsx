@@ -1,8 +1,9 @@
 import { useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { buildCategoryGraph, type CategoryGraph, type GraphNode } from '../docs/categoryGraph';
-import { DOC, findCategory, nodeAnchor, routeOf } from '../docs/doc';
+import { DOC, findCategory, nodeAnchor, nodeTitle, routeOf } from '../docs/doc';
 import { CategoryGraphView } from './CategoryGraphView';
+import { MarkdownView } from './MarkdownView';
 
 /**
  * Страница возможности: описание, граф и сущности.
@@ -93,14 +94,44 @@ function Entities({ graph }: { graph: CategoryGraph }) {
               <code>{relPath}</code>
             </p>
             <ul className="links">
-              {nodes.map((node) => (
-                <li key={node.id}>
-                  <Link to={`${routeOf(node.relPath ?? '')}#${nodeAnchor(node.name ?? '')}`}>
-                    {node.label}
-                  </Link>
-                  <span className="links__why"> — {node.description}</span>
-                </li>
-              ))}
+              {nodes.map((node) => {
+                const pageNode = node.relPath
+                  ? DOC?.pages[node.relPath]?.nodes.find(
+                      (item) => item.name === node.name && item.owner === node.owner,
+                    )
+                  : undefined;
+
+                return (
+                  <li key={node.id}>
+                    <div className="node">
+                      <h3 className="node__name">
+                        <Link to={`${routeOf(node.relPath ?? '')}#${nodeAnchor(node.name ?? '')}`}>
+                          {node.name ? nodeTitle(node) : node.label}
+                        </Link>
+                        {pageNode ? <span className="node__kind">{pageNode.kind}</span> : null}
+                        {pageNode ? (
+                          <span className="node__lines">
+                            {pageNode.relPath}:{pageNode.fromLine}–{pageNode.toLine}
+                          </span>
+                        ) : null}
+                      </h3>
+                      {pageNode?.tags.length ? (
+                        <p className="node__tags">
+                          {pageNode.tags.map((tag) => (
+                            <span key={tag} className="node__tag">
+                              {tag}
+                            </span>
+                          ))}
+                        </p>
+                      ) : null}
+                      {node.label && node.label !== node.name ? (
+                        <p className="cat__hint">Смысловое имя: {node.label}</p>
+                      ) : null}
+                      {pageNode?.detail ? <MarkdownView markdown={pageNode.detail} /> : null}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         ))}

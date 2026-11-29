@@ -1,9 +1,21 @@
 import type { RagConfig } from '../../config';
+import type { CorpusSource } from '../../corpus/load';
+import { sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
 import type { ChatMessage, Llm } from '../../llm';
 import { allocateByNeed } from '../../retrieve/budget';
 import type { Emit } from '../events';
 import { account, type ChatState } from '../state';
+import {
+  GAP_CLOSE,
+  GAP_OPEN,
+  missingGaps,
+  resolveGaps,
+  splitGaps,
+  visibleLength,
+  withSupplement,
+  type CodeGap,
+} from './repair';
 
 /**
  * Ответ одним вызовом.
@@ -31,13 +43,10 @@ const SYSTEM = [
   '  знать внутренние термины. Если термин нужен — объясни его в скобках одним',
   '  словом, а не предполагай, что он знаком;',
   '- дружелюбно и по делу. Без снисходительности и без «как вы знаете»;',
-  '- с примером. Один конкретный пример стоит абзаца общих слов: где это лежит,',
-  '  как выглядит в коде, что произойдёт при вызове;',
-  '- можешь коротко сказать, ПОЧЕМУ сделано именно так, если в документации это',
-  '  видно: какое требование привело к такому решению;',
-  '- только если читатель ЯВНО просит технических подробностей («подробнее»,',
-  '  «на уровне кода», «технически», «покажи детали») — рассказывай внутреннее',
-  '  устройство, имена типов, порядок вызовов. Без просьбы не углубляйся.',
+  '- приводи пример только когда он действительно проясняет ответ;',
+  '- называй важные сущности, пути и точные значения из исходника; раскрывай',
+  '  внутреннее устройство, только когда оно нужно для ответа или явно запрошено;',
+  '- поясняй причину решения, только если она подтверждается документацией;',
   '',
   'Это помощник по документации, а не инструмент правок. Если читатель просит',
   'что-то ИЗМЕНИТЬ или ПРОЧИТАТЬ КОД для правки — не составляй план и не описывай,',
@@ -48,28 +57,51 @@ const SYSTEM = [
   'Если в исходнике есть команда, строка скрипта, значение параметра — приводи их',
   'дословно: это самый проверяемый вид ответа.',
   '',
-  'ФОРМАТ: первое предложение — прямой ответ на вопрос, без вступлений.',
-  'Читатель по умолчанию видит только его, остальное раскрывается по желанию.',
-  'Дальше — детали, и только те, что добавляют к ответу, а не пересказывают',
-  'устройство проекта вообще.',
+  'Если для ответа не хватает конкретного кода — не описывай нехватку прозой,',
+  'а в самом конце добавь блок:',
+  GAP_OPEN,
+  'src/файл.ts:120-160',
+  GAP_CLOSE,
+  'Только пути из перечня единиц и точные диапазоны: блок будет прочитан,',
+  'и ответ переписан с этими строками. Фразы «тело не приведено», «содержимое',
+  'не показано» бесполезны — их место занимает блок.',
+  '',
+  'ФОРМАТ: каждый ответ начинай отдельной строкой «💡 Коротко: ...» — одним',
+  'предложением с главным выводом. После неё отвечай по прежним правилам:',
+  'первое предложение основного текста — прямой ответ на вопрос, без вступления.',
+  'Затем — только важные пояснения, которые добавляют новую информацию; не',
+  'повторяй одну мысль разными словами. Структурируй ответ списком, если так',
+  'несколько важных пунктов яснее, чем абзац.',
   '',
   'Ограничения формулируй от документации, а не от собеседника:',
   '  плохо: «вы не предоставили», «в этой выборке нет», «данные не были переданы»;',
   '  хорошо: «в документации этого проекта параметр не описан» — и только если',
   '  его действительно нет ни в описаниях, ни в показанных исходниках.',
+  'Если исходник помечен «НЕДОСТУПЕН» или «ПУСТ» — это состояние чтения, а не факт',
+  'о проекте: скажи об этом прямо, но не выдавай сбой за отсутствие кода.',
   'Чего нет в перечне единиц — того в документации не описано; так и скажи одной фразой.',
   'Краткое описание можно упомянуть, но опираться на него как на разобранный код нельзя.',
+  '«Входящих связей не найдено» — результат разбора, а не доказательство неиспользования:',
+  'публичная сущность может вызываться только внешними потребителями.',
   'Не достраивай по общим соображениям о программировании.',
   '',
-  'Коротко: 3-6 предложений. Списки только если их просят.',
-  'Ссылайся на источники, называя путь в обратных кавычках.',
+  'Обычно отвечай в 2-5 предложениях; добавляй детали, только если они нужны',
+  'для точности или обоснования. Ссылайся на источники, называя путь в обратных кавычках.',
   'Отвечай по-русски, markdown-ом.',
 ].join('\n');
 
 const SHORT_SYSTEM = [
   'Ты — Вики, помощник по документации этого проекта.',
+  'Каждый ответ начинай отдельной строкой «💡 Коротко: ...» — одним предложением с главным выводом; затем соблюдай остальные правила ниже.',
   'Ответь прямо на вопрос, сухо и по делу, без вступления и воды.',
   'Используй только предоставленные материалы; не додумывай отсутствующие факты.',
+  'Если исходник помечен недоступным — это сбой чтения, а не отсутствие кода; скажи об этом.',
+  'Если нужен конкретный код, которого нет — допиши в конце блок:',
+  GAP_OPEN,
+  'src/файл.ts:120-160',
+  GAP_CLOSE,
+  'Блок будет прочитан, и ответ переписан. Краткость — не повод остановиться на «не прочитано».',
+  'Не пиши вместо блока «не показано», «тела нет»: назови путь в блоке — его прочтут.',
   'Обычно достаточно одного-двух предложений. Не составляй разделы и списки, если без них можно ответить.',
   'Ссылайся на источники, называя путь в обратных кавычках. Отвечай по-русски, markdown-ом.',
 ].join('\n');
@@ -125,9 +157,10 @@ function renderUnit(page: CorpusPage, budget: number): { text: string; truncated
   const raw = page.raw ?? '';
   const description = page.text;
   const boilerplate = page.summary ? `Назначение: ${page.summary}\n` : '';
+  const notice = sourceNotice(page.path, page.rawState);
 
   if (!raw) {
-    const text = `${boilerplate}${description}`;
+    const text = [boilerplate, notice, description].filter(Boolean).join('\n');
 
     return { text: text.slice(0, budget), truncated: text.length > budget };
   }
@@ -166,7 +199,9 @@ function renderDetails(
    */
   const head = pages.slice(0, DETAILED_UNITS);
   const small = pages.slice(DETAILED_UNITS).filter((page) => {
-    const size = (page.raw ?? page.text).length;
+    // Пустой `raw` — это ещё и недоступный исходник, а не только пустой файл.
+    // По нему страница выглядела крошечной и уходила в краткие, теряя пометку.
+    const size = page.raw ? page.raw.length : page.text.length;
 
     return size > 0 && size <= SMALL_UNIT_CHARS;
   });
@@ -183,7 +218,7 @@ function renderDetails(
    * где регистрируется команда. Сначала оплачиваются мелкие — им хватает
    * немного и целиком, — остаток делится между крупными.
    */
-  const needs = detailed.map((page) => (page.raw ?? page.text).length + DESCRIPTION_CAP);
+  const needs = detailed.map((page) => (page.raw || page.text).length + DESCRIPTION_CAP);
   const limits = allocateByNeed(needs, budget);
 
   const rendered = detailed.map((page, index) => ({
@@ -216,9 +251,121 @@ export function detailedPaths(pages: CorpusPage[]): string[] {
   return pages.slice(0, DETAILED_UNITS).map((page) => page.path);
 }
 
+/** Поток без служебного блока: хвост, похожий на его начало, придерживается. */
+async function streamAnswer(params: {
+  llm: Llm;
+  model: string;
+  messages: ChatMessage[];
+  emit: Emit;
+}): Promise<string> {
+  let accumulated = '';
+  let shown = 0;
+
+  const answer = await params.llm.stream(
+    { model: params.model, messages: params.messages },
+    (delta) => {
+      accumulated += delta;
+
+      const visible = accumulated.slice(0, visibleLength(accumulated));
+      if (visible.length > shown) {
+        params.emit({ type: 'delta', text: visible.slice(shown) });
+        shown = visible.length;
+      }
+    },
+  );
+
+  // Хвост, придержанный ради маркера, отдаётся после потока: иначе последние
+  // символы ответа остались бы только в итоговом тексте и пропали бы из экрана.
+  const tail = answer.text.slice(0, visibleLength(answer.text));
+  if (tail.length > shown) {
+    params.emit({ type: 'delta', text: tail.slice(shown) });
+  }
+
+  return answer.text;
+}
+
+/** Сколько раз дочитывать по заявке: дальше это уже перебор материала. */
+const MAX_ATTEMPTS = 3;
+
+/** Одна дочитка: прочитанное дописывается к запросу, ответ переписывается. */
+async function repairOnce(params: {
+  messages: ChatMessage[];
+  state: ChatState;
+  llm: Llm;
+  model: string;
+  emit: Emit;
+  body: string;
+  supplement: string;
+  resolved: { text: string; paths: string[] };
+}): Promise<{ body: string; gaps: CodeGap[] }> {
+  params.emit({
+    type: 'stage',
+    stage: 'write',
+    note: `Дочитываю: ${params.resolved.paths.join(', ')}`,
+  });
+
+  const messages = withSupplement(params.messages, params.supplement, params.body);
+  account(params.state, messages);
+
+  const draft = await params.llm.complete({ model: params.model, messages });
+
+  return splitGaps(draft);
+}
+
+/**
+ * Дочитывание по заявке.
+ *
+ * Короткий ответ обязан ответить, а не остановиться на «исходник обрезан»:
+ * заявленный адрес проверяется, читается с диска, и ответ переписывается.
+ * Повтор ограничен — заявка не повод читать проект заново.
+ */
+async function repairAnswer(params: {
+  messages: ChatMessage[];
+  state: ChatState;
+  source: CorpusSource;
+  present: string[];
+  llm: Llm;
+  config: RagConfig;
+  emit: Emit;
+  body: string;
+  gaps: CodeGap[];
+}): Promise<{ text: string; paths: string[] }> {
+  let body = params.body;
+  let gaps = params.gaps;
+  let supplement = '';
+  const paths = new Set<string>();
+
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const present = [...params.present, ...paths];
+    const wanted = missingGaps({ body, explicit: gaps, source: params.source, present });
+    const resolved = resolveGaps({ gaps: wanted, source: params.source });
+    if (resolved.paths.length === 0) break;
+
+    for (const path of resolved.paths) paths.add(path);
+    supplement = [supplement, resolved.text].filter(Boolean).join('\n\n');
+
+    const next = await repairOnce({
+      messages: params.messages,
+      state: params.state,
+      llm: params.llm,
+      model: params.config.answerModel,
+      emit: params.emit,
+      body,
+      supplement,
+      resolved,
+    });
+
+    body = next.body;
+    gaps = next.gaps;
+  }
+
+  return { text: body, paths: [...paths] };
+}
+
 export async function writeSingle(params: {
   state: ChatState;
   pages: CorpusPage[];
+  source: CorpusSource;
   inventory: string;
   history: ChatMessage[];
   llm: Llm;
@@ -241,8 +388,9 @@ export async function writeSingle(params: {
     params.emit({
       type: 'reading',
       path: page.path,
-      chars: (page.raw ?? page.text).length,
+      chars: (page.raw || page.text).length,
       truncated: truncated.includes(page.path),
+      source: { state: page.rawState ?? 'ok', chars: (page.raw ?? '').length },
     });
   }
 
@@ -264,9 +412,28 @@ export async function writeSingle(params: {
 
   account(params.state, messages);
 
-  const answer = await params.llm.stream({ model: params.config.answerModel, messages }, (delta) =>
-    params.emit({ type: 'delta', text: delta }),
-  );
+  const answer = await streamAnswer({
+    llm: params.llm,
+    model: params.config.answerModel,
+    messages,
+    emit: params.emit,
+  });
 
-  return { truncated, text: answer.text };
+  const { body, gaps } = splitGaps(answer);
+  const repaired = await repairAnswer({
+    messages,
+    state: params.state,
+    source: params.source,
+    present: params.pages.map((page) => page.path),
+    llm: params.llm,
+    config: params.config,
+    emit: params.emit,
+    body,
+    gaps,
+  });
+
+  return {
+    truncated: [...new Set([...truncated, ...repaired.paths])],
+    text: repaired.text,
+  };
 }

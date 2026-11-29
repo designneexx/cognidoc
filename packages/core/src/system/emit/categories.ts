@@ -25,6 +25,8 @@ export type CategoryNode = {
   /** Тот же ключ, что у узла на странице части. */
   key: string;
   name: string;
+  /** Класс метода: в категории два `run` иначе неразличимы. */
+  owner?: string;
   kind: string;
   description: string;
   relPath: string;
@@ -169,6 +171,7 @@ export function buildCategories(input: CategoryInput): DocCategory[] {
   const nodes: CategoryNode[] = classified.map((node) => ({
     key: node.key,
     name: node.name,
+    ...(node.owner ? { owner: node.owner } : {}),
     kind: node.kind,
     description: node.description,
     relPath: node.relPath,

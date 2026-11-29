@@ -10,6 +10,7 @@ import type {
   FileRepresentation,
 } from '../../types';
 import { FileStore, type SyncFileReader } from '../being/fileStore';
+import { methodsOf } from '../being/methods';
 import { itemDone, itemFailed, itemStarted } from '../io/logger';
 import { runPool } from './scheduler';
 
@@ -224,10 +225,20 @@ export async function runAnatomist(
     const survived = acceptNodes(proposed, input.being, input.store, representation.relPaths);
     rejected += proposed.length - survived.length;
 
-    representation.nodes = survived;
-    itemDone(what, Date.now() - startedAt, `сущностей ${survived.length}`);
+    /**
+     * Методы добавляются после проверки классов и не проходят через модель
+     * обнаружения: их строки уже в коде. Проверке они не нужны — в отличие
+     * от описания, которое модель могла выдумать, здесь выдумки нет.
+     */
+    const methods = methodsOf(survived, input.being, input.store);
+    representation.nodes = [...survived, ...methods];
+    itemDone(
+      what,
+      Date.now() - startedAt,
+      `сущностей ${survived.length}, методов ${methods.length}`,
+    );
 
-    return survived.length;
+    return representation.nodes.length;
   });
 
   for (const result of results) {

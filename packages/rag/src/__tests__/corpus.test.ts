@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { corpusOf, renderCatalog, renderInventory } from '../corpus/load';
 import type { RawDocumentation } from '../corpus/types';
+import { buildCorpusMap } from '../retrieve/map';
 
 /**
  * Исходники читаются с диска, поэтому и проверяются на диске: подмена fs скрыла
@@ -95,6 +96,26 @@ function documentation(): RawDocumentation {
   };
 }
 
+function withTestPage(doc: RawDocumentation): RawDocumentation {
+  return {
+    ...doc,
+    pages: {
+      ...doc.pages,
+      'src/a.test.ts': {
+        relPath: 'src/a.test.ts',
+        title: 'Тесты проверки',
+        purpose: 'проверяет утверждения из src/a.ts',
+        dependsOn: [{ relPath: 'src/a.ts', purpose: 'проверяет' }],
+        usedBy: [],
+        externals: [],
+        claims: [],
+        connections: [],
+        nodes: [],
+      },
+    },
+  };
+}
+
 describe('корпус', () => {
   it('складывает в единицы обзор, возможности и части системы', async () => {
     const project = projectWith(documentation());
@@ -154,7 +175,7 @@ describe('корпус', () => {
     }
   });
 
-  it('не падает на файле, удалённом после генерации', async () => {
+  it('не падает на файле, удалённом после генерации, и помечает его missing', async () => {
     const project = projectWith(documentation());
 
     try {
@@ -162,6 +183,86 @@ describe('корпус', () => {
       const page = source.pages.find((item) => item.path === 'src/a.ts');
 
       expect(page?.raw).toBe('');
+      expect(page?.rawState).toBe('missing');
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('отличает пустой исходник от удалённого', async () => {
+    const project = projectWith(documentation(), { 'src/a.ts': '' });
+
+    try {
+      const source = corpusOf(project.doc, project.dir);
+
+      expect(source.pages.find((item) => item.path === 'src/a.ts')?.rawState).toBe('empty');
+      expect(source.pages.find((item) => item.path === 'src/b.ts')?.rawState).toBe('missing');
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('помечает прочитанный исходник как ok', async () => {
+    const project = projectWith(documentation(), { 'src/a.ts': 'const a = 1;' });
+
+    try {
+      const source = corpusOf(project.doc, project.dir);
+      const page = source.pages.find((item) => item.path === 'src/a.ts');
+
+      expect(page?.rawState).toBe('ok');
+      expect(page?.raw).toBe('const a = 1;');
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('не выбрасывает тестовую страницу как шум и сохраняет её связи', async () => {
+    const project = projectWith(withTestPage(documentation()));
+
+    try {
+      const source = corpusOf(project.doc, project.dir);
+      const page = source.pages.find((item) => item.path === 'src/a.test.ts');
+
+      expect(page).toBeTruthy();
+      expect(page?.dependsOn).toEqual(['src/a.ts']);
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('связывает тест с проверяемым файлом в обе стороны', async () => {
+    const project = projectWith(withTestPage(documentation()));
+
+    try {
+      const source = corpusOf(project.doc, project.dir);
+      const map = buildCorpusMap(source.pages);
+
+      expect(map.linksOf('src/a.test.ts')).toContainEqual(
+        expect.objectContaining({ path: 'src/a.ts', kind: 'direct' }),
+      );
+      expect(map.linksOf('src/a.ts')).toContainEqual(
+        expect.objectContaining({ path: 'src/a.test.ts', kind: 'direct' }),
+      );
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('по-прежнему отсеивает lock-файлы', async () => {
+    const doc = documentation();
+    const withLock: RawDocumentation = {
+      ...doc,
+      pages: {
+        ...doc.pages,
+        'package-lock.json': { relPath: 'package-lock.json', title: 'lock', nodes: [] },
+      },
+    };
+    const project = projectWith(withLock);
+
+    try {
+      const source = corpusOf(project.doc, project.dir);
+
+      expect(source.pages.some((item) => item.path === 'package-lock.json')).toBe(false);
     } finally {
       project.cleanup();
     }

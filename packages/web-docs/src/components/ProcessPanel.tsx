@@ -79,12 +79,20 @@ function Line({ line }: { line: ProcLine }) {
   }
 
   if (line.kind === 'reading') {
+    const broken = line.unavailable;
+
     return (
-      <div className="proc__line">
+      <div className={`proc__line${broken.length > 0 ? ' proc__line--alert' : ''}`}>
         <span className="proc__mark">{MARKS.reading}</span>
         <span className="proc__note">
           Читаю {line.paths.length} {line.paths.length === 1 ? 'единицу' : 'единиц'}
           <span className="proc__meta"> · {thousands(line.chars)} знаков</span>
+          {broken.length > 0 ? (
+            <span className="proc__meta">
+              {' '}
+              · исходник недоступен: {broken.join(', ')}
+            </span>
+          ) : null}
         </span>
         <span />
         <PathChips paths={line.paths.slice(0, 8)} />
