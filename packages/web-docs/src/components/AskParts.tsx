@@ -308,7 +308,11 @@ export function Bubble({
       ) : null}
 
       {hasSections ? (
-        <AnswerSections sections={message.sections ?? []} />
+        <AnswerSections
+          sections={message.sections ?? []}
+          summary={message.summary}
+          streaming={streaming}
+        />
       ) : message.content ? (
         <div className={streaming ? 'ask__streaming' : undefined}>
           <MarkdownView markdown={message.content} />

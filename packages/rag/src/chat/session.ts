@@ -12,6 +12,7 @@ import { isNameCandidate, nameOfCandidate, readNames, readNamedSources } from '.
 import { addPaths, searchRound, type SemanticSearch } from './stages/search';
 import { writeSections, planSections } from './stages/sections';
 import { shapeOf } from './stages/shape';
+import { writeOverview } from './stages/summary';
 import { reduceQuestion } from './stages/understand';
 import { writeSingle } from './stages/write';
 import { createState, materialPages, type ChatState } from './state';
@@ -329,13 +330,26 @@ export async function runChat(params: ChatParams): Promise<void> {
       }
     }
 
+    /**
+     * Режим «Спроси Вики» отвечает разделами всегда.
+     *
+     * Прежде форма зависела от объёма материала, и на небольшом вопросе
+     * читатель получал один поток без разделов и без сводки. Теперь разделы —
+     * свойство режима, а не следствие размера: сводка впереди и разбор ниже
+     * выглядят одинаково независимо от того, сколько нашлось.
+     *
+     * «Коротко» и вызовы без режима не тронуты: первый по-прежнему отвечает
+     * одним вызовом, второй выбирает форму по материалу.
+     */
     const shape =
       params.mode === 'short'
         ? {
             kind: 'single' as const,
             why: 'режим «Спроси Вики (коротко)» ограничивает ответ одним вызовом',
           }
-        : shapeOf(questionState, pages, params.config);
+        : params.mode === 'full'
+          ? { kind: 'sections' as const, why: 'режим «Спроси Вики» отвечает разделами' }
+          : shapeOf(questionState, pages, params.config);
 
     if (shape.kind === 'single') {
       const result = await writeSingle({
@@ -368,9 +382,10 @@ export async function runChat(params: ChatParams): Promise<void> {
       llm: params.llm,
       config: params.config,
       emit: send,
+      fallback: params.mode === 'full',
     });
 
-    const sources = await writeSections({
+    const written = await writeSections({
       plan,
       state: questionState,
       source: params.source,
@@ -383,9 +398,34 @@ export async function runChat(params: ChatParams): Promise<void> {
 
     if (!alive()) return;
 
+    /**
+     * Сводка идёт после разделов, а показывается перед ними.
+     *
+     * Суммировать можно только готовое, поэтому её нельзя отдать первой по
+     * времени. Порядок на экране задаёт фронт: сводка встаёт над списком
+     * разделов, как только приходит. Если сводка не получилась, ответ всё
+     * равно полный — разделы уже написаны и отданы.
+     */
+    try {
+      await writeOverview({
+        question: questionState.question,
+        ask: questionState.ask,
+        thesis: plan.thesis,
+        sections: written.sections,
+        llm: params.llm,
+        config: params.config,
+        state: questionState,
+        emit: send,
+      });
+    } catch {
+      send({ type: 'stage', stage: 'write', note: 'Сводку собрать не удалось' });
+    }
+
+    if (!alive()) return;
+
     send({
       type: 'done',
-      sources,
+      sources: written.sources,
       truncated: [],
       usage: usageOf(questionState, pages.length),
     });

@@ -1,5 +1,5 @@
 import type { RagConfig } from '../../config';
-import type { CorpusSource } from '../../corpus/load';
+import { isTestPath, type CorpusSource } from '../../corpus/load';
 import { sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
 import { extractJson } from '../../json';
@@ -10,7 +10,7 @@ import type { CorpusMap } from '../../retrieve/map';
 import { sectionsSchema, type SectionsPlan } from '../../schemas/chat';
 import type { Emit } from '../events';
 import { renderLedger, sourceLedger, type SourceLedger } from '../ledger';
-import { account, materialPages, takePage, type ChatState } from '../state';
+import { account, materialPages, pinPage, takePage, type ChatState } from '../state';
 import {
   GAP_CLOSE,
   GAP_OPEN,
@@ -20,6 +20,7 @@ import {
   visibleLength,
   withSupplement,
 } from './repair';
+import type { WrittenSection } from './summary';
 
 /**
  * Ответ по разделам — то, что прежде было отдельным режимом.
@@ -83,8 +84,10 @@ const WRITE_SYSTEM = [
   '- связи между частями — главное. Если A влияет на B, скажи через что:',
   '  вызов, общая возможность, общий контракт;',
   '- называй пути в обратных кавычках: читатель должен иметь возможность проверить;',
-  '- включай только важные пояснения, не повторяй уже сказанное; списки используй,',
-  '  когда они делают несколько пунктов яснее;',
+  '- в «УЖЕ НАПИСАНО» перечислены суть прежних разделов и их единицы: не повторяй',
+  '  это и не называй отсутствующим то, что там уже разобрано; добавляй новое;',
+  '- включай только важные пояснения; списки используй, когда они делают несколько',
+  '  пунктов яснее;',
   '- никаких вступлений и заключений; каждый абзац несёт факт, путь или связь;',
   '',
   'ЕСЛИ ВОПРОС ПРО ИЗМЕНЕНИЕ КОДА — раздел обязан сказать, где и что менять:',
@@ -105,14 +108,6 @@ const WRITE_SYSTEM = [
   'Длина — по потребности вопроса: сначала суть, затем только важные детали.',
   'Не больше 900 слов на раздел. Суть — не больше 250 знаков: карточка свёрнута, длинное в неё не влезет.',
   '',
-  'ЕСЛИ В МАТЕРИАЛЕ НЕ ХВАТАЕТ КОДА — в самом конце, после всего текста, добавь блок:',
-  GAP_OPEN,
-  'src/файл.ts:120-160',
-  GAP_CLOSE,
-  'Только пути из перечня единиц и точные диапазоны строк: блок будет прочитан,',
-  'и раздел перепишется с этими строками. Если приведённого достаточно — блока нет.'
-].join('\n');
-
   'ЕСЛИ В МАТЕРИАЛЕ НЕ ХВАТАЕТ КОДА — не описывай нехватку прозой, а в самом конце',
   'текста добавь блок:',
   GAP_OPEN,
@@ -121,7 +116,25 @@ const WRITE_SYSTEM = [
   'Блок читается с диска, и раздел переписывается с этими строками. Поэтому фразы',
   '«тело не приведено», «содержимое не показано», «этих тестов нет в материале»',
   'бесполезны: их место — этот блок. Путь бери только из перечня единиц, строки —',
-  'точным диапазоном. Если приведённого достаточно — блока нет.'
+  'точным диапазоном. Если приведённого достаточно — блока нет.',
+].join('\n');
+
+const RELATED_PER_HIT = 2;
+/** Сколько попаданий брать по одному запросу: обычный раздел и тестовый. */
+const HITS_PER_QUERY = 3;
+const TEST_HITS_PER_QUERY = 5;
+
+/** Слова тестового раздела: перечисление проверок требует больше единиц, чем вывод. */
+const TEST_WORDS = ['тест', 'test', 'spec', 'фикстур'];
+
+/** Насколько расширить окно раздела, который говорит о тестах. */
+const TEST_SECTION_BONUS = 3;
+
+function shapeHint(): string {
+  return JSON.stringify({
+    thesis: 'одно предложение',
+    sections: [
+      { title: 'заголовок', question: 'вопрос раздела', why: 'зачем', queries: ['слова'] },
     ],
   });
 }
@@ -134,12 +147,28 @@ function renderMaterialIndex(pages: CorpusPage[]): string {
     .join('\n');
 }
 
+/** Разбор плана: битый ответ модели — не исключение, а повод отступить к запасу. */
+function readPlan(raw: string): unknown {
+  try {
+    return extractJson(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function planSections(params: {
   state: ChatState;
   pages: CorpusPage[];
   llm: Llm;
   config: RagConfig;
   emit: Emit;
+  /**
+   * Разделы обязательны, и план — не повод отменить ответ.
+   *
+   * Это для режима, где разделы обещаны всегда: разбор плана сорвался,
+   * и один раздел по самому вопросу лучше ошибки на весь ответ.
+   */
+  fallback?: boolean;
 }): Promise<SectionsPlan> {
   params.emit({ type: 'stage', stage: 'sections', note: 'Составляю план разделов' });
 
@@ -168,14 +197,34 @@ export async function planSections(params: {
     messages,
   });
 
-  const parsed = sectionsSchema.safeParse(extractJson(raw));
+  const parsed = sectionsSchema.safeParse(readPlan(raw));
 
   /**
    * План не разобрался — разделы не пишутся. Писать без плана значит
    * вернуться к одному длинному ответу, который обрывается на пределе окна:
    * обрывок, выданный за результат, хуже честного одного вызова.
    */
-  if (!parsed.success) throw new Error('план разделов не соответствует формату');
+  if (!parsed.success) {
+    if (!params.fallback) throw new Error('план разделов не соответствует формату');
+
+    params.emit({
+      type: 'stage',
+      stage: 'sections',
+      note: 'План не разобрался — пишу один раздел по вопросу',
+    });
+
+    return {
+      thesis: params.state.question,
+      sections: [
+        {
+          title: 'Ответ',
+          question: params.state.question,
+          why: '',
+          queries: [params.state.ask],
+        },
+      ],
+    };
+  }
 
   params.emit({
     type: 'shape',
@@ -208,10 +257,22 @@ export function materialOf(params: {
   const byPath = new Map(params.source.pages.map((page) => [page.path, page]));
   const own = new Set<string>();
 
+  /**
+   * Тестовому разделу нужно больше единиц.
+   *
+   * Вопрос «какие тесты это проверяют» отвечается перечислением файлов, а не
+   * выводом: пяти страниц хватало на два теста, и раздел писал, что остальных
+   * в материалах нет. Поэтому тестовый раздел и находит, и берёт больше —
+   * иначе расширенное окно осталось бы пустым.
+   */
+  const about = `${params.section.title} ${params.section.question}`.toLowerCase();
+  const testByWords = TEST_WORDS.some((word) => about.includes(word));
+  const perQuery = testByWords ? TEST_HITS_PER_QUERY : HITS_PER_QUERY;
+
   for (const query of params.section.queries) {
     const hits = lexicalScores(query, params.source.pages)
       .filter((item) => item.page.kind === 'page')
-      .slice(0, HITS_PER_QUERY);
+      .slice(0, perQuery);
 
     for (const hit of hits) {
       own.add(hit.page.path);
@@ -225,7 +286,9 @@ export function materialOf(params: {
   }
 
   const gathered = materialPages(params.state).filter((page) => page.kind === 'page');
-  const limit = params.state.maxSectionPages;
+
+  const isTestSection = testByWords || [...own].some((path) => isTestPath(path));
+  const limit = params.state.maxSectionPages + (isTestSection ? TEST_SECTION_BONUS : 0);
 
   /**
    * Закреплённые идут первыми и всегда.
@@ -363,12 +426,32 @@ export function renderSectionMaterial(
   };
 }
 
-function previousText(written: { title: string; tail: string }[]): string {
+type PreviousSection = Pick<WrittenSection, 'title' | 'summary' | 'paths'>;
+
+/**
+ * Что уже сказано.
+ *
+ * Прежде следующему разделу отдавался хвост предыдущего — то есть вывод без
+ * начала. Раздел не видел, о чём уже сказано, и повторял это своими словами,
+ * а иногда и объявлял те же сведения отсутствующими. Суть и перечень единиц
+ * дают ровно то, что нужно: что покрыто и на чём.
+ */
+function previousText(written: PreviousSection[]): string {
   if (written.length === 0) return 'Это первый раздел.';
 
+  const items = written.map((item) =>
+    [
+      `## ${item.title}`,
+      item.summary ? `Суть: ${item.summary}` : '',
+      item.paths.length > 0 ? `Единицы: ${item.paths.join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  );
+
   return [
-    'УЖЕ НАПИСАНО (не повторяйся, опирайся на введённые понятия):',
-    ...written.map((item) => `## ${item.title}\n…${item.tail}`),
+    'УЖЕ НАПИСАНО (это уже сказано — не повторяй и не называй эти сведения отсутствующими):',
+    ...items,
   ].join('\n\n');
 }
 
@@ -452,6 +535,7 @@ async function streamSection(params: {
 
       const split = splitSummary(visible);
       if (split.body.length > 0 || visible.length > SUMMARY_LIMIT) {
+        summarySent = true;
         params.emit({ type: 'section-summary', index: params.index, summary: split.summary });
       }
     },
@@ -518,7 +602,12 @@ async function writeSectionText(params: {
     const resolved = resolveGaps({ gaps: wanted, source: params.source });
     if (resolved.paths.length === 0) break;
 
-    for (const path of resolved.paths) present.add(path);
+    for (const path of resolved.paths) {
+      present.add(path);
+      // Дочитанное одним разделом остаётся всем следующим: факт, найденный
+      // один раз, не должен снова считаться отсутствующим в соседнем разделе.
+      pinPage(params.state, path);
+    }
 
     params.emit({
       type: 'stage',
@@ -542,8 +631,8 @@ export async function writeSections(params: {
   config: RagConfig;
   emit: Emit;
   alive: () => boolean;
-}): Promise<string[]> {
-  const written: { title: string; tail: string }[] = [];
+}): Promise<{ sources: string[]; sections: WrittenSection[] }> {
+  const written: WrittenSection[] = [];
   const sources = new Set<string>();
   const budget = Math.max(4_000, params.config.contextCharBudget / 2);
 
@@ -634,15 +723,15 @@ export async function writeSections(params: {
     params.emit({ type: 'section', index, title: section.title, phase: 'end' });
 
     for (const page of pages) sources.add(page.path);
-    written.push({ title: section.title, tail: tailOf(answer) });
+    written.push({
+      index,
+      title: section.title,
+      question: section.question,
+      summary: split.summary,
+      body: split.body || split.summary,
+      paths: pages.map((page) => page.path),
+    });
   }
 
-  return [...sources];
-}
-
-/** Хвост раздела: следующему нужно знать, о чём уже сказано. */
-function tailOf(text: string, limit = 700): string {
-  const flat = text.trim();
-
-  return flat.length <= limit ? flat : `…${flat.slice(flat.length - limit)}`;
+  return { sources: [...sources], sections: written };
 }

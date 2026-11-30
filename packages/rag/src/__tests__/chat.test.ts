@@ -60,6 +60,7 @@ type Handlers = {
   sections?: () => string;
   answer?: (onDelta: (text: string) => void) => string;
   section?: () => string;
+  summary?: () => string;
 };
 
 /** Заглушка по ролям: роль узнаётся по системному промпту. */
@@ -110,6 +111,11 @@ function stubLlm(handlers: Handlers = {}): Llm & { roles: string[]; sent: string
       if (system.includes('один раздел ответа')) {
         roles.push('section');
         return handlers.section?.() ?? 'раздел';
+      }
+
+      if (system.includes('краткую сводку разбора')) {
+        roles.push('summary');
+        return handlers.summary?.() ?? 'сводка';
       }
 
       roles.push('compress');
@@ -582,5 +588,172 @@ describe('разговор', () => {
     });
 
     expect(events.some((event) => event.type === 'done')).toBe(false);
+  });
+});
+
+/** План из N разделов: у каждого своё название, чтобы их было видно в материале сводки. */
+function planOf(titles: string[]): string {
+  return JSON.stringify({
+    thesis: 'тезис разбора',
+    sections: titles.map((title) => ({
+      title,
+      question: `что говорит раздел ${title}`,
+      why: 'зачем',
+      queries: ['проверка'],
+    })),
+  });
+}
+
+function summaryPrompt(llm: { sent: string[] }): string | undefined {
+  return llm.sent.find((text) => text.includes('РАЗДЕЛЫ РАЗБОРА (все'));
+}
+
+describe('режим «Спроси Вики»: сводка и разделы', () => {
+  it('строит разделы всегда, даже когда материала мало', async () => {
+    /**
+     * Прежде форма зависела от объёма: на небольшом вопросе ответ приходил
+     * одним потоком, без разборов и без сводки. Теперь разделы — свойство
+     * режима, и читатель получает одинаковую структуру при любом объёме.
+     */
+    const llm = stubLlm();
+    const { events, emit } = collect();
+
+    await runChat({
+      question: 'проверка доказательств',
+      source: source(pages),
+      map: buildCorpusMap(pages),
+      llm,
+      config: config(),
+      mode: 'full',
+      emit,
+    });
+
+    expect(llm.roles).toEqual(expect.arrayContaining(['sections', 'section', 'summary']));
+    expect(events.find((event) => event.type === 'shape')).toMatchObject({
+      kind: 'sections',
+    });
+    expect(events.at(-1)).toMatchObject({ type: 'done' });
+  });
+
+  it('отдаёт сводку после всех разделов и до завершения', async () => {
+    const llm = stubLlm({ sections: () => planOf(['Установка', 'Запуск']) });
+    const { events, emit } = collect();
+
+    await runChat({
+      question: 'как запустить проект',
+      source: source(pages),
+      map: buildCorpusMap(pages),
+      llm,
+      config: config(),
+      mode: 'full',
+      emit,
+    });
+
+    const done = events.map((event) => event.type);
+    const summary = done.lastIndexOf('answer-summary');
+    const lastSection = done.lastIndexOf('section-done');
+
+    expect(summary).toBeGreaterThan(-1);
+    expect(summary).toBeGreaterThan(lastSection);
+    expect(done.at(-1)).toBe('done');
+    expect(events.find((event) => event.type === 'answer-summary')).toMatchObject({
+      summary: 'сводка',
+    });
+  });
+
+  it('строит сводку по всем разделам, а не по первому', async () => {
+    const llm = stubLlm({ sections: () => planOf(['Установка', 'Запуск']) });
+
+    await runChat({
+      question: 'как запустить проект',
+      source: source(pages),
+      map: buildCorpusMap(pages),
+      llm,
+      config: config(),
+      mode: 'full',
+      emit: () => undefined,
+    });
+
+    const prompt = summaryPrompt(llm);
+
+    expect(prompt).toContain('как запустить проект');
+    expect(prompt).toContain('все, 2');
+    expect(prompt).toContain('## Установка');
+    expect(prompt).toContain('## Запуск');
+  });
+
+  it('пишет раздел даже когда план не разобрался', async () => {
+    /**
+     * Разделы в этом режиме обещаны всегда, поэтому сломанный план не повод
+     * остаться без ответа: один раздел по самому вопросу лучше ошибки на весь
+     * ответ. Сводка в этом случае тоже строится — по этому же разделу.
+     */
+    const llm = stubLlm({ sections: () => 'не json' });
+    const { events, emit } = collect();
+
+    await runChat({
+      question: 'проверка доказательств',
+      source: source(pages),
+      map: buildCorpusMap(pages),
+      llm,
+      config: config(),
+      mode: 'full',
+      emit,
+    });
+
+    expect(events.filter((event) => event.type === 'section-done')).toHaveLength(1);
+    expect(events.some((event) => event.type === 'answer-summary')).toBe(true);
+    expect(events.some((event) => event.type === 'error')).toBe(false);
+  });
+
+
+  it('не теряет ни одного раздела на большом вопросе', async () => {
+    /**
+     * Девять разделов — предел плана, и все они обязаны дойти до читателя.
+     * Ограничение количества здесь было бы потерей темы, а не экономией:
+     * вопрос просил разбор целиком.
+     */
+    const titles = Array.from({ length: 9 }, (_, index) => `Тема ${index + 1}`);
+    const llm = stubLlm({ sections: () => planOf(titles) });
+    const { events, emit } = collect();
+
+    await runChat({
+      question: `Разбери устройство проекта целиком: ${'проверка доказательств '.repeat(120)}`,
+      source: source(pages),
+      map: buildCorpusMap(pages),
+      llm,
+      config: config(),
+      mode: 'full',
+      emit,
+    });
+
+    const finished = events.filter((event) => event.type === 'section-done');
+
+    expect(finished).toHaveLength(9);
+    expect(finished.map((event) => (event.type === 'section-done' ? event.index : -1))).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7, 8,
+    ]);
+    expect(events.some((event) => event.type === 'error')).toBe(false);
+
+    const prompt = summaryPrompt(llm);
+    expect(prompt).toContain('все, 9');
+    for (const title of titles) expect(prompt).toContain(`## ${title}`);
+  });
+
+  it('короткий режим по-прежнему отвечает одним вызовом', async () => {
+    const llm = stubLlm();
+
+    await runChat({
+      question: 'проверка доказательств',
+      source: source(pages),
+      map: buildCorpusMap(pages),
+      llm,
+      config: config(),
+      mode: 'short',
+      emit: () => undefined,
+    });
+
+    expect(llm.roles).toContain('answer');
+    expect(llm.roles).not.toContain('sections');
   });
 });

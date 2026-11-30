@@ -51,7 +51,8 @@ export function splitGaps(text: string): { body: string; gaps: CodeGap[] } {
   if (open < 0) return { body: text.trim(), gaps: [] };
 
   const close = text.indexOf(GAP_CLOSE, open + GAP_OPEN.length);
-  const block = close < 0 ? text.slice(open + GAP_OPEN.length) : text.slice(open + GAP_OPEN.length, close);
+  const block =
+    close < 0 ? text.slice(open + GAP_OPEN.length) : text.slice(open + GAP_OPEN.length, close);
   const body = text.slice(0, open).trim();
 
   const gaps = block
@@ -164,11 +165,10 @@ export function missingGaps(params: {
 }
 
 /** Дополнительный материал по заявке: только существующие пути и строки в пределах файла. */
-export function resolveGaps(params: {
-  gaps: CodeGap[];
-  source: CorpusSource;
-  limit?: number;
-}): { text: string; paths: string[] } {
+export function resolveGaps(params: { gaps: CodeGap[]; source: CorpusSource; limit?: number }): {
+  text: string;
+  paths: string[];
+} {
   const known = new Set(params.source.pages.map((page) => page.path));
   const parts: string[] = [];
   const paths = new Set<string>();

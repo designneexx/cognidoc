@@ -20,6 +20,7 @@ import {
   visibleLength,
   withSupplement,
 } from './repair';
+import type { WrittenSection } from './summary';
 
 /**
  * Ответ по разделам — то, что прежде было отдельным режимом.
@@ -115,7 +116,7 @@ const WRITE_SYSTEM = [
   'Блок читается с диска, и раздел переписывается с этими строками. Поэтому фразы',
   '«тело не приведено», «содержимое не показано», «этих тестов нет в материале»',
   'бесполезны: их место — этот блок. Путь бери только из перечня единиц, строки —',
-  'точным диапазоном. Если приведённого достаточно — блока нет.'
+  'точным диапазоном. Если приведённого достаточно — блока нет.',
 ].join('\n');
 
 const RELATED_PER_HIT = 2;
@@ -146,12 +147,28 @@ function renderMaterialIndex(pages: CorpusPage[]): string {
     .join('\n');
 }
 
+/** Разбор плана: битый ответ модели — не исключение, а повод отступить к запасу. */
+function readPlan(raw: string): unknown {
+  try {
+    return extractJson(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function planSections(params: {
   state: ChatState;
   pages: CorpusPage[];
   llm: Llm;
   config: RagConfig;
   emit: Emit;
+  /**
+   * Разделы обязательны, и план — не повод отменить ответ.
+   *
+   * Это для режима, где разделы обещаны всегда: разбор плана сорвался,
+   * и один раздел по самому вопросу лучше ошибки на весь ответ.
+   */
+  fallback?: boolean;
 }): Promise<SectionsPlan> {
   params.emit({ type: 'stage', stage: 'sections', note: 'Составляю план разделов' });
 
@@ -180,14 +197,34 @@ export async function planSections(params: {
     messages,
   });
 
-  const parsed = sectionsSchema.safeParse(extractJson(raw));
+  const parsed = sectionsSchema.safeParse(readPlan(raw));
 
   /**
    * План не разобрался — разделы не пишутся. Писать без плана значит
    * вернуться к одному длинному ответу, который обрывается на пределе окна:
    * обрывок, выданный за результат, хуже честного одного вызова.
    */
-  if (!parsed.success) throw new Error('план разделов не соответствует формату');
+  if (!parsed.success) {
+    if (!params.fallback) throw new Error('план разделов не соответствует формату');
+
+    params.emit({
+      type: 'stage',
+      stage: 'sections',
+      note: 'План не разобрался — пишу один раздел по вопросу',
+    });
+
+    return {
+      thesis: params.state.question,
+      sections: [
+        {
+          title: 'Ответ',
+          question: params.state.question,
+          why: '',
+          queries: [params.state.ask],
+        },
+      ],
+    };
+  }
 
   params.emit({
     type: 'shape',
@@ -389,7 +426,7 @@ export function renderSectionMaterial(
   };
 }
 
-type WrittenSection = { title: string; summary: string; paths: string[] };
+type PreviousSection = Pick<WrittenSection, 'title' | 'summary' | 'paths'>;
 
 /**
  * Что уже сказано.
@@ -399,7 +436,7 @@ type WrittenSection = { title: string; summary: string; paths: string[] };
  * а иногда и объявлял те же сведения отсутствующими. Суть и перечень единиц
  * дают ровно то, что нужно: что покрыто и на чём.
  */
-function previousText(written: WrittenSection[]): string {
+function previousText(written: PreviousSection[]): string {
   if (written.length === 0) return 'Это первый раздел.';
 
   const items = written.map((item) =>
@@ -498,6 +535,7 @@ async function streamSection(params: {
 
       const split = splitSummary(visible);
       if (split.body.length > 0 || visible.length > SUMMARY_LIMIT) {
+        summarySent = true;
         params.emit({ type: 'section-summary', index: params.index, summary: split.summary });
       }
     },
@@ -512,7 +550,6 @@ async function streamSection(params: {
 
   return answer.text;
 }
-
 
 /**
  * Текст раздела с починкой по заявке.
@@ -593,7 +630,7 @@ export async function writeSections(params: {
   config: RagConfig;
   emit: Emit;
   alive: () => boolean;
-}): Promise<string[]> {
+}): Promise<{ sources: string[]; sections: WrittenSection[] }> {
   const written: WrittenSection[] = [];
   const sources = new Set<string>();
   const budget = Math.max(4_000, params.config.contextCharBudget / 2);
@@ -686,11 +723,14 @@ export async function writeSections(params: {
 
     for (const page of pages) sources.add(page.path);
     written.push({
+      index,
       title: section.title,
+      question: section.question,
       summary: split.summary,
+      body: split.body || split.summary,
       paths: pages.map((page) => page.path),
     });
   }
 
-  return [...sources];
+  return { sources: [...sources], sections: written };
 }

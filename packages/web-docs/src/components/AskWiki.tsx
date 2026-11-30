@@ -246,6 +246,18 @@ export function AskWiki() {
         return;
       }
 
+      /**
+       * Сводка приходит после разделов, а показывается над ними.
+       *
+       * Приходит последней, потому что суммирует всё уже написанное. Место
+       * на экране задаёт `AnswerSections`: сводка стоит первой, пока разделы
+       * ещё пишутся, — там же идущая строка о том, что она собирается.
+       */
+      if (event.type === 'answer-summary') {
+        updateLast((message) => ({ ...message, summary: event.summary }));
+        return;
+      }
+
       /** Граф пайплайна: приходит целиком, до текста ответа. */
       if (event.type === 'pipeline') {
         pipeline = { nodes: event.nodes, edges: event.edges };

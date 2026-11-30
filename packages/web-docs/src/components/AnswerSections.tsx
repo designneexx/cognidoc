@@ -1,4 +1,3 @@
-
 import type { AnswerSection } from '../ask/turn';
 import { MarkdownView } from './MarkdownView';
 
@@ -39,8 +38,22 @@ function SectionCard({ section, index }: { section: AnswerSection; index: number
  * «Развернуть всё» есть, потому что иногда нужен весь разбор, а не ответ:
  * при первом знакомстве с системой читают подряд. Одна кнопка дешевле, чем
  * девять кликов, и не мешает: по умолчанию всё свёрнуто.
+ *
+ * Сводка стоит над разделами. Она приходит последней, потому что суммирует
+ * готовое, но её место задано порядком чтения: сначала ответ на вопрос,
+ * потом подробности. Пока сводки нет, на её месте — строка о том, что она
+ * собирается: иначе блок появился бы сверху уже после того, как читатель
+ * начал смотреть разделы, и сдвинул бы всё вниз.
  */
-export function AnswerSections({ sections }: { sections: AnswerSection[] }) {
+export function AnswerSections({
+  sections,
+  summary,
+  streaming,
+}: {
+  sections: AnswerSection[];
+  summary?: string;
+  streaming?: boolean;
+}) {
   const ordered = [...sections].sort((left, right) => left.index - right.index);
 
   if (ordered.length === 0) return null;
@@ -50,6 +63,17 @@ export function AnswerSections({ sections }: { sections: AnswerSection[] }) {
       <div className="answer__head">
         <span className="answer__count">Разделов: {ordered.length}</span>
       </div>
+
+      {summary ? (
+        <div className="answer__overview">
+          <div className="answer__overview-title">Кратко</div>
+          <MarkdownView markdown={summary} />
+        </div>
+      ) : streaming ? (
+        <div className="answer__overview answer__overview--pending">
+          Собираю сводку по всем разделам…
+        </div>
+      ) : null}
 
       {ordered.map((section, index) => (
         <SectionCard key={section.index} section={section} index={index} />

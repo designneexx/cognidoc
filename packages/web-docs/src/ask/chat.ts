@@ -110,6 +110,8 @@ export type ChatEvent =
   | { type: 'section-summary'; index: number; summary: string }
   /** Раздел целиком: суть и тело отдельно, как их разделил сервер. */
   | { type: 'section-done'; index: number; title: string; summary: string; body: string }
+  /** Сводка всего разбора: приходит последней, показывается первой. */
+  | { type: 'answer-summary'; summary: string; truncated: string[] }
   /** Граф пайплайна: порядок работы частей, построен кодом, а не моделью. */
   | { type: 'pipeline'; nodes: PipelineNode[]; edges: PipelineEdge[] }
   /** Дерево вызовов: порядок исполнения от точки входа до сервера. */
