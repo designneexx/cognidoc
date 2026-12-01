@@ -111,7 +111,18 @@ vi.mock('../system/io/logger', () => ({
   warn: vi.fn(),
 }));
 vi.mock('../system/orchestration/anatomy', () => ({
-  runAnatomist: vi.fn(async () => ({ accepted: 0, rejected: 0 })),
+  runAnatomist: vi.fn(async () => ({
+    accepted: 0,
+    rejected: 0,
+    roles: new Map(),
+    described: 0,
+  })),
+  // Объединённая фаза 8 спрашивает материал у шага «что в файле есть»;
+  // без него оркестрация не дойдёт до вызова авторов.
+  discover: vi.fn((representations: Map<string, unknown>) =>
+    [...representations.values()].map((representation) => ({ representation, entities: [], what: '' })),
+  ),
+  contextsOf: vi.fn(() => new Map()),
 }));
 vi.mock('../system/orchestration/roles', () => ({
   runRoleAnalyst: vi.fn(async () => ({ described: 0, tagged: 0 })),

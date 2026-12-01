@@ -1,3 +1,4 @@
+import type { RoleAnalystOutput } from '../../authors/roleAnalyst';
 import { roleAnalystSpec } from '../../authors/roleAnalyst';
 import { consultOrFallback, type AuthorContext } from '../../authors/types';
 import type {
@@ -10,9 +11,10 @@ import type {
   FileRepresentation,
 } from '../../types';
 import type { SymbolIndex } from '../being/symbolIndex';
-import { acceptCapabilities } from '../emit/capabilities';
+import { acceptCapabilities, nodeKey } from '../emit/capabilities';
 import { dependenciesOf, dependentsOf, usagesOf } from '../graph/usages';
 import { itemDone, itemFailed, itemStarted } from '../io/logger';
+import type { AnatomyRolesContext } from './anatomy';
 import { runPool } from './scheduler';
 
 /**
@@ -146,6 +148,120 @@ function directRelationsOf(
   }
 
   return result;
+}
+
+/**
+ * Контекст сущностей для объединённого вызова.
+ *
+ * Считается до обращения к модели: объединённый автор получает связи вместе
+ * с сущностями, а не досчитывает их сам. Побочный результат — те же данные
+ * остаются в узлах для следующих фаз, как и прежде.
+ */
+export function attachContext(
+  representations: Map<string, FileRepresentation>,
+  input: RolesInput,
+): Map<FileRepresentation, AnatomyRolesContext[]> {
+  const targets = [...representations.values()].filter(
+    (representation) => (representation.nodes ?? []).length > 0,
+  );
+  const allEntities = targets.flatMap((representation) => representation.nodes ?? []);
+  const result = new Map<FileRepresentation, AnatomyRolesContext[]>();
+
+  for (const representation of targets) {
+    const nodes = representation.nodes ?? [];
+    const contexts: AnatomyRolesContext[] = [];
+
+    for (const node of nodes) {
+      const relation = (direction: 'dependencies' | 'dependents') =>
+        directRelationsOf(node, allEntities, input, direction).map(({ entity, usages }) => ({
+          name: entity.name,
+          relPath: entity.relPath,
+          fromLine: entity.fromLine,
+          toLine: entity.toLine,
+          description: allEntities.find(
+            (item) =>
+              item.name === entity.name &&
+              item.fromLine === entity.fromLine &&
+              item.toLine === entity.toLine,
+          )?.description,
+          usages,
+          declaration: entity.declaration,
+          selfDescriptveness: entity.selfDescriptveness,
+        }));
+
+      node.dependencies = relation('dependencies');
+      node.dependents = relation('dependents');
+      contexts.push({
+        key: nodeKey(node),
+        usages: usagesOf(node, input.index, input.being, input.graph, input.usageLimit),
+        dependencies: node.dependencies,
+        dependents: node.dependents,
+      });
+    }
+
+    result.set(representation, contexts);
+  }
+
+  return result;
+}
+
+/**
+ * Ролевая часть объединённого ответа — та же сверка, что была отдельным прогоном.
+ *
+ * Ключи по-прежнему строятся по имени (`Bench.run`), а не по `nodeKey`:
+ * объединённый автор видит сущности с их ключами, но отвечает по именам,
+ * и сверка остаётся прежней. Это сохраняет и прежние правила: голое имя
+ * принимается только если оно единственное.
+ */
+export function applyRoles(
+  representations: Map<string, FileRepresentation>,
+  vocabulary: Capability[],
+  answer: Pick<RoleAnalystOutput, 'nodes' | 'whyDepends' | 'howUsed' | 'whatPresupposed'>,
+): RolesResult {
+  let described = 0;
+  let tagged = 0;
+
+  for (const representation of representations.values()) {
+    const nodes = representation.nodes ?? [];
+    if (nodes.length === 0) continue;
+
+    // Сверка по именам: автор описывает уже проверенные сущности и не может
+    // добавить новую. Несовпавшее имя просто не находит, к чему прикрепиться.
+    const byName = new Map((answer.nodes ?? []).map((item) => [item.name, item]));
+    const plain = new Map<string, number>();
+    for (const node of nodes) plain.set(node.name, (plain.get(node.name) ?? 0) + 1);
+
+    for (const node of nodes) {
+      /**
+       * Основной ключ — `Class.method`. Запасной по голому имени допустим,
+       * только если оно единственное: иначе описание одного `run` досталось
+       * бы обоим.
+       */
+      const enriched =
+        byName.get(qualified(node)) ??
+        (plain.get(node.name) === 1 ? byName.get(node.name) : undefined);
+      if (!enriched) continue;
+
+      node.detail = enriched.detail;
+      node.tags = normaliseTags(enriched.tags ?? []);
+      /**
+       * Имя не из словаря отбрасывается здесь, а не на фронте: сослаться на
+       * возможность, которой нет в перечне, некуда — страницы для неё не
+       * существует, и читатель увидел бы ярлык без перехода.
+       */
+      node.capabilities = acceptCapabilities(enriched.capabilities ?? [], vocabulary);
+      node.label = normaliseLabel(enriched.label, node.name);
+
+      described++;
+      if (node.tags.length > 0) tagged++;
+    }
+
+    representation.whyDepends = answer.whyDepends;
+    representation.howUsed = answer.howUsed;
+    representation.whatPresupposed = answer.whatPresupposed;
+  }
+
+  return { described, tagged };
 }
 
 export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Promise<RolesResult> {
