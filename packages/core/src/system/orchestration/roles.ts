@@ -14,7 +14,7 @@ import type { SymbolIndex } from '../being/symbolIndex';
 import { acceptCapabilities, nodeKey } from '../emit/capabilities';
 import { dependenciesOf, dependentsOf, usagesOf } from '../graph/usages';
 import { itemDone, itemFailed, itemStarted } from '../io/logger';
-import type { AnatomyRolesContext } from './anatomy';
+import { roleMatches, type AnatomyRolesContext } from './anatomy';
 import { runPool } from './scheduler';
 
 /**
@@ -113,6 +113,30 @@ function neighboursOf(
 
 function entityKey(entity: EntityNode): string {
   return JSON.stringify([entity.relPath, entity.name, entity.fromLine, entity.toLine]);
+}
+
+/** Роль из ответа автора — то, что он прислал на одну сущность. */
+type RoleNode = RoleAnalystOutput['nodes'][number];
+
+/**
+ * Роль для узла: точное имя, голое (если оно единственное) или имя с лишним
+ * префиксом.
+ *
+ * Модель иногда пишет `planner-plan.test.ts.ROOT` — имя файла перед именем
+ * сущности. Без третьего правила такая роль не находила адресата: сущность
+ * оставалась без detail и тегов, а отчёт заполнялся ложными «роль для
+ * неизвестной сущности».
+ */
+function findRole(nodes: RoleNode[], node: EntityNode, sameName: number): RoleNode | undefined {
+  const exact = nodes.find((item) => item.name === qualified(node));
+  if (exact) return exact;
+
+  if (sameName === 1) {
+    const bare = nodes.find((item) => item.name === node.name);
+    if (bare) return bare;
+  }
+
+  return nodes.find((item) => roleMatches(item.name, node));
 }
 
 /**
@@ -227,19 +251,11 @@ export function applyRoles(
 
     // Сверка по именам: автор описывает уже проверенные сущности и не может
     // добавить новую. Несовпавшее имя просто не находит, к чему прикрепиться.
-    const byName = new Map((answer.nodes ?? []).map((item) => [item.name, item]));
     const plain = new Map<string, number>();
     for (const node of nodes) plain.set(node.name, (plain.get(node.name) ?? 0) + 1);
 
     for (const node of nodes) {
-      /**
-       * Основной ключ — `Class.method`. Запасной по голому имени допустим,
-       * только если оно единственное: иначе описание одного `run` досталось
-       * бы обоим.
-       */
-      const enriched =
-        byName.get(qualified(node)) ??
-        (plain.get(node.name) === 1 ? byName.get(node.name) : undefined);
+      const enriched = findRole(answer.nodes ?? [], node, plain.get(node.name) ?? 0);
       if (!enriched) continue;
 
       node.detail = enriched.detail;
@@ -348,19 +364,11 @@ export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Pro
 
     // Сверка по именам: автор описывает уже проверенные сущности и не может
     // добавить новую. Несовпавшее имя просто не находит, к чему прикрепиться.
-    const byName = new Map(answer.nodes.map((item) => [item.name, item]));
     const plain = new Map<string, number>();
     for (const node of nodes) plain.set(node.name, (plain.get(node.name) ?? 0) + 1);
 
     for (const node of nodes) {
-      /**
-       * Основной ключ — `Class.method`. Запасной по голому имени допустим,
-       * только если оно единственное: иначе описание одного `run` досталось
-       * бы обоим.
-       */
-      const enriched =
-        byName.get(qualified(node)) ??
-        (plain.get(node.name) === 1 ? byName.get(node.name) : undefined);
+      const enriched = findRole(answer.nodes, node, plain.get(node.name) ?? 0);
       if (!enriched) continue;
 
       node.detail = enriched.detail;
@@ -381,9 +389,9 @@ export async function runRoleAnalyst(ctx: AuthorContext, input: RolesInput): Pro
     representation.howUsed = answer.howUsed;
     representation.whatPresupposed = answer.whatPresupposed;
 
-    itemDone(what, Date.now() - startedAt, `описано сущностей ${byName.size}`);
+    itemDone(what, Date.now() - startedAt, `описано сущностей ${answer.nodes.length}`);
 
-    return byName.size;
+    return answer.nodes.length;
   });
 
   for (const result of results) {

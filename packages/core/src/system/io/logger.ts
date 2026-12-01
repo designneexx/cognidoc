@@ -112,11 +112,22 @@ export function itemStarted(name: string): void {
   log.info(logMessages.itemStarted(name));
 }
 
+/**
+ * Сколько единиц показывать.
+ *
+ * Счётчик не может обогнать собственный итог: лишний `itemDone` на ту же
+ * работу — ошибка учёта, и показывать «128% фазы» значит выдавать её за
+ * прогресс. Источник чинится там, где возникает; здесь — предел показа.
+ */
+export function clampUnits(done: number, total: number): number {
+  return total > 0 ? Math.min(done, total) : done;
+}
+
 /** Работа закончена: счётчик по фазе, общий процент и время. */
 export function itemDone(name: string, elapsedMs: number, note?: string): void {
   unitsDone++;
   const seconds = (elapsedMs / 1000).toFixed(1);
-  const counter = logMessages.counter(unitsDone, unitsTotal, percent());
+  const counter = logMessages.counter(clampUnits(unitsDone, unitsTotal), unitsTotal, percent());
   log.info(logMessages.itemDone(counter, name, seconds, note));
 }
 

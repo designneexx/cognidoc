@@ -15,7 +15,7 @@ import { FileStore, type SyncFileReader } from '../being/fileStore';
 import type { SymbolIndex } from '../being/symbolIndex';
 import { nodeKey } from '../emit/capabilities';
 import { dependenciesOf, dependentsOf, usagesOf } from '../graph/usages';
-import { itemDone, itemFailed, itemStarted } from '../io/logger';
+import { itemDone, itemFailed, itemStarted, warn } from '../io/logger';
 import { runPool } from './scheduler';
 
 /**
@@ -232,8 +232,9 @@ export function discover(
 ): Discovered[] {
   return [...representations.values()].map((representation) => {
     const what = representation.relPaths.join(', ');
-    itemStarted(what);
 
+    // «Начал» печатается в фазе 8, вместе с «готово»: здесь работа только
+    // собирает материал, а засчитывается она там, где заканчивается.
     if (isStyleOnly(representation.relPaths)) {
       representation.nodes = [];
 
@@ -346,6 +347,26 @@ export function contextsOf(
  * пришла под ключом, которого нет в списке. Тонкие расхождения формулировок
  * код не различает и не должен: это работа модели, а не регулярки.
  */
+/**
+ * Совпадает ли имя из роли с сущностью.
+ *
+ * Модель иногда приписывает к имени файл: `planner-plan.test.ts.ROOT` или
+ * `путь/файл.ts#page`. Точное сравнение считало такие роли неизвестными,
+ * и они пропадали: сущность оставалась без detail и тегов, а отчёт заполнялся
+ * ложными «роль для неизвестной сущности».
+ *
+ * Сравнивается только полное имя — `Owner.name` или голое для верхнего уровня.
+ * Голый хвост без владельца не принимается: `other.run` не должен прилипнуть
+ * к `Bench.run` просто потому, что совпало последнее слово.
+ */
+export function roleMatches(name: string, entity: { name: string; owner?: string }): boolean {
+  const full = entity.owner ? `${entity.owner}.${entity.name}` : entity.name;
+
+  if (name === full) return true;
+
+  return name.endsWith(`.${full}`) || name.endsWith(`/${full}`) || name.endsWith(`#${full}`);
+}
+
 export function consistencyProblems(params: {
   entities: { key: string; name: string; owner?: string }[];
   descriptions: { key: string }[];
@@ -354,11 +375,6 @@ export function consistencyProblems(params: {
   const problems: string[] = [];
   const keys = new Set(params.entities.map((entity) => entity.key));
   const described = new Set(params.descriptions.map((item) => item.key));
-  const names = new Set(
-    params.entities.map((entity) =>
-      entity.owner ? `${entity.owner}.${entity.name}` : entity.name,
-    ),
-  );
 
   for (const entity of params.entities) {
     if (!described.has(entity.key)) problems.push(`сущность ${entity.key} не описана`);
@@ -370,10 +386,9 @@ export function consistencyProblems(params: {
 
   for (const role of params.roles) {
     // Роль по имени, а не по ключу: объединённый автор отвечает по именам.
-    // Голое имя допускается, поэтому проверяется и оно, и `Owner.name`.
-    const bare = role.name.includes('.') ? role.name.slice(role.name.indexOf('.') + 1) : role.name;
+    const known = params.entities.some((entity) => roleMatches(role.name, entity));
 
-    if (!names.has(role.name) && !names.has(bare)) {
+    if (!known) {
       problems.push(`роль для неизвестной сущности ${role.name}`);
     }
   }
@@ -392,6 +407,7 @@ export async function runAnatomist(
   const results = await runPool(input.discovered, ctx.config.concurrency, async (item) => {
     const { representation, entities, what } = item;
     const startedAt = Date.now();
+    itemStarted(what);
 
     if (entities.length === 0) {
       representation.nodes = [];
@@ -452,11 +468,11 @@ export async function runAnatomist(
     if (problems.length > 0) {
       // Не отбрасываем: обе части по отдельности прошли форму. Но расхождение
       // должно быть видно в отчёте, а не тонуть в «ответ получен».
-      itemDone(
-        what,
-        Date.now() - startedAt,
-        `расхождение частей: ${problems.slice(0, 2).join('; ')}`,
-      );
+      //
+      // Именно warn, а не itemDone: работа засчитывается один раз, ниже.
+      // Второй itemDone на ту же единицу давал счётчик больше общего числа
+      // работ — в журнале это выглядело как «128% фазы».
+      warn(`${what}: расхождение частей — ${problems.slice(0, 2).join('; ')}`);
     }
 
     const byKey = new Map(descriptions.map((entry) => [entry.key, entry]));

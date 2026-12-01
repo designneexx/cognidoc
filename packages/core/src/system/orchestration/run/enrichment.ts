@@ -108,6 +108,11 @@ async function judgePrimacy(
  * Контекст сущностей считается до обращения к модели: объединённый автор
  * получает связи вместе с сущностями, а не досчитывает их сам. После ответа
  * обе части применяются раздельно и своими проверками.
+ *
+ * Число работ — все представления, а не только те, где нашлись сущности:
+ * вызов идёт по каждому, и представление без сущностей тоже засчитывается
+ * («сущностей нет»). Иначе счётчик фазы обгоняет собственный итог — в журнале
+ * это «128% фазы».
  */
 async function assignRoles(
   run: RunContext,
@@ -115,8 +120,7 @@ async function assignRoles(
   discovered: Discovered[],
   enrichment: Enrichment,
 ): Promise<void> {
-  const withNodes = discovered.filter((item) => item.entities.length > 0);
-  phase(8, 'Анатом и Аналитик роли: сущности и их роль', withNodes.length);
+  phase(8, 'Анатом и Аналитик роли: сущности и их роль', discovered.length);
 
   const contexts = contextsOf(discovered, {
     index: structure.index,

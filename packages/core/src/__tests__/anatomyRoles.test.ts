@@ -150,6 +150,35 @@ describe('согласованность частей', () => {
 
     expect(problems.filter((item) => item.includes('роль для'))).toEqual([]);
   });
+
+  it('принимает роль с именем файла перед сущностью', () => {
+    /**
+     * Модель приписывает к имени файл: `planner-plan.test.ts.ROOT`. Это не
+     * выдумка о сущности, а лишний префикс; из-за точного сравнения такие
+     * роли считались неизвестными, а сущности оставались без ролей.
+     */
+    const problems = consistencyProblems({
+      entities: [
+        { key: 'ROOT@8', name: 'ROOT' },
+        { key: 'page@12', name: 'page' },
+      ],
+      descriptions: [],
+      roles: [{ name: 'planner-plan.test.ts.ROOT' }, { name: 'planner-plan.test.ts.page' }],
+    });
+
+    expect(problems.filter((item) => item.includes('роль для'))).toEqual([]);
+  });
+
+  it('отвергает голый хвост чужого владельца', () => {
+    // `other.run` не должен прилипнуть к `Bench.run`: совпало только слово.
+    const problems = consistencyProblems({
+      entities: [{ key: 'Bench@5', name: 'run', owner: 'Bench' }],
+      descriptions: [],
+      roles: [{ name: 'other.run' }],
+    });
+
+    expect(problems).toContain('роль для неизвестной сущности other.run');
+  });
 });
 
 describe('разбор ответа без вызова модели', () => {
