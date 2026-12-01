@@ -38,6 +38,7 @@ export async function analyseLayers(
   run.artifacts.write('03-representations', [...representations.values()]);
   await saveRepresentationsSnapshot(run, structure, representations);
 
+
   if (representations.size === 0) {
     throw new Error('Ни одна компонента не разобрана — дальнейшие фазы бессмысленны.');
   }
@@ -65,7 +66,7 @@ async function analyseLayer(
   if (failed > 0) {
     warn(
       `слой ${layer.layerIndex}: не разобрано компонент — ${failed}. ` +
-        `Эти файлы попадут в раздел «Файлы вне разбора» справочника.`,
+      `Эти файлы попадут в раздел «Файлы вне разбора» справочника.`,
     );
   }
 }
@@ -149,6 +150,7 @@ export async function refineWithSearch(
   const limit = run.config.engineerIterationLimit;
   if (!search || limit <= 1) return;
 
+
   for (let iteration = 1; iteration < limit; iteration += 1) {
     const pending = [...representations.values()].filter((item) => item.openQuestions.length > 0);
     if (pending.length === 0) return;
@@ -194,7 +196,7 @@ async function refineOne(
   } catch (error) {
     warn(
       `Не удалось уточнить ${representation.relPaths.join(', ')}: ` +
-        `${error instanceof Error ? error.message : String(error)}`,
+      `${error instanceof Error ? error.message : String(error)}`,
     );
     return false;
   }

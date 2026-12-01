@@ -59,6 +59,7 @@ async function describeAnatomy(
     store,
     graph,
     fileById,
+    syntax: run.syntax,
   });
 
   info(

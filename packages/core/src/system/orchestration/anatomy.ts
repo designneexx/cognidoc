@@ -1,6 +1,8 @@
-import { anatomistSpec } from '../../authors/anatomist';
+import { anatomistSpec, type AnatomistEntity } from '../../authors/anatomist';
 import { checkEvidence } from '../../authors/critic';
 import { consultOrFallback, type AuthorContext } from '../../authors/types';
+import { entitiesOf, filesOf, nodeOf } from '../../syntax/entities';
+import type { SyntaxIndex } from '../../syntax/index';
 import type {
   Being,
   Claim,
@@ -10,19 +12,21 @@ import type {
   FileRepresentation,
 } from '../../types';
 import { FileStore, type SyncFileReader } from '../being/fileStore';
-import { methodsOf } from '../being/methods';
 import { itemDone, itemFailed, itemStarted } from '../io/logger';
 import { runPool } from './scheduler';
 
 /**
- * SystemModel. Разбор файлов на сущности и отсев непроверенных.
+ * SystemModel. Сущности файлов: дерево находит, модель объясняет.
  *
- * Проверка здесь не вторая реализация, а та же самая: узел превращается в
- * утверждение со ссылкой на строки, и его смотрит checkEvidence Критика —
- * тот же код, что проверяет все прочие утверждения о коде. Узел, чьи строки
- * не существуют или не содержат названного имени, отбрасывается вместе со
- * своим описанием: красивое описание несуществующей сущности хуже её
- * отсутствия, потому что неотличимо от знания.
+ * До миграции список сущностей придумывала модель: она же называла строки,
+ * и Критик отбрасывал то, что не совпало с кодом. Теперь список приходит из
+ * Tree-sitter — имена, виды и диапазоны там, где они объявлены, — а модель
+ * пишет только description. Это не косметика: диапазон, названный моделью,
+ * ошибался, а выдуманная сущность проходила проверку строк, если имя
+ * случайно встречалось рядом.
+ *
+ * Проверка узлов остаётся: она держит границу «есть в коде / нет в коде»
+ * и по-прежнему отбрасывает узел, чьи строки не подтвердились.
  */
 
 export type AnatomyInput = {
@@ -31,6 +35,8 @@ export type AnatomyInput = {
   store: SyncFileReader;
   graph: DependencyGraph;
   fileById: Map<string, FileNode>;
+  /** Разбор прогона: один файл — один раз, для всех потребителей. */
+  syntax: SyntaxIndex;
 };
 
 export type AnatomyResult = { accepted: number; rejected: number };
@@ -40,15 +46,7 @@ export type AnatomyResult = { accepted: number; rejected: number };
  *
  * Промпт требует «верхнеуровневые сущности, к которым можно обратиться
  * снаружи». У CSS такого нет: `:root`, `body` и `.sidebar__search` — селекторы,
- * а не то, что вызывают. Модель же применяла правило TS и к стилям, потому что
- * другого у неё не было: на корпусе проекта это дало 46 узлов из 72 в категории
- * «просмотр документации в веб-интерфейсе» — правила CSS вперемешку с хуками
- * и компонентами. Формально не выдумка (селектор в файле есть, проверка строк
- * проходит), но сущностями они не являются.
- *
- * Поэтому стили описываются как часть целиком: Инженер пишет назначение файла,
- * Анатом к ним не ходит. Читать файл стилей по-прежнему полезно — теряется
- * только разбиение, которое ничего не сообщало.
+ * а не то, что вызывают. Поэтому стили описываются как часть целиком.
  */
 const STYLE_EXTENSIONS = ['.css', '.scss', '.sass', '.less', '.styl'];
 
@@ -85,16 +83,7 @@ function nameIsThere(node: EntityNode, being: Being, store: SyncFileReader): boo
   return lines.join('\n').includes(node.name);
 }
 
-/**
- * Строка ничего не объявляет, а только пересылает имя из другого файла.
- *
- * `export type { MissingItem } from './chat/events'` — это не объявление типа,
- * а точка входа в пакет. Модель, увидев имя в строке, заводила узел, и в корпусе
- * набралось 48 таких: у `index.ts` каждого пакета по десятку. Хуже того, они
- * заводили ДУБЛИ: у `MissingItem` три узла — настоящее объявление в `events.ts`
- * и два пересылающих, — и на графе три одинаковые подписи, из которых связи
- * есть только у одной. Читатель кликал наугад и решал, что граф сломан.
- */
+/** Строка ничего не объявляет, а только пересылает имя из другого файла. */
 function isForwardingLine(line: string): boolean {
   const text = line.trim();
   if (text.length === 0) return false;
@@ -123,9 +112,8 @@ function citesOnlyForwarding(node: EntityNode, being: Being, store: SyncFileRead
 /**
  * Отсев: узел остаётся, только если он действительно есть в коде.
  *
- * Вынесено наружу и проверяется тестами отдельно от похода к модели —
- * это единственное место, отделяющее разбор на сущности от правдоподобной
- * прозы о несуществующем.
+ * Вынесено наружу и проверяется тестами отдельно: это граница между разбором
+ * и правдоподобной прозой о несуществующем.
  */
 export function acceptNodes(
   nodes: EntityNode[],
@@ -181,6 +169,13 @@ function dependenciesOf(
     .slice(0, 12);
 }
 
+/** Описание, если модель его не дала: факт вместо догадки. */
+function fallbackDescription(entity: { kind: string; owner?: string; name: string }): string {
+  const owner = entity.owner ? `${entity.owner}.` : '';
+
+  return `${entity.kind} ${owner}${entity.name}: объявление найдено в коде, описание не получено.`;
+}
+
 export async function runAnatomist(
   ctx: AuthorContext,
   input: AnatomyInput,
@@ -193,17 +188,35 @@ export async function runAnatomist(
     itemStarted(what);
     const startedAt = Date.now();
 
-    /**
-     * Стили не разбираются на сущности — см. `isStyleSheet`. Файл остаётся
-     * частью с описанием от Инженера, но без узлов: у таблицы стилей нет
-     * того, к чему обращаются снаружи.
-     */
     if (isStyleOnly(representation.relPaths)) {
       representation.nodes = [];
       itemDone(what, Date.now() - startedAt, 'стили: без сущностей');
 
       return 0;
     }
+
+    const entities = entitiesOf({
+      files: filesOf(input.being, representation.relPaths),
+      store: input.store,
+      index: input.syntax,
+    });
+
+    if (entities.length === 0) {
+      representation.nodes = [];
+      itemDone(what, Date.now() - startedAt, 'сущностей нет');
+
+      return 0;
+    }
+
+    const proposed: AnatomistEntity[] = entities.map((entity) => ({
+      key: entity.key,
+      name: entity.name,
+      kind: entity.kind,
+      ...(entity.owner ? { owner: entity.owner } : {}),
+      fromLine: entity.fromLine,
+      toLine: entity.toLine,
+      declaration: entity.declaration,
+    }));
 
     const answer = await consultOrFallback(
       ctx,
@@ -215,28 +228,28 @@ export async function runAnatomist(
         connections: (representation.resolved ?? [])
           .filter((item) => item.answered)
           .map((item) => ({ question: item.question, answer: item.answer })),
+        entities: proposed,
       },
-      // Провал разбора на сущности не должен ронять прогон: страница части
-      // останется без узлов, но остальное о ней уже известно.
-      { nodes: [] },
+      // Провал описаний не должен ронять прогон: сущности уже есть, и они
+      // остаются в документации с честным «описание не получено».
+      { descriptions: [] },
     );
 
-    const proposed = answer?.nodes ?? [];
-    const survived = acceptNodes(proposed, input.being, input.store, representation.relPaths);
-    rejected += proposed.length - survived.length;
+    const described = new Map(answer.descriptions.map((item) => [item.key, item]));
+    const nodes = entities.map((entity) => {
+      const found = described.get(entity.key);
 
-    /**
-     * Методы добавляются после проверки классов и не проходят через модель
-     * обнаружения: их строки уже в коде. Проверке они не нужны — в отличие
-     * от описания, которое модель могла выдумать, здесь выдумки нет.
-     */
-    const methods = methodsOf(survived, input.being, input.store);
-    representation.nodes = [...survived, ...methods];
-    itemDone(
-      what,
-      Date.now() - startedAt,
-      `сущностей ${survived.length}, методов ${methods.length}`,
-    );
+      return {
+        ...nodeOf(entity, found?.description ?? fallbackDescription(entity)),
+        ...(found ? { selfDescriptveness: found.selfDescriptveness } : {}),
+      };
+    });
+
+    const survived = acceptNodes(nodes, input.being, input.store, representation.relPaths);
+    rejected += nodes.length - survived.length;
+    representation.nodes = survived;
+
+    itemDone(what, Date.now() - startedAt, `сущностей ${survived.length}`);
 
     return representation.nodes.length;
   });

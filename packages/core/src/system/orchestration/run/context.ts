@@ -2,6 +2,7 @@ import type { CorePorts, OutputSink, SnapshotKind, StorageProvider } from '@cogn
 import type { AuthorContext } from '../../../authors/types';
 import type { Config } from '../../../config';
 import { createDryProvider, createProvider } from '../../../llm/provider';
+import { createSyntaxIndex, type SyntaxIndex } from '../../../syntax/index';
 import type { ArchitectView, Being } from '../../../types';
 import type { SyncFileReader } from '../../being/fileStore';
 import { beingOf, createFsFileSource, preloadReader } from '../../being/fsFileSource';
@@ -45,6 +46,14 @@ export type RunContext = {
   storage: StorageProvider;
   being: Being;
   store: SyncFileReader;
+  /**
+   * Разбор исходников за прогон.
+   *
+   * Создаётся здесь, потому что им пользуются разные фазы: граф зависимостей,
+   * Анатом и методы. Один файл разбирается один раз, и все видят одно дерево,
+   * а не три разных мнения о нём.
+   */
+  syntax: SyntaxIndex;
 };
 
 /**
@@ -72,7 +81,18 @@ export async function openRun(
   const storage = ports.storage ?? createFsStorage(being.rootDir);
   const author: AuthorContext = { config, provider, budget, cache, artifacts };
 
-  return { config, ports, budget, author, artifacts, output, storage, being, store };
+  return {
+    config,
+    ports,
+    budget,
+    author,
+    artifacts,
+    output,
+    storage,
+    being,
+    store,
+    syntax: createSyntaxIndex(),
+  };
 }
 
 /** Снимок этапа в хранилище: отпечаток входов считается здесь, а не у каждого этапа. */

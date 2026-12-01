@@ -33,7 +33,7 @@ export type ProjectStructure = {
  */
 export async function mapStructure(run: RunContext): Promise<ProjectStructure> {
   phase(2, 'Граф зависимостей');
-  const { graph, stats } = buildDependencyGraph(run.being, run.store);
+  const { graph, stats } = buildDependencyGraph(run.being, run.store, run.syntax);
   const topology = computeTopology(
     run.being.files.map((file) => file.id),
     graph,

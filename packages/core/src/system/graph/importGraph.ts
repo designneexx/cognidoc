@@ -1,3 +1,4 @@
+import type { SyntaxIndex } from '../../syntax/index';
 import type {
   Being,
   DependencyEdge,
@@ -6,7 +7,7 @@ import type {
   FileNode,
 } from '../../types';
 import type { SyncFileReader } from '../being/fileStore';
-import { extractImports, type RawImport } from './adapters';
+import { extractImportsDetailed, type RawImport } from './adapters';
 
 /**
  * SystemModel. Сборка графа зависимостей.
@@ -35,6 +36,14 @@ const RESOLVE_EXTENSIONS = [
   '.rb',
   '.php',
   '.cs',
+  // C++: заголовок и реализация — разные расширения одного модуля.
+  '.cc',
+  '.cxx',
+  '.cpp',
+  '.h',
+  '.hh',
+  '.hpp',
+  '.hxx',
   '.json',
   '.vue',
   '.svelte',
@@ -311,6 +320,10 @@ export type GraphBuildResult = {
     unresolvedRelative: number;
     /** Сколько рёбер прошло через манифест пакета, а не через путь файла. */
     packageEdges: number;
+    /** Файлы, где синтаксис прочитан частично: объявления есть, но не все. */
+    parsePartial: number;
+    /** Файлы, которые не удалось разобрать: их зависимости неизвестны. */
+    parseFailed: number;
   };
 };
 
@@ -323,7 +336,8 @@ export type GraphBuildResult = {
  */
 function fidelityFor(ext: string): ExtractionFidelity {
   switch (ext.toLowerCase()) {
-    // High fidelity: статический анализ надёжен
+    // High fidelity: статический анализ надёжен. C# и C++ перешли сюда после
+    // миграции на дерево: синтаксис импорта теперь читается, а не угадывается.
     case '.ts':
     case '.tsx':
     case '.mts':
@@ -332,6 +346,14 @@ function fidelityFor(ext: string): ExtractionFidelity {
     case '.rs':
     case '.java':
     case '.kt':
+    case '.cs':
+    case '.cpp':
+    case '.cc':
+    case '.cxx':
+    case '.hpp':
+    case '.hh':
+    case '.hxx':
+    case '.h':
     case '.swift':
     case '.scala':
       return 'high';
@@ -360,7 +382,11 @@ function fidelityFor(ext: string): ExtractionFidelity {
   }
 }
 
-export function buildDependencyGraph(being: Being, store: SyncFileReader): GraphBuildResult {
+export function buildDependencyGraph(
+  being: Being,
+  store: SyncFileReader,
+  syntax?: SyntaxIndex,
+): GraphBuildResult {
   const index = buildIndex(being.files);
   const packages = buildPackageMap(being, store);
 
@@ -374,6 +400,8 @@ export function buildDependencyGraph(being: Being, store: SyncFileReader): Graph
   let externalRefs = 0;
   let unresolvedRelative = 0;
   let packageEdges = 0;
+  let parsePartial = 0;
+  let parseFailed = 0;
 
   for (const file of being.files) {
     dependencies.set(file.id, new Set());
@@ -388,7 +416,18 @@ export function buildDependencyGraph(being: Being, store: SyncFileReader): Graph
     const loaded = store.load(file);
     if (!loaded) continue;
 
-    const imports = extractImports(file, loaded.content);
+    /**
+     * Разбор со статусом: файл, который не удалось прочитать, попадает в
+     * отчёт, а не в «нет зависимостей». Это разные утверждения о проекте,
+     * и путать их нельзя.
+     */
+    const extracted = extractImportsDetailed(file, loaded.content, syntax);
+
+    if (extracted.status === 'partial') parsePartial++;
+    if (extracted.status === 'failed') parseFailed++;
+    if (extracted.status === 'failed') continue;
+
+    const imports = extracted.imports;
     if (imports.length === 0) continue;
     filesParsed++;
 
@@ -459,6 +498,14 @@ export function buildDependencyGraph(being: Being, store: SyncFileReader): Graph
 
   return {
     graph: { edges, dependencies, dependents, externals, quality },
-    stats: { filesParsed, edges: edges.length, externalRefs, unresolvedRelative, packageEdges },
+    stats: {
+      filesParsed,
+      edges: edges.length,
+      externalRefs,
+      unresolvedRelative,
+      packageEdges,
+      parsePartial,
+      parseFailed,
+    },
   };
 }

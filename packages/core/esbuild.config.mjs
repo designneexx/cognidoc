@@ -8,6 +8,14 @@ const options = {
   outdir: 'dist',
   tsconfig: 'tsconfig.json',
   minify: true,
+  /**
+   * Грамматики Tree-sitter — нативные модули (`.node`) с прекомпилированными
+   * сборками под платформу. В бандл их включать нельзя: двоичный файл не
+   * собирается обратно, а путь к нему зависит от машины. Поэтому пакеты
+   * остаются внешними и разрешаются из node_modules при запуске — ровно так,
+   * как их и ставит npm.
+   */
+  external: ['tree-sitter', 'tree-sitter-*', 'web-tree-sitter'],
   plugins: [
     {
       name: 'TypeScriptDeclarationsPlugin',

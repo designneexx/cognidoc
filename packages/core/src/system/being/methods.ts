@@ -1,111 +1,54 @@
-import type { Being, EntityNode } from '../../types';
+import type { SyntaxIndex } from '../../syntax/index';
+import { languageForExt, parseContent } from '../../syntax/parse';
+import type { SyntaxDecl } from '../../syntax/types';
+import type { Being, EntityNode, FileNode } from '../../types';
 import type { SyncFileReader } from './fileStore';
 
 /**
  * Методы класса — сущности, найденные кодом, а не моделью.
  *
- * Анатом описывает то, к чему обращаются снаружи: функцию, тип, класс,
- * константу. Метод класса в этот список не входит, и документация оставалась
- * на уровне «Bench управляет задачами», хотя вопрос обычно про `Bench.run`.
- * Просить модель перечислить методы заново значило бы получить пропуски и
- * выдумки; объявления уже есть в коде, поэтому здесь они извлекаются
- * детерминированно, а описание роли дописывает Аналитик.
+ * Прежде метод искался регулярным выражением по строке и закрывающая скобка
+ * считалась балансом `{`/`}`. Это ошибалось там, где ошибка дороже всего:
+ * объектный литерал внутри метода принимался за конец тела, а строка вроде
+ * `def` в комментарии — за объявление. Теперь метод берётся из дерева:
+ * границы точные, вызовы и управляющие конструкции методом не считаются
+ * по построению, а не потому, что попали в список исключений.
+ *
+ * Потолок на число методов сохранён осознанно: он введён не из-за регулярки,
+ * а из-за размера документации — тридцать методов одного класса превращают
+ * страницу в листинг. К тому же он ограничивает объём работы Аналитика роли.
  */
 
 /** Сколько методов брать с одного класса: остальное — уже не описание, а листинг. */
 const MAX_METHODS_PER_CLASS = 24;
 
-/** Потолок тела метода при поиске закрывающей скобки. */
-const MAX_METHOD_LINES = 200;
+/** Виды объявлений, которые считаются методами класса. */
+const METHOD_KINDS = new Set(['метод', 'конструктор']);
 
-const MODIFIERS =
-  '(?:(?:public|private|protected|static|readonly|abstract|async|override|get|set)\\s+)*';
+function extOf(relPath: string): string {
+  const dot = relPath.lastIndexOf('.');
 
-/** Имя метода; `#` — приватное поле, тоже метод. */
-const NAME = '(#?[A-Za-z_$][\\w$]*)';
-
-const METHOD = new RegExp(
-  `^\\s+${MODIFIERS}${NAME}(?:<[^>]*>)?\\s*\\([^;]*\\)\\s*(?::\\s*[^;{]+)?\\{`,
-);
-
-const ARROW = new RegExp(
-  `^\\s+(?:public|private|protected|static|readonly)?\\s*${NAME}\\s*=\\s*(?:async\\s*)?\\([^)]*\\)\\s*=>`,
-);
-
-/** Управляющие конструкции похожи на метод, но им не являются. */
-const NOT_METHODS = new Set([
-  'if',
-  'for',
-  'while',
-  'switch',
-  'catch',
-  'function',
-  'return',
-  'new',
-  'do',
-  'else',
-  'try',
-  'await',
-  'typeof',
-  'delete',
-  'void',
-]);
-
-function methodName(line: string): string | undefined {
-  for (const pattern of [METHOD, ARROW]) {
-    const name = pattern.exec(line)?.[1];
-    if (name) return name;
-  }
-
-  return undefined;
+  return dot === -1 ? '' : relPath.slice(dot);
 }
 
-/** Последняя строка тела: баланс скобок от строки объявления. */
-function methodEnd(lines: string[], index: number, limit: number): number {
-  let depth = 0;
-  let opened = false;
-  const end = Math.min(lines.length, Math.min(limit, index + MAX_METHOD_LINES));
+/** Поле со стрелочной функцией — по сути метод: так его и называем. */
+function isMethodDecl(decl: SyntaxDecl): boolean {
+  if (METHOD_KINDS.has(decl.kind)) return true;
 
-  for (let line = index; line < end; line++) {
-    for (const char of lines[line] ?? '') {
-      if (char === '{') {
-        depth += 1;
-        opened = true;
-      } else if (char === '}') {
-        depth -= 1;
-      }
-    }
-
-    if (opened && depth <= 0) return line + 1;
-  }
-
-  return index + 1;
+  return decl.kind === 'свойство' && decl.declaration.includes('=>');
 }
 
-function nodeOf(
-  relPath: string,
-  owner: string,
-  name: string,
-  line: string,
-  fromLine: number,
-  toLine: number,
-): EntityNode {
-  const declaration = line
-    .trim()
-    .replace(/\s*\{.*$/, '')
-    .replace(/\s*=>.*$/, '')
-    .slice(0, 200);
-
+function nodeOf(relPath: string, owner: string, decl: SyntaxDecl): EntityNode {
   return {
-    name,
+    name: decl.name,
     owner,
     kind: 'метод',
     // Описание факта, а не догадка: тело и роль допишет Аналитик.
-    description: `Метод класса ${owner}; объявление: ${declaration}`,
+    description: `Метод класса ${owner}; объявление: ${decl.declaration}`,
     relPath,
-    fromLine,
-    toLine,
-    declaration,
+    fromLine: decl.fromLine,
+    toLine: decl.toLine,
+    declaration: decl.declaration,
     selfDescriptveness: 0,
     dependencies: [],
     dependents: [],
@@ -114,11 +57,40 @@ function nodeOf(
   };
 }
 
+function methodsFromDecls(params: {
+  relPath: string;
+  owner: string;
+  decls: SyntaxDecl[];
+  fromLine: number;
+  toLine: number;
+  existing: EntityNode[];
+}): EntityNode[] {
+  const known = new Set(
+    params.existing
+      .filter((node) => node.relPath === params.relPath && node.owner === params.owner)
+      .map((node) => `${node.name}@${node.fromLine}`),
+  );
+
+  return params.decls
+    .filter(
+      (decl) =>
+        decl.owner === params.owner &&
+        isMethodDecl(decl) &&
+        decl.fromLine > params.fromLine &&
+        decl.toLine <= params.toLine + 1 &&
+        !known.has(`${decl.name}@${decl.fromLine}`),
+    )
+    .slice(0, MAX_METHODS_PER_CLASS)
+    .map((decl) => nodeOf(params.relPath, params.owner, decl));
+}
+
 /**
  * Методы одного класса по его строкам.
  *
- * Поиск идёт только внутри диапазона класса и перепрыгивает тело найденного
- * метода: локальная функция с отступом иначе стала бы методом класса.
+ * Контракт сохранён: потребители передают строки и диапазон класса. Разбор
+ * идёт по расширению пути; если грамматики нет, методов не будет — но это
+ * «не поддерживается», а не «методов нет», и видно по пустому результату
+ * вместе со статусом разбора у вызывающего.
  */
 export function methodNodesIn(
   relPath: string,
@@ -128,44 +100,58 @@ export function methodNodesIn(
   toLine: number,
   existing: EntityNode[],
 ): EntityNode[] {
-  const start = Math.max(1, fromLine);
-  const end = Math.min(lines.length, toLine);
-  const known = new Set(
-    existing
-      .filter((node) => node.relPath === relPath && node.owner === owner)
-      .map((node) => `${node.name}@${node.fromLine}`),
-  );
-  const result: EntityNode[] = [];
+  if (!languageForExt(extOf(relPath))) return [];
 
-  for (let line = start; line <= end && result.length < MAX_METHODS_PER_CLASS; line++) {
-    if (line === start) continue;
+  const parsed = parseContent({ relPath, ext: extOf(relPath), content: lines.join('\n') });
 
-    const text = lines[line - 1] ?? '';
-    const name = methodName(text);
-    if (!name || NOT_METHODS.has(name) || known.has(`${name}@${line}`)) continue;
-
-    const last = methodEnd(lines, line - 1, end);
-    result.push(nodeOf(relPath, owner, name, text, line, last));
-    line = last;
-  }
-
-  return result;
+  return methodsFromDecls({
+    relPath,
+    owner,
+    decls: parsed.decls,
+    fromLine: Math.max(1, fromLine),
+    toLine,
+    existing,
+  });
 }
 
-/** Методы для всех классов представления: только по уже принятым классам. */
-export function methodsOf(nodes: EntityNode[], being: Being, store: SyncFileReader): EntityNode[] {
+/**
+ * Методы для всех классов представления.
+ *
+ * Берутся только по уже принятым классам, и берутся из общего разбора прогона:
+ * тот же файл не разбирается второй раз и не расходится с Анатомом в трактовке.
+ */
+export function methodsOf(
+  nodes: EntityNode[],
+  being: Being,
+  store: SyncFileReader,
+  index?: SyntaxIndex,
+): EntityNode[] {
   const result: EntityNode[] = [];
   const classKinds = new Set(['класс', 'class']);
 
   for (const node of nodes) {
     if (!classKinds.has(node.kind.trim().toLowerCase())) continue;
 
-    const file = being.files.find((item) => item.relPath === node.relPath);
-    const loaded = file ? store.load(file) : undefined;
+    const file: FileNode | undefined = being.files.find((item) => item.relPath === node.relPath);
+    if (!file) continue;
+
+    const loaded = store.load(file);
     if (!loaded) continue;
 
-    const lines = loaded.content.split('\n');
-    result.push(...methodNodesIn(node.relPath, node.name, lines, node.fromLine, node.toLine, nodes));
+    const parsed = index
+      ? index.get(file, loaded.content)
+      : parseContent({ relPath: file.relPath, ext: file.ext, content: loaded.content });
+
+    result.push(
+      ...methodsFromDecls({
+        relPath: node.relPath,
+        owner: node.name,
+        decls: parsed.decls,
+        fromLine: node.fromLine,
+        toLine: node.toLine,
+        existing: [...nodes, ...result],
+      }),
+    );
   }
 
   return result;

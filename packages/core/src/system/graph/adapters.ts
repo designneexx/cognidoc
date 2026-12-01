@@ -1,3 +1,6 @@
+import type { SyntaxIndex } from '../../syntax/index';
+import { languageForExt } from '../../syntax/parse';
+import type { ParsedFile, ParseStatus, SyntaxImport } from '../../syntax/types';
 import type { FileNode } from '../../types';
 
 /**
@@ -8,6 +11,12 @@ import type { FileNode } from '../../types';
  * значит получить правдоподобный список, в котором могут оказаться файлы,
  * которых нет: ровно так в прежнем прогоне возникли lerna.json
  * и src/utils/scanner.ts.
+ *
+ * Синтаксис импорта теперь берётся из дерева, а не из регулярных выражений:
+ * закомментированный импорт, строка «import x from 'y'» и `require` внутри
+ * строки больше не могут стать ребром графа по построению. Текстовые адаптеры
+ * остались запасным путём для языков без грамматики — молча терять их
+ * поддержку нельзя.
  */
 
 export type ImportKind = 'relative' | 'internal' | 'external';
@@ -15,6 +24,19 @@ export type ImportKind = 'relative' | 'internal' | 'external';
 export type RawImport = {
   specifier: string;
   kind: ImportKind;
+};
+
+/**
+ * Что получилось извлечь и в каком состоянии.
+ *
+ * Прежде ошибка разбора возвращала `[]`, и «импортов нет» было неотличимо
+ * от «не смог прочитать». Теперь статус едет рядом со списком, и вызывающий
+ * обязан его увидеть.
+ */
+export type ImportExtraction = {
+  imports: RawImport[];
+  status: ParseStatus;
+  reason?: string;
 };
 
 export type LanguageAdapter = {
@@ -292,16 +314,87 @@ export function adapterFor(file: FileNode): LanguageAdapter | undefined {
   return BY_EXTENSION.get(file.ext);
 }
 
-export function extractImports(file: FileNode, content: string): RawImport[] {
-  const adapter = adapterFor(file);
-  if (!adapter) return [];
-  try {
-    return adapter.extract(content);
-  } catch {
-    // Разбор — эвристика. Сломался на экзотическом синтаксисе — файл просто
-    // остаётся без рёбер, а не роняет прогон.
-    return [];
+/** Форма импорта → вид ссылки. Пути решает importGraph, здесь только признак. */
+function kindOf(item: SyntaxImport): ImportKind {
+  switch (item.form) {
+    case 'mod':
+      return 'relative';
+    case 'using':
+      // Пространство имён не адресует файл: это внешняя ссылка по определению.
+      return 'external';
+    case 'use':
+    case 'include':
+    case 'dynamic':
+    case 'static':
+    case 'reexport':
+    case 'require':
+    default:
+      return classify(item.specifier);
   }
+}
+
+function fromParsed(parsed: ParsedFile): ImportExtraction {
+  const found = new Map<string, RawImport>();
+
+  for (const item of parsed.imports) {
+    const specifier = item.specifier.trim();
+    if (!specifier) continue;
+
+    const key = `${item.form}:${specifier}`;
+    if (!found.has(key)) found.set(key, { specifier, kind: kindOf(item) });
+  }
+
+  return {
+    imports: [...found.values()],
+    status: parsed.status,
+    ...(parsed.reason ? { reason: parsed.reason } : {}),
+  };
+}
+
+function fromLegacy(file: FileNode, content: string): ImportExtraction {
+  const adapter = adapterFor(file);
+  if (!adapter) return { imports: [], status: 'unsupported', reason: 'нет адаптера' };
+
+  try {
+    return { imports: adapter.extract(content), status: 'ok' };
+  } catch (error) {
+    // Запасной путь тоже может сломаться — но теперь это видно, а не выглядит
+    // как файл без зависимостей.
+    return {
+      imports: [],
+      status: 'failed',
+      reason: error instanceof Error ? error.message : 'адаптер упал',
+    };
+  }
+}
+
+/**
+ * Импорты файла со статусом разбора.
+ *
+ * Дерево идёт первым: если для расширения есть грамматика, регулярные
+ * выражения не участвуют вовсе. Это не оптимизация — регулярка на строке
+ * `const doc = "import x from './fake'"` даёт ребро, которого нет в коде.
+ * Текстовый путь остаётся для языков без грамматики и на случай, когда
+ * грамматика не загрузилась.
+ */
+export function extractImportsDetailed(
+  file: FileNode,
+  content: string,
+  index?: SyntaxIndex,
+): ImportExtraction {
+  if (!languageForExt(file.ext)) return fromLegacy(file, content);
+
+  if (index) {
+    const parsed = index.get(file, content);
+    if (parsed.status !== 'unsupported') return fromParsed(parsed);
+  }
+
+  return fromLegacy(file, content);
+}
+
+/** Совместимый контракт: тем, кому статус не нужен, список остаётся списком. */
+export function extractImports(file: FileNode, content: string, index?: SyntaxIndex): RawImport[] {
+  return extractImportsDetailed(file, content, index).imports;
 }
 
 export function knownExtensions(): string[] {
