@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply';
 import type { RagConfig } from '../config';
+import { contextCharsOf } from '../config';
 import type { CorpusSource } from '../corpus/load';
 import type { Llm } from '../llm';
 import { attempt, type Attempt } from './attempt';
@@ -71,9 +72,11 @@ export type PlanParams = {
 };
 
 function budgetOf(params: PlanParams): number {
+  // Через предел окна модели: настроенный бюджет может быть больше окна,
+  // и планировщик отправлял материал, который провайдер отвергал целиком.
   return Math.max(
     8_000,
-    params.config.contextCharBudget - params.inventory.length - PLAN_SYSTEM.length,
+    contextCharsOf(params.config) - params.inventory.length - PLAN_SYSTEM.length,
   );
 }
 

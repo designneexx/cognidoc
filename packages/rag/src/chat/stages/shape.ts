@@ -1,4 +1,5 @@
 import type { RagConfig } from '../../config';
+import { contextCharsOf } from '../../config';
 import type { CorpusPage } from '../../corpus/types';
 import type { ChatState } from '../state';
 import { materialChars } from '../state';
@@ -21,7 +22,9 @@ export type Shape = { kind: 'single'; why: string } | { kind: 'sections'; why: s
 
 /** Сколько знаков материала помещается в один вызов без риска обрезки. */
 function singleCallChars(config: RagConfig): number {
-  return Math.floor(config.contextCharBudget * 0.6);
+  // Через `contextCharsOf`, а не напрямую: настроенный бюджет может быть
+  // больше окна модели, и тогда решение о форме опиралось бы на невозможное.
+  return Math.floor(contextCharsOf(config) * 0.6);
 }
 
 export function shapeOf(state: ChatState, pages: CorpusPage[], config: RagConfig): Shape {

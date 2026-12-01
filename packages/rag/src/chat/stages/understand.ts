@@ -1,4 +1,5 @@
 import type { RagConfig } from '../../config';
+import { contextCharsOf } from '../../config';
 import type { Llm } from '../../llm';
 import { account, type ChatState } from '../state';
 
@@ -50,7 +51,10 @@ export async function reduceQuestion(params: {
     return { ask: params.question, normalised: false };
   }
 
-  const size = Math.max(limit, Math.floor(params.config.contextCharBudget / 2));
+  // Порция — не больше безопасного бюджета: прежде она выводилась из
+  // настроенного бюджета напрямую, и миллион символов давал порцию в полмиллиона,
+  // то есть заведомо больше окна любой модели.
+  const size = Math.max(limit, Math.floor(contextCharsOf(params.config) / 2));
   const parts: string[] = [];
 
   for (const chunk of chunksOf(params.question, size)) {

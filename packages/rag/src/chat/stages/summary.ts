@@ -1,4 +1,5 @@
 import type { RagConfig } from '../../config';
+import { contextCharsOf } from '../../config';
 import type { ChatMessage, Llm } from '../../llm';
 import { allocateByNeed, truncate } from '../../retrieve/budget';
 import type { Emit } from '../events';
@@ -54,10 +55,7 @@ const SYSTEM = [
 
 /** Бюджет материала: каждому разделу достаётся доля, пустых долей нет. */
 function materialBudget(config: RagConfig, count: number): number {
-  return Math.max(
-    MIN_SECTION_SHARE * count,
-    Math.min(MAX_MATERIAL_CHARS, config.contextCharBudget),
-  );
+  return Math.max(MIN_SECTION_SHARE * count, Math.min(MAX_MATERIAL_CHARS, contextCharsOf(config)));
 }
 
 /**

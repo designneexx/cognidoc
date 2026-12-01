@@ -3,6 +3,7 @@ import { resolveCallRoots } from '../calls/roots';
 import type { RagConfig } from '../config';
 import { renderCatalog, renderInventory, type CorpusSource } from '../corpus/load';
 import type { ChatMessage, Llm } from '../llm';
+import { describeFailure } from '../llm';
 import type { CorpusMap } from '../retrieve/map';
 import type { ChatEvent, Emit } from './events';
 import { buildPipeline, wantsCallFlow, wantsPipeline } from './pipeline';
@@ -430,8 +431,9 @@ export async function runChat(params: ChatParams): Promise<void> {
       usage: usageOf(questionState, pages.length),
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
-    send({ type: 'error', message });
+    // Сырой отказ провайдера о переполнении окна читателю ничего не говорит,
+    // поэтому заменяется фразой, по которой видно, какой параметр менять.
+    send({ type: 'error', message: describeFailure(error) });
   }
 }
 

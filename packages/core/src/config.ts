@@ -73,7 +73,7 @@ const TIER_BY_ROLE: Record<AuthorRole, ModelTier> = {
  * (LLM_MODEL_FAST / LLM_MODEL_HEAVY): оттуда её видят и ядро, и Вики,
  * а константы в двух пакетах неизбежно разъезжаются.
  */
-const FALLBACK_MODEL = 'gpt-6-luna';
+const FALLBACK_MODEL = 'qwen-2.5-coder-32b-instruct';
 
 function env(name: string): string | undefined {
   const value = process.env[name];

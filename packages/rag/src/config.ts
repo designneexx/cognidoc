@@ -1,6 +1,7 @@
 import type { RagSettings } from '@cognidoc/contracts';
 import dotenv from 'dotenv';
 import { join } from 'pathe';
+import { CHARS_PER_TOKEN } from './retrieve/budget';
 import { findProjectRoot } from './root';
 
 /**
@@ -29,6 +30,16 @@ export type RagConfig = {
 
   /** Сколько страниц отдавать ответчику. Больше — дороже и шумнее. */
   maxPages: number;
+  /**
+   * Окно контекста модели в токенах.
+   *
+   * Это физический предел, а не пожелание: запрос больше окна провайдер
+   * отвергает целиком, и ответа не будет вовсе. Поэтому бюджет в символах
+   * выводится из него, а не задаётся вслепую. Прежде бюджета по умолчанию
+   * было миллион символов — примерно триста тысяч токенов, то есть больше,
+   * чем у любой модели; на слабой модели каждый разбор упирался в отказ.
+   */
+  contextTokens: number;
   /** Потолок контекста ответчика в символах: страницы крупные, а окно конечно. */
   contextCharBudget: number;
   /** Сколько прошлых реплик диалога учитывать. */
@@ -114,12 +125,46 @@ function pick<T>(value: T | undefined, fallback: T): T {
  * для текущего пути, обязательно меняйте и RAG_BASE_URL, иначе получите отказ
  * на каждом вопросе.
  */
-const FALLBACK_MODEL = 'gpt-6-luna';
+const FALLBACK_MODEL = 'qwen-2.5-coder-32b-instruct';
+
+/**
+ * Сколько знаков влезает в окно модели.
+ *
+ * Четверть окна оставлена ответу: без запаса модель упирается в предел
+ * вывода и обрывает текст, а обрыв неотличим от отказа. Расчёт в символах,
+ * потому что токенизатора конкретной модели здесь нет, — по той же причине,
+ * что и в `retrieve/budget`: промах внутрь только сокращает материал,
+ * промах наружу ломает ответ целиком.
+ */
+function budgetFor(contextTokens: number): number {
+  const reserve = Math.max(2_000, Math.floor(contextTokens * 0.25));
+  const inputTokens = Math.max(1_000, contextTokens - reserve);
+
+  return Math.floor(inputTokens * CHARS_PER_TOKEN);
+}
+
+/**
+ * Бюджет, который нельзя превысить.
+ *
+ * Настроенный бюджет — пожелание, окно модели — физический предел. Запрос
+ * больше окна провайдер отвергает целиком, поэтому действует меньшее из двух.
+ * Этим пользуются все места, где режется материал: прежде каждое считало
+ * от `contextCharBudget` напрямую, и одно значение в миллион символов
+ * протекало в каждый запрос.
+ */
+export function contextCharsOf(config: RagConfig): number {
+  const tokens = Number.isFinite(config.contextTokens) ? config.contextTokens : 0;
+  const physical = tokens > 0 ? budgetFor(tokens) : Number.POSITIVE_INFINITY;
+  const budget = Number.isFinite(config.contextCharBudget) ? config.contextCharBudget : 0;
+
+  return Math.max(4_000, Math.min(budget, physical));
+}
 
 export function loadRagConfig(settings: RagSettings = {}): RagConfig {
   const fast = env('LLM_MODEL_FAST') ?? env('OPENAI_MODEL') ?? FALLBACK_MODEL;
   const heavy = env('LLM_MODEL_HEAVY') ?? fast;
   const models = settings.models ?? {};
+  const contextTokens = intEnv('RAG_CONTEXT_TOKENS', 32_000);
 
   return {
     apiKey: env('OPEN_AI_API_KEY') ?? env('OPENAI_API_KEY') ?? '',
@@ -135,12 +180,17 @@ export function loadRagConfig(settings: RagSettings = {}): RagConfig {
     heavyModel: models.heavy ?? env('RAG_HEAVY_MODEL') ?? heavy,
 
     maxPages: pick(settings.maxPages, intEnv('RAG_MAX_PAGES', 10)),
+    contextTokens,
     /**
-     * Бюджет контекста в символах. Конечный по умолчанию: при Infinity бюджет
-     * в планировщике становился бесконечным, и обрезка исходников не работала
-     * вовсе — модель получала первый файл целиком и ничего больше.
+     * Бюджет контекста в символах. Выводится из окна модели, а не берётся
+     * с потолка: миллион символов по умолчанию — это ~300 тысяч токенов,
+     * больше любого окна, и провайдер отвергал запрос целиком.
+     *
+     * Ноль в `RAG_CONTEXT_CHARS` означает «не задано, посчитай сам»: раньше
+     * здесь стоял литерал, и на слабой модели переполнение было неизбежным.
      */
-    contextCharBudget: pick(settings.contextCharBudget, intEnv('RAG_CONTEXT_CHARS', 1_000_000)),
+    contextCharBudget:
+      pick(settings.contextCharBudget, intEnv('RAG_CONTEXT_CHARS', 0)) || budgetFor(contextTokens),
     historyTurns: intEnv('RAG_HISTORY_TURNS', 4),
     maxUnitChars: intEnv('RAG_MAX_UNIT_CHARS', 48_000),
     fastContextChars: pick(settings.fastContextChars, intEnv('RAG_FAST_CONTEXT_CHARS', 28_000)),

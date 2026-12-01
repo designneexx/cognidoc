@@ -243,3 +243,46 @@ export function createLlm(config: RagConfig, custom?: ChatProvider): Llm {
     },
   };
 }
+
+/**
+ * Переполнение окна контекста — отдельный случай, а не «провайдер отказал».
+ *
+ * Провайдеры сообщают об этом по-разному: `context_length_exceeded`,
+ * «maximum context length is N tokens», «prompt is too long». Общее у них —
+ * это ошибка настройки, а не сбоя, и лечится она бюджетом, а не повтором.
+ * Сырой текст провайдера читателю ничего не говорит, поэтому он заменяется
+ * фразой, по которой видно, что менять.
+ */
+const OVERFLOW_MARKERS = [
+  'context_length_exceeded',
+  'maximum context length',
+  'context window',
+  'prompt is too long',
+  'too many tokens',
+  'reduce the length',
+  'string too long',
+];
+
+export function isContextOverflow(error: unknown): boolean {
+  const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+
+  return OVERFLOW_MARKERS.some((marker) => message.includes(marker));
+}
+
+/** Текст для читателя: что случилось и что с этим делать. */
+export function describeFailure(error: unknown): string {
+  if (isContextOverflow(error)) {
+    const raw = error instanceof Error ? error.message : String(error);
+
+    return [
+      'Запрос не влез в окно контекста модели, и провайдер отверг его целиком.',
+      'Уменьшите окно ответа: `RAG_CONTEXT_TOKENS` (размер окна модели в токенах)',
+      'или `RAG_CONTEXT_CHARS` (бюджет в символах) — бюджет выводится из меньшего',
+      'из двух. Если модель поддерживает больше, чем 32 000 токенов, поднимите',
+      '`RAG_CONTEXT_TOKENS`: по умолчанию исходим из скромного окна.',
+      `Ответ провайдера: ${raw.slice(0, 200)}`,
+    ].join(' ');
+  }
+
+  return error instanceof Error ? error.message : 'Неизвестная ошибка';
+}

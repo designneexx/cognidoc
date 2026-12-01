@@ -1,4 +1,5 @@
 import type { RagConfig } from '../../config';
+import { contextCharsOf } from '../../config';
 import { isTestPath, type CorpusSource } from '../../corpus/load';
 import { sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
@@ -633,7 +634,11 @@ export async function writeSections(params: {
 }): Promise<{ sources: string[]; sections: WrittenSection[] }> {
   const written: WrittenSection[] = [];
   const sources = new Set<string>();
-  const budget = Math.max(4_000, params.config.contextCharBudget / 2);
+  // Половина безопасного бюджета на раздел: остальное уходит в предыдущие
+  // разделы и в системную установку. Считается через предел окна модели —
+  // настроенное значение может быть больше окна, и тогда раздел получал
+  // материал, который провайдер отвергал целиком.
+  const budget = Math.max(4_000, contextCharsOf(params.config) / 2);
 
   for (const [index, section] of params.plan.sections.entries()) {
     if (!params.alive()) break;

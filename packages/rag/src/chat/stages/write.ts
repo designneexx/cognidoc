@@ -1,4 +1,5 @@
 import type { RagConfig } from '../../config';
+import { contextCharsOf } from '../../config';
 import type { CorpusSource } from '../../corpus/load';
 import { sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
@@ -379,7 +380,11 @@ export async function writeSingle(params: {
 
   const budget = Math.max(
     8_000,
-    params.config.fastContextChars - params.inventory.length - SYSTEM.length,
+    // Быстрый бюджет — пожелание, окно модели — предел. Меньшее из двух:
+    // иначе на слабой модели перечень единиц и материал вместе не влезали.
+    Math.min(params.config.fastContextChars, contextCharsOf(params.config)) -
+      params.inventory.length -
+      SYSTEM.length,
   );
 
   const { text, truncated } = renderDetails(params.pages, budget, params.config);
