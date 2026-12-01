@@ -9,8 +9,11 @@ import { DOC } from './docs/doc';
 function Layout() {
   return (
     <div className="layout">
-      <header className="header">
-        <strong>{DOC?.project ?? 'Документация проекта'}</strong>
+      <header
+        className="header"
+        style={{ background: 'linear-gradient(110deg, #101522, #17172b, #101522)' }}
+      >
+        <strong className="header__title">{DOC?.project ?? 'Документация проекта'}</strong>
         <span className="header__count">
           {DOC ? `${DOC.summary.files} частей · ${DOC.summary.groups} категорий` : 'не создана'}
         </span>

@@ -451,7 +451,20 @@ export function AskWiki() {
           return;
 
         case 'error':
-          draft = { ...draft, summary: draft.summary || `⚠️ ${event.message}` };
+          /**
+           * Ошибка после выданных шагов должна быть видна.
+           *
+           * Прежде при непустой сводке сообщение об ошибке отбрасывалось:
+           * `draft.summary || …`. Читатель видел сводку и уже показанные шаги
+           * и не знал, что план не собрался, — частичный результат выглядел
+           * полным. Теперь причина дописывается в сводку.
+           */
+          draft = {
+            ...draft,
+            summary: draft.summary
+              ? `${draft.summary}\n\n⚠️ ${event.message}`
+              : `⚠️ ${event.message}`,
+          };
           settle(true);
           flush();
           return;

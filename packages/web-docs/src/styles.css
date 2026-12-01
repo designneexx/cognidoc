@@ -68,6 +68,21 @@ pre {
   font-size: 13px;
 }
 
+.header__title {
+  background: linear-gradient(90deg, #ff4d6d, #ffd166, #39f5b6, #4d96ff, #b967ff, #ff4d6d);
+  background-size: 250% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: header-rainbow 5s linear infinite;
+}
+
+@keyframes header-rainbow {
+  to {
+    background-position: 250% 0;
+  }
+}
+
 .content {
   min-width: 0;
   padding: 32px 40px 120px;
@@ -81,6 +96,7 @@ pre {
   height: calc(100vh - var(--header-h));
   overflow-y: auto;
   padding: 18px 10px 60px 18px;
+  background: #151d2d;
   border-right: 1px solid var(--border);
   font-size: 14px;
 }

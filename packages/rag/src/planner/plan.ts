@@ -5,6 +5,7 @@ import type { RagConfig } from '../config';
 import { contextCharsOf } from '../config';
 import type { CorpusSource } from '../corpus/load';
 import type { Llm } from '../llm';
+import { CHARS_PER_TOKEN } from '../retrieve/budget';
 import { attempt, type Attempt } from './attempt';
 import { diffsOf, type FileDiff } from './diff';
 import type { PlanEmitter } from './events';
@@ -37,6 +38,11 @@ import { PLAN_SYSTEM } from './system';
  * Ответ приходит потоком. Собранный целиком план — это десятки секунд тишины,
  * и тишина неотличима от зависания; шаги же идут по одному, и читатель
  * начинает читать раньше, чем модель закончила.
+ *
+ * Слабая модель добавляет к этому три своих способа ошибиться, и все три
+ * проверяются кодом, а не доверием: выдуманный путь в шаге, пустой steps при
+ * непустой сводке и оборванный JSON. Ни один из них не должен выглядеть
+ * готовым планом.
  */
 
 export type PlanBuildResult = {
@@ -80,9 +86,24 @@ function budgetOf(params: PlanParams): number {
   );
 }
 
-/** Потолок выхода в токенах: символы делим на плотность русского текста. */
-function maxTokensOf(config: RagConfig): number {
-  return Math.max(1_000, Math.floor(config.outputCharBudget / 2.2));
+/**
+ * Потолок выхода в токенах, согласованный с окном.
+ *
+ * Ответ не может занимать больше, чем осталось в окне после запроса:
+ * провайдер отвергает вызов целиком, если `max_tokens` вместе с материалом
+ * не влезает. Прежде потолок считался только из `outputCharBudget`, и после
+ * ограничения контекста (окно 32k, материал ~24k токенов) запрос стал
+ * заведомо невозможным — 11 800 токенов ответа поверх 24 000 входа.
+ *
+ * Нижняя граница в 700 токенов оставлена: ответ короче всё равно бесполезен,
+ * а честный отказ на входе лучше обрезки на середине JSON.
+ */
+export function maxTokensOf(config: RagConfig, content: string): number {
+  const wanted = Math.floor(config.outputCharBudget / 2.2);
+  const inputTokens = Math.ceil((content.length + PLAN_SYSTEM.length) / CHARS_PER_TOKEN);
+  const room = config.contextTokens - inputTokens;
+
+  return Math.max(700, Math.min(wanted, room));
 }
 
 async function chooseFiles(params: PlanParams): Promise<FileSelection> {
@@ -163,6 +184,93 @@ function requestText(params: PlanParams, missing: string[], material: string): s
 }
 
 /**
+ * Путь в том же виде, в каком он записан в корпусе.
+ *
+ * Модель пишет `./src/x.ts`, `src\\x.ts` или `/src/x.ts` — всё это один файл,
+ * а сравнение по строке считало бы их разными. Нормализация нужна до сверки,
+ * иначе настоящий шаг отбрасывался бы как выдуманный.
+ */
+function normalisePath(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/^\/+/, '');
+}
+
+/** Пути, которые действительно есть в проекте: по ним сверяются шаги. */
+function knownPaths(source: CorpusSource): Set<string> {
+  return new Set(source.pages.map((page) => normalisePath(page.path)));
+}
+
+/**
+ * Шаг, приведённый к реальности проекта.
+ *
+ * Схема требует непустой `file` — но строкой может быть что угодно, включая
+ * `src/components/Header.tsx`, которого в проекте нет. Такой шаг выглядит
+ * готовым и уводит читателя править несуществующий файл; хуже того, он
+ * расходится с операциями, где путь настоящий.
+ *
+ * Поэтому шаг либо ссылается на существующий файл, либо не показывается
+ * вовсе. Отказ виден в `notes`, а не растворяется в правдоподобном плане.
+ */
+function realStep(step: PlanStep, known: Set<string>): { step?: PlanStep; problem?: string } {
+  const file = normalisePath(step.file);
+
+  if (file.length === 0) {
+    return { problem: `шаг «${step.title}» не назвал файл` };
+  }
+
+  if (!known.has(file)) {
+    return {
+      problem: `шаг «${step.title}» указывает на путь, которого нет в проекте: ${step.file}`,
+    };
+  }
+
+  return { step: { ...step, file } };
+}
+
+/**
+ * Операции, приведённые к реальности проекта.
+ *
+ * `patch` и `delete` работают с существующим файлом: если пути нет в корпусе,
+ * правка не ляжет никуда. `write` — единственная форма, которой позволено
+ * называть новый файл, поэтому она проходит всегда, кроме выхода за пределы
+ * проекта: `../../etc/passwd` не станет файлом проекта от того, что модели
+ * так показалось.
+ */
+function realOperations(
+  operations: Operation[],
+  known: Set<string>,
+): { operations: Operation[]; problems: string[] } {
+  const problems: string[] = [];
+  const kept: Operation[] = [];
+
+  for (const operation of operations) {
+    if (operation.op === 'install') {
+      kept.push(operation);
+      continue;
+    }
+
+    const file = normalisePath(operation.path);
+
+    if (file.length === 0 || file.split('/').includes('..')) {
+      problems.push(`операция ${operation.op} указывает путь вне проекта: ${operation.path}`);
+      continue;
+    }
+
+    if (operation.op !== 'write' && !known.has(file)) {
+      problems.push(`${operation.op} для несуществующего файла ${operation.path} отброшен`);
+      continue;
+    }
+
+    kept.push({ ...operation, path: file });
+  }
+
+  return { operations: kept, problems };
+}
+
+/**
  * Накопленный план по всем вызовам.
  *
  * Шаги показываются по мере написания, но один и тот же шаг может прийти
@@ -212,21 +320,131 @@ async function findAdditionalFiles(
   return { edit, read, missing: next.missing };
 }
 
-function absorb(draft: Draft, result: Attempt, notes: string[] = []): void {
+/**
+ * Принять ответ модели: сверить с проектом, отбросить дубли, запомнить причины.
+ *
+ * Проверка здесь, а не в разборе: `parseInstructionsLenient` не знает, какие
+ * файлы существуют, и не должен — его дело форма ответа. Знание проекта есть
+ * только здесь.
+ */
+function absorb(draft: Draft, result: Attempt, known: Set<string>, notes: string[] = []): void {
   for (const step of result.instructions.steps) {
+    const checked = realStep(step, known);
+
+    if (!checked.step) {
+      if (checked.problem) draft.notes.push(checked.problem);
+      continue;
+    }
+
+    const item = checked.step;
     const duplicate = draft.steps.some(
-      (item) =>
-        item.file === step.file &&
-        item.title === step.title &&
-        item.action.slice(0, 80) === step.action.slice(0, 80),
+      (existing) =>
+        existing.file === item.file &&
+        existing.title === item.title &&
+        existing.action.slice(0, 80) === item.action.slice(0, 80),
     );
 
-    if (!duplicate) draft.steps.push(step);
+    if (!duplicate) draft.steps.push(item);
   }
 
-  draft.operations.push(...result.instructions.operations);
+  const checkedOps = realOperations(result.instructions.operations, known);
+
+  for (const operation of checkedOps.operations) {
+    const duplicate = draft.operations.some((existing) => {
+      if (existing.op === 'install' && operation.op === 'install') {
+        return existing.packages.join(',') === operation.packages.join(',');
+      }
+      if (existing.op === 'install' || operation.op === 'install') return false;
+      if (existing.path !== operation.path) return false;
+      if (existing.op === 'patch' && operation.op === 'patch') {
+        return existing.find === operation.find;
+      }
+
+      return existing.op === operation.op;
+    });
+
+    if (!duplicate) draft.operations.push(operation);
+  }
+
+  draft.notes.push(...checkedOps.problems);
   draft.dropped.push(...result.dropped);
   draft.notes.push(...notes);
+
+  /**
+   * Сбой разбора — тоже след, и без него «операций нет» читается как
+   * «модель ничего не предложила». Причина приходит из `attempt`: там
+   * известно, был ответ пустым, оборванным или закрытым, но повреждённым.
+   */
+  if (result.parseProblem) draft.notes.push(`ответ не разобран: ${result.parseProblem}`);
+}
+
+/**
+ * Сколько раз переспрашивать из-за непригодного ответа.
+ *
+ * Больше двух — расход без шанса на другой ответ: слабая модель повторяет ту же
+ * поломку, а сильная чинится с первого раза. Обрыв по длине сюда не входит:
+ * его лечит повтор по файлам, где материала меньше.
+ */
+const MAX_PARSE_RETRIES = 2;
+
+/** Насколько ответ пригоден: по этому выбирается лучший из попыток. */
+function scoreOf(result: Attempt): number {
+  return result.instructions.steps.length * 2 + result.instructions.operations.length;
+}
+
+/**
+ * Стоит ли переспрашивать.
+ *
+ * Сломанный JSON — два раза: модель могла ошибиться в пунктуации, и повтор
+ * с указанием на конкретную ошибку её исправляет. Ошибки формы без единой
+ * операции — один раз: причина называется точными полями, и второго захода
+ * обычно хватает. Пустой, но валидный ответ сюда не входит: его добивает
+ * `repairEmptyPlan`, где причина конкретнее — с перечнем нехватки.
+ */
+function worthRetry(result: Attempt, used: number): boolean {
+  if (result.stop === 'length') return false;
+  if (result.parseIssue) return used < MAX_PARSE_RETRIES;
+
+  return result.dropped.length > 0 && result.instructions.operations.length === 0 && used < 1;
+}
+
+/** Что именно не так: формулировка уходит в запрос на исправление. */
+function repairReason(result: Attempt): string {
+  if (result.parseIssue) {
+    return [
+      `ответ не разобран: ${result.parseIssue.detail}`,
+      result.parseIssue.excerpt ? `Начало ответа: ${result.parseIssue.excerpt}` : '',
+    ]
+      .filter(Boolean)
+      .join('. ');
+  }
+
+  const reasons = result.dropped
+    .slice(0, 5)
+    .map((item) => `${item.where}: ${item.reason}`)
+    .join('; ');
+
+  return `часть ответа отброшена проверкой формы: ${reasons}`;
+}
+
+/**
+ * Повтор с причиной, а не тот же запрос.
+ *
+ * Без указания на конкретную поломку модель повторяет её: она не знает, что
+ * `"title:` — это ошибка. Пример правильной записи ключа назван дословно;
+ * просьба «верни весь объект» важна, потому что дописать хвост модель не может.
+ */
+function repairPrompt(content: string, reason: string): string {
+  return [
+    content,
+    '',
+    'ПРЕДЫДУЩИЙ ОТВЕТ НЕ ПРИНЯТ.',
+    reason,
+    '',
+    'Верни ВЕСЬ объект заново, одним JSON, без markdown и пояснений.',
+    'Кавычки у ключей обязательны с двух сторон: "title": "…", а не "title: …".',
+    'Строки в значениях не обрывай: незакрытая кавычка делает объект нечитаемым.',
+  ].join('\n');
 }
 
 /**
@@ -235,30 +453,69 @@ function absorb(draft: Draft, result: Attempt, notes: string[] = []): void {
  * Общая точка для всех запросов — и для сводного, и для повторов по файлам,
  * и для фрагментов. Разные обёртки над одним и тем же разбором разошлись бы
  * на первом же краевом случае.
+ *
+ * Непригодный ответ переспрашивается здесь же и ограниченно: лучший из
+ * полученных результатов возвращается наружу, даже если повтор вышел хуже —
+ * показанные шаги уже не отменить, и терять их нельзя.
  */
-async function callPlan(params: PlanParams, draft: Draft, content: string): Promise<Attempt> {
+async function callPlan(
+  params: PlanParams,
+  draft: Draft,
+  content: string,
+  known: Set<string>,
+): Promise<Attempt> {
   const shown = new Set<string>();
 
-  return attempt({
-    llm: params.llm,
-    model: params.config.answerModel,
-    system: PLAN_SYSTEM,
-    content,
-    maxTokens: maxTokensOf(params.config),
-    onStep: (step) => {
-      const key = `${step.file}|${step.order}|${step.title}`;
-      if (shown.has(key)) return;
+  const run = (text: string): Promise<Attempt> =>
+    attempt({
+      llm: params.llm,
+      model: params.config.answerModel,
+      system: PLAN_SYSTEM,
+      content: text,
+      maxTokens: maxTokensOf(params.config, text),
+      onStep: (step) => {
+        /**
+         * Сверка до показа, а не после.
+         *
+         * Поток отдаёт шаги раньше, чем приходит итог; если показать шаг
+         * с выдуманным путём и отбросить его в конце, читатель увидит, как
+         * план меняется задним числом. Поэтому на экран попадает только то,
+         * что потом окажется в `done`.
+         */
+        const checked = realStep(step, known);
+        if (!checked.step) return;
 
-      shown.add(key);
-      params.emit?.({ type: 'step', step });
-    },
-    onSummary: (text) => {
-      if (draft.summary) return;
+        const key = `${checked.step.file}|${checked.step.order}|${checked.step.title}`;
+        if (shown.has(key)) return;
 
-      draft.summary = text;
-      params.emit?.({ type: 'summary', text });
-    },
-  });
+        shown.add(key);
+        params.emit?.({ type: 'step', step: checked.step });
+      },
+      onSummary: (text2) => {
+        if (draft.summary) return;
+
+        draft.summary = text2;
+        params.emit?.({ type: 'summary', text: text2 });
+      },
+    });
+
+  let result = await run(content);
+  let used = 0;
+
+  while (worthRetry(result, used)) {
+    used += 1;
+    params.emit?.({
+      type: 'stage',
+      stage: 'write',
+      note: `Ответ не разобрался — прошу заново (${used} из ${MAX_PARSE_RETRIES})`,
+    });
+
+    const again = await run(repairPrompt(content, repairReason(result)));
+    // Повтор мог оказаться хуже: тогда остаётся первая попытка.
+    if (scoreOf(again) >= scoreOf(result)) result = again;
+  }
+
+  return result;
 }
 
 /**
@@ -290,6 +547,7 @@ async function retryPerFile(
   files: { path: string; text: string }[],
   missing: string[],
   stop: string,
+  known: Set<string>,
 ): Promise<void> {
   if (stop !== 'length' || files.length === 0) return;
 
@@ -303,10 +561,13 @@ async function retryPerFile(
   });
 
   for (const file of left) {
-    const result = await callPlan(params, draft, requestText(params, missing, file.text));
-    absorb(draft, result, [
-      ...(result.stop === 'length' ? [`${file.path}: ответ снова оборван по пределу вывода`] : []),
-    ]);
+    const result = await callPlan(params, draft, requestText(params, missing, file.text), known);
+    absorb(
+      draft,
+      result,
+      known,
+      result.stop === 'length' ? [`${file.path}: ответ снова оборван по пределу вывода`] : [],
+    );
   }
 }
 
@@ -316,6 +577,7 @@ async function planChunked(
   draft: Draft,
   chunk: Chunked,
   missing: string[],
+  known: Set<string>,
 ): Promise<void> {
   for (const fragment of chunk.fragments) {
     params.emit?.({
@@ -325,10 +587,10 @@ async function planChunked(
     });
 
     const content = requestText(params, missing, renderFragment(chunk, fragment));
-    const result = await callPlan(params, draft, content);
+    const result = await callPlan(params, draft, content, known);
     const { operations, notes } = demoteWholeWrites(result.instructions.operations, fragment);
 
-    absorb(draft, { ...result, instructions: { ...result.instructions, operations } }, [
+    absorb(draft, { ...result, instructions: { ...result.instructions, operations } }, known, [
       ...notes,
       ...(result.stop === 'length'
         ? [`${chunk.path}: ответ по части ${fragment.index + 1} оборван по пределу вывода`]
@@ -356,6 +618,96 @@ function whyNoOperations(draft: Draft, material: Material, stop: string): string
   }
 
   return reasons;
+}
+
+/** Сколько раз `find` встречается в тексте: по этому решается однозначность. */
+function occurrences(text: string, find: string): number {
+  if (find.length === 0) return 0;
+
+  let count = 0;
+  let index = text.indexOf(find);
+
+  while (index !== -1) {
+    count += 1;
+    index = text.indexOf(find, index + find.length);
+  }
+
+  return count;
+}
+
+/**
+ * Правки участком проверяются по настоящему файлу до выдачи плана.
+ *
+ * `find` обязан встречаться ровно один раз: замена не того из двух одинаковых
+ * участков портит код молча, и отказ здесь дешевле разбора последствий.
+ * Слабая модель часто присылает `find: "}"` — такое совпадение есть в любом
+ * файле сотни раз, и применять его нельзя.
+ *
+ * Проверка отбрасывает операцию, но не шаг: по шагу правку сделают руками.
+ * Причина уходит в `missing` — отказ виден, а не растворён.
+ */
+async function verifyPatches(
+  operations: Operation[],
+  projectDir: string,
+): Promise<{ operations: Operation[]; problems: string[] }> {
+  const problems: string[] = [];
+  const kept: Operation[] = [];
+  const cache = new Map<string, string | undefined>();
+  const root = resolve(projectDir);
+
+  const contentOf = async (path: string): Promise<string | undefined> => {
+    if (cache.has(path)) return cache.get(path);
+
+    const absolute = resolve(root, path);
+    const rel = relative(root, absolute);
+    let text: string | undefined;
+
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      text = undefined;
+    } else {
+      try {
+        text = await readFile(absolute, 'utf8');
+      } catch {
+        text = undefined;
+      }
+    }
+
+    cache.set(path, text);
+
+    return text;
+  };
+
+  for (const operation of operations) {
+    if (operation.op !== 'patch') {
+      kept.push(operation);
+      continue;
+    }
+
+    const text = await contentOf(operation.path);
+
+    if (text === undefined) {
+      problems.push(`${operation.path}: файл не читается — правка участком отброшена`);
+      continue;
+    }
+
+    const count = occurrences(text, operation.find);
+
+    if (count === 0) {
+      problems.push(`${operation.path}: участок для замены не найден в файле — правка отброшена`);
+      continue;
+    }
+
+    if (count > 1) {
+      problems.push(
+        `${operation.path}: участок для замены встречается ${count} раз — правка неоднозначна и отброшена`,
+      );
+      continue;
+    }
+
+    kept.push(operation);
+  }
+
+  return { operations: kept, problems };
 }
 
 async function loadSelectedSources(
@@ -423,8 +775,16 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
     [...material.files.map((file) => file.text), ...material.context].join('\n\n---\n\n'),
   );
 
-  const first = await callPlan(params, draft, content);
-  absorb(draft, first);
+  /**
+   * Пути проекта — один раз на весь план.
+   *
+   * Сверяются и потоковые шаги, и итоговые: экран и `done` обязаны совпадать,
+   * иначе шаг с выдуманным путём сначала покажется, а потом исчезнет.
+   */
+  const known = knownPaths(params.source);
+
+  const first = await callPlan(params, draft, content, known);
+  absorb(draft, first, known);
 
   const additional = await findAdditionalFiles(params, draft, selection);
   if (additional.edit.length > 0 || additional.read.length > 0) {
@@ -460,23 +820,33 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
         '\n\n---\n\n',
       ),
     );
-    const retry = await callPlan(params, draft, retryContent);
+    const retry = await callPlan(params, draft, retryContent, known);
     if (retry.instructions.summary.trim()) draft.summary = retry.instructions.summary;
-    absorb(draft, retry);
-    await retryPerFile(params, draft, additionalMaterial.files, missing, retry.stop);
+    absorb(draft, retry, known);
+    await retryPerFile(params, draft, additionalMaterial.files, missing, retry.stop, known);
 
     for (const chunk of additionalMaterial.chunked) {
-      await planChunked(params, draft, chunk, missing);
+      await planChunked(params, draft, chunk, missing, known);
     }
   }
 
-  await retryPerFile(params, draft, material.files, missing, first.stop);
+  await retryPerFile(params, draft, material.files, missing, first.stop, known);
 
   for (const chunk of material.chunked) {
-    await planChunked(params, draft, chunk, missing);
+    await planChunked(params, draft, chunk, missing, known);
   }
 
-  params.emit?.({ type: 'stage', stage: 'diff', note: 'Считаю изменения по файлам' });
+  /**
+   * План без шагов и без операций не пускаем дальше одной попытки.
+   *
+   * Слабая модель отвечает формально верным JSON с пустым `steps` — и это
+   * не «план из ничего», а несостоявшаяся работа. Переспрашиваем один раз
+   * с прямым указанием, чего не хватило; больше нельзя, иначе каждый сбой
+   * превращается в удвоенный расход без шанса на другой ответ.
+   */
+  if (draft.steps.length === 0 && draft.operations.length === 0) {
+    await repairEmptyPlan(params, draft, known, missing, content);
+  }
 
   const instructions: Instructions = {
     version: 1,
@@ -486,15 +856,81 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
   };
 
   const filled = withFallbackSteps(instructions);
+  const verified = await verifyPatches(filled.operations, params.projectDir);
+  const finalInstructions: Instructions = { ...filled, operations: verified.operations };
+
+  /**
+   * Отказ возвращается отказом, а не пустым планом.
+   *
+   * Пустой план в интерфейсе выглядит как выполненная работа: сводка есть,
+   * шагов нет, и непонятно, сломался ли инструмент или он так и задуман.
+   * Существующий путь ошибки показывает причину и не даёт принять пустое
+   * за результат.
+   */
+  if (filled.steps.length === 0) {
+    const reasons = [
+      ...missing,
+      ...verified.problems,
+      ...whyNoOperations(draft, material, first.stop),
+      ...draft.dropped.map((item) => `${item.where}: ${item.reason}`),
+      ...draft.notes,
+    ].filter(Boolean);
+
+    throw new Error(
+      `План не составлен: ${draft.summary || 'модель не назвала, что менять'}` +
+        (reasons.length > 0 ? `. Причины: ${[...new Set(reasons)].slice(0, 4).join('; ')}` : ''),
+    );
+  }
+
+  params.emit?.({ type: 'stage', stage: 'diff', note: 'Считаю изменения по файлам' });
 
   return {
-    instructions: filled,
-    diffs: diffsOf(params.projectDir, filled.operations),
+    instructions: finalInstructions,
+    diffs: diffsOf(params.projectDir, finalInstructions.operations),
     missing: [
       ...missing,
+      ...verified.problems,
       ...whyNoOperations(draft, material, first.stop),
       ...draft.dropped.map((item) => `${item.where}: ${item.reason}`),
     ],
     truncated: material.chunked.map((item) => item.path),
   };
+}
+
+/** Одна попытка добить пустой план: с причиной, а не тем же запросом. */
+async function repairEmptyPlan(
+  params: PlanParams,
+  draft: Draft,
+  known: Set<string>,
+  missing: string[],
+  content: string,
+): Promise<void> {
+  params.emit?.({
+    type: 'stage',
+    stage: 'write',
+    note: 'План пришёл без шагов — переспрашиваю один раз',
+  });
+
+  const reason =
+    missing.length > 0
+      ? `Предыдущий ответ сообщил о нехватке: ${missing.slice(0, 5).join('; ')}.`
+      : 'Предыдущий ответ не назвал, что менять.';
+
+  const repair = await callPlan(
+    params,
+    draft,
+    [
+      content,
+      '',
+      'ПРЕДЫДУЩИЙ ОТВЕТ НЕ ГОДЕН: в нём не было ни одного шага.',
+      reason,
+      'Ответь заново. Обязателен непустой steps; file каждого шага — дословно',
+      'из перечня частей проекта выше. Если менять нечего — так и скажи в summary,',
+      'но не присылай пустой steps без объяснения.',
+    ].join('\n'),
+    known,
+  );
+
+  if (repair.instructions.summary.trim()) draft.summary = repair.instructions.summary;
+  absorb(draft, repair, known);
 }

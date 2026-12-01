@@ -5,6 +5,7 @@ import {
   type PlanStep,
 } from '@cognidoc/apply';
 import type { Llm, StopReason } from '../llm';
+import { parseLenientJson } from './lenient';
 import { readSummary, createStepScanner } from './stream';
 
 /**
@@ -17,11 +18,33 @@ import { readSummary, createStepScanner } from './stream';
  * и повтор обязан идти ровно через тот же код, иначе разбор разойдётся.
  */
 
+/** Почему ответ не разобрался: по этому виду выбирается ответный ход. */
+export type ParseIssue = {
+  kind: 'empty' | 'syntax' | 'truncated';
+  /** Человеческая причина: её же видит модель в запросе на исправление. */
+  detail: string;
+  /** Начало ответа: модели нужно увидеть, что именно сломано. */
+  excerpt: string;
+};
+
 export type Attempt = {
   instructions: Instructions;
   dropped: Dropped[];
   /** Чем закончился ответ: `length` означает обрыв на пределе вывода. */
   stop: StopReason;
+  /**
+   * Почему разбор не дал полного результата.
+   *
+   * Прежде сбой разбора и пустой ответ были одним и тем же — пустым планом.
+   * Читатель видел «операций нет» и не знал, модель промолчала или её текст
+   * не разобрался; по этой же причине нельзя было отличить слабую модель от
+   * ошибки в схеме. Теперь причина едет рядом с результатом.
+   */
+  parseProblem?: string;
+  /** Вид сбоя: по нему решается, повторять ли запрос и что писать в повторе. */
+  parseIssue?: ParseIssue;
+  /** Пунктуация, которую пришлось починить, чтобы вообще разобрать ответ. */
+  repaired?: string[];
 };
 
 export type AttemptParams = {
@@ -89,15 +112,43 @@ export async function attempt(params: AttemptParams): Promise<Attempt> {
     },
     dropped: parsed.dropped,
     stop: result.stop,
+    ...(parsed.problem ? { parseProblem: parsed.problem } : {}),
+    ...(parsed.issue ? { parseIssue: parsed.issue } : {}),
+    ...(parsed.repaired.length > 0 ? { repaired: parsed.repaired } : {}),
   };
 }
 
-function parseLenientOrEmpty(raw: string): ReturnType<typeof parseInstructionsLenient> {
-  try {
-    return parseInstructionsLenient(readJson(raw));
-  } catch {
-    return parseInstructionsLenient({ steps: [], operations: [] });
+/**
+ * Разбор с сохранением причины отказа.
+ *
+ * Мягкий разбор нужен: на слабой модели JSON приходит с прозой вокруг,
+ * лишними полями и без части операций. Но «мягко разобрали и получили пусто»
+ * — не то же самое, что «разобрали и получили план»: первое должно быть
+ * видно в отчёте, иначе поломка выглядит как отсутствие работы.
+ *
+ * Починку пунктуации делает `parseLenientJson`: `"title:` без кавычки —
+ * не повод платить за повтор, если смысл ответа сохранён.
+ */
+function parseLenientOrEmpty(raw: string): ReturnType<typeof parseInstructionsLenient> & {
+  problem?: string;
+  issue?: ParseIssue;
+  repaired: string[];
+} {
+  const lenient = parseLenientJson(raw);
+
+  if ('problem' in lenient) {
+    return {
+      ...parseInstructionsLenient({ steps: [], operations: [] }),
+      problem: `${lenient.problem}: ${raw.trim().length} знаков`,
+      issue: { kind: lenient.kind, detail: lenient.problem, excerpt: lenient.excerpt },
+      repaired: [],
+    };
   }
+
+  return {
+    ...parseInstructionsLenient(lenient.value),
+    repaired: lenient.repaired,
+  };
 }
 
 /** Шаги из потока дополняют разбор: порядок — по номеру, дубли отброшены. */
@@ -109,18 +160,4 @@ function mergeSteps(parsed: PlanStep[], streamed: PlanStep[]): PlanStep[] {
   }
 
   return [...byOrder.values()].sort((left, right) => left.order - right.order);
-}
-
-/** Модель оборачивает объект в прозу: берём от первой скобки до последней. */
-function readJson(raw: string): unknown {
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-
-  if (start === -1 || end === -1) throw new Error('модель вернула не JSON');
-
-  try {
-    return JSON.parse(raw.slice(start, end + 1));
-  } catch {
-    throw new Error('модель вернула повреждённый JSON');
-  }
 }

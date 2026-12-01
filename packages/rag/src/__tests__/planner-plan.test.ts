@@ -1,0 +1,567 @@
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { RagConfig } from '../config';
+import type { CorpusPage, CorpusSource } from '../corpus/types';
+import type { CompleteParams, CompleteResult, Llm } from '../llm';
+import type { PlanEvent } from '../planner/events';
+import { buildPlan } from '../planner/plan';
+
+/**
+ * Планировщик проверяется по тому, чем он ошибается на слабой модели:
+ * выдуманный путь в шаге, пустой steps, оборванный JSON и потеря уже
+ * полученных шагов при повторе. Ни один из этих случаев не должен
+ * выглядеть готовым планом.
+ */
+
+const ROOT = fileURLToPath(new URL('../../../..', import.meta.url));
+
+function page(path: string, summary = 'часть проекта'): CorpusPage {
+  return {
+    path,
+    title: path,
+    summary,
+    text: `Назначение: ${summary}`,
+    brief: summary,
+    nodes: [],
+    capabilities: [],
+    kind: 'page',
+  };
+}
+
+function sourceOf(pages: CorpusPage[]): CorpusSource {
+  return { pages, lines: () => [], slice: () => '' };
+}
+
+function config(overrides: Partial<RagConfig> = {}): RagConfig {
+  return {
+    routerModel: 'router',
+    answerModel: 'answer',
+    contextTokens: 32_000,
+    contextCharBudget: 1_000_000,
+    outputCharBudget: 26_000,
+    planPages: 12,
+    planChunkChars: 20_000,
+    planOverlapLines: 10,
+    planMaxFragments: 28,
+    ...overrides,
+  } as RagConfig;
+}
+
+type Reply = { text: string; stop?: CompleteResult['stop'] };
+
+type Counter = { planCalls: number; planPrompts: string[] };
+
+/** Заглушка: отбор и Планировщик отвечают по сценарию, вызовы считаются. */
+function stubLlm(params: {
+  select?: () => string;
+  plan: (call: number) => Reply;
+}): Llm & { counter: Counter } {
+  // Счётчик живёт отдельным объектом: геттер через Object.assign копирует
+  // значение один раз, и `planCalls` навсегда остался бы нулём.
+  const counter: Counter = { planCalls: 0, planPrompts: [] };
+
+  const answer = (text: string, stop: CompleteResult['stop'] = 'stop'): CompleteResult => ({
+    text,
+    stop,
+  });
+
+  const llm: Llm = {
+    async complete(p: CompleteParams): Promise<string> {
+      void p;
+
+      return params.select?.() ?? JSON.stringify({ edit: [], read: [], missing: [] });
+    },
+    async completeFull(p: CompleteParams): Promise<CompleteResult> {
+      return answer(await llm.complete(p));
+    },
+    async stream(p: CompleteParams, onDelta: (text: string) => void): Promise<CompleteResult> {
+      counter.planCalls += 1;
+      counter.planPrompts.push(p.messages.map((message) => message.content).join('\n'));
+
+      const reply = params.plan(counter.planCalls);
+      onDelta(reply.text);
+
+      return answer(reply.text, reply.stop ?? 'stop');
+    },
+  };
+
+  return Object.assign(llm, { counter });
+}
+
+function planJson(params: {
+  file: string;
+  title?: string;
+  action?: string;
+  find?: string;
+  replace?: string;
+  operations?: boolean;
+}): string {
+  const operation =
+    params.operations === false
+      ? []
+      : [
+          {
+            op: 'patch',
+            path: params.file,
+            find: params.find ?? 'x',
+            replace: params.replace ?? 'y',
+          },
+        ];
+
+  return JSON.stringify({
+    summary: 'правлю шапку',
+    steps: [
+      {
+        order: 1,
+        title: params.title ?? 'Радужный заголовок',
+        file: params.file,
+        entity: 'шапка',
+        place: '',
+        action: params.action ?? 'добавь градиент',
+        code: '.title { color: red }',
+      },
+    ],
+    operations: operation,
+  });
+}
+
+describe('целевой запрос по реальным исходникам', () => {
+  const path = 'packages/web-docs/src/styles.css';
+  const absolute = join(ROOT, path);
+
+  it('ссылается на настоящий файл и правит настоящее содержимое', async () => {
+    /**
+     * Задача «переливающийся радужный цвет» должна приводить к файлу, который
+     * в проекте есть, и к участку, который в нём действительно встречается.
+     * Выдуманный путь здесь — самая частая ошибка слабой модели.
+     */
+    const content = readFileSync(absolute, 'utf8');
+    const lines = content.split('\n');
+    const find = lines.slice(-3).join('\n');
+    const replace = `${find}\n/* rainbow */`;
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path], read: [], missing: [] }),
+      plan: () => ({ text: planJson({ file: path, find, replace }) }),
+    });
+
+    const events: PlanEvent[] = [];
+    const result = await buildPlan({
+      task: 'Сделай заголовок в шапке на фронте переливающимся радужным цветом',
+      source: sourceOf([
+        page(path, 'стили интерфейса'),
+        page('packages/web-docs/src/components/Sidebar.tsx'),
+      ]),
+      inventory: `- ${path} — стили интерфейса\n- packages/web-docs/src/components/Sidebar.tsx — боковая панель`,
+      projectDir: ROOT,
+      llm,
+      config: config(),
+      emit: (event) => events.push(event),
+    });
+
+    expect(result.instructions.steps[0]?.file).toBe(path);
+    expect(result.diffs.map((diff) => diff.path)).toEqual([path]);
+    expect(events.filter((event) => event.type === 'step')).toHaveLength(1);
+  });
+});
+
+describe('шаги сверяются с проектом', () => {
+  it('отбрасывает шаг с выдуманным путём и не выдаёт пустой план за готовый', async () => {
+    const llm = stubLlm({
+      select: () =>
+        JSON.stringify({ edit: ['packages/web-docs/src/styles.css'], read: [], missing: [] }),
+      plan: () => ({ text: planJson({ file: 'src/components/Header.tsx' }) }),
+    });
+
+    const events: PlanEvent[] = [];
+
+    await expect(
+      buildPlan({
+        task: 'Сделай заголовок в шапке радужным',
+        source: sourceOf([page('packages/web-docs/src/styles.css')]),
+        inventory: '- packages/web-docs/src/styles.css — стили',
+        projectDir: ROOT,
+        llm,
+        config: config(),
+        emit: (event) => events.push(event),
+      }),
+    ).rejects.toThrow(/План не составлен/);
+
+    // Выдуманный путь не должен дойти до экрана ни одним событием.
+    expect(events.some((event) => event.type === 'step')).toBe(false);
+    expect(llm.counter.planCalls).toBe(2);
+  });
+
+  it('показывает только те шаги, что попадут в итог', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: () => ({
+        text: JSON.stringify({
+          summary: 'смешанный ответ',
+          steps: [
+            { order: 1, title: 'настоящий', file: 'a.ts', action: 'правь' },
+            { order: 2, title: 'выдуманный', file: 'nope.ts', action: 'правь' },
+          ],
+          operations: [],
+        }),
+      }),
+    });
+
+    const events: PlanEvent[] = [];
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+      emit: (event) => events.push(event),
+    });
+
+    const shown = events.flatMap((event) => (event.type === 'step' ? [event.step.file] : []));
+
+    expect(shown).toEqual(['a.ts']);
+    expect(result.instructions.steps.map((step) => step.file)).toEqual(['a.ts']);
+  });
+
+  it('не дублирует шаг, пришедший дважды', async () => {
+    const step = { order: 1, title: 'шаг', file: 'a.ts', action: 'правь' };
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: () => ({
+        text: JSON.stringify({
+          summary: 'с',
+          steps: [step, { ...step, order: 2 }],
+          operations: [],
+        }),
+      }),
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.steps).toHaveLength(1);
+  });
+});
+
+describe('пустой и повреждённый ответ', () => {
+  it('переспрашивает один раз, когда шагов нет, и берёт второй ответ', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: (call) =>
+        call === 1
+          ? { text: JSON.stringify({ summary: 'не нашёл', steps: [], operations: [] }) }
+          : { text: planJson({ file: 'a.ts' }) },
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(llm.counter.planCalls).toBe(2);
+    expect(result.instructions.steps).toHaveLength(1);
+    // Повтор обязан нести причину, а не повторять тот же запрос.
+    expect(llm.counter.planPrompts[1]).toContain('ПРЕДЫДУЩИЙ ОТВЕТ НЕ ГОДЕН');
+  });
+
+  it('пустой план дважды — отказ, а не успех с нулём шагов', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: () => ({ text: JSON.stringify({ summary: 'не нашёл', steps: [], operations: [] }) }),
+    });
+
+    await expect(
+      buildPlan({
+        task: 'правка',
+        source: sourceOf([page('a.ts')]),
+        inventory: '- a.ts',
+        projectDir: ROOT,
+        llm,
+        config: config(),
+      }),
+    ).rejects.toThrow(/не нашёл/);
+
+    // Предел повторов: первая попытка и один ремонт, не больше.
+    expect(llm.counter.planCalls).toBe(2);
+  });
+
+  it('чинит оборванный JSON вторым запросом и сохраняет валидный результат', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: (call) =>
+        call === 1
+          ? { text: '{"summary":"правлю","steps":[{"order":1,"title":"шаг"', stop: 'length' }
+          : { text: planJson({ file: 'a.ts' }) },
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.steps[0]?.file).toBe('a.ts');
+    expect(result.instructions.steps).toHaveLength(1);
+  });
+
+  it('шаги без операций допустимы', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: () => ({ text: planJson({ file: 'a.ts', operations: false }) }),
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.steps).toHaveLength(1);
+    expect(result.instructions.operations).toEqual([]);
+  });
+});
+
+describe('крупный файл по фрагментам', () => {
+  let dir: string | undefined;
+
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('ошибка одного фрагмента не стирает шаги предыдущего', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cognidoc-plan-'));
+    const path = 'src/big.ts';
+    const body = Array.from(
+      { length: 2600 },
+      (_, index) => `export const v${index} = ${index};`,
+    ).join('\n');
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), body, 'utf8');
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path], read: [], missing: [] }),
+      plan: (call) =>
+        call === 1
+          ? { text: planJson({ file: path, title: 'первый фрагмент' }) }
+          : { text: '{"summary":"второй фрагмент", "steps": [', stop: 'length' },
+    });
+
+    const result = await buildPlan({
+      task: 'правка крупного файла',
+      source: sourceOf([page(path, 'крупный модуль')]),
+      inventory: `- ${path} — крупный модуль`,
+      projectDir: dir,
+      llm,
+      config: config({ contextTokens: 16_000, planChunkChars: 12_000 }),
+    });
+
+    // Первый фрагмент остался, второй не стёр его.
+    expect(result.instructions.steps[0]?.title).toBe('первый фрагмент');
+    expect(result.truncated).toContain(path);
+  });
+});
+
+describe('повтор после непригодного ответа', () => {
+  it('переспрашивает испорченный JSON и берёт второй ответ', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: (call) =>
+        call === 1
+          ? { text: '{"summary":"правлю", "steps":[{"order:1, "title":"шаг"}]' }
+          : { text: planJson({ file: 'a.ts', operations: false }) },
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(llm.counter.planCalls).toBe(2);
+    expect(result.instructions.steps).toHaveLength(1);
+    // Повтор обязан назвать причину, а не повторить запрос дословно.
+    expect(llm.counter.planPrompts[1]).toContain('ПРЕДЫДУЩИЙ ОТВЕТ НЕ ПРИНЯТ');
+    expect(llm.counter.planPrompts[1]).toContain('"title": "…"');
+  });
+
+  it('переспрашивает, когда шаг отброшен проверкой формы', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: (call) =>
+        call === 1
+          ? {
+              // `action` пуст: шаг не проходит схему и попадает в `dropped`.
+              text: JSON.stringify({
+                summary: 'с',
+                steps: [{ order: 1, file: 'a.ts', title: 'т', action: '' }],
+                operations: [],
+              }),
+            }
+          : { text: planJson({ file: 'a.ts', operations: false }) },
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(llm.counter.planCalls).toBe(2);
+    expect(llm.counter.planPrompts[1]).toContain('проверкой формы');
+    expect(result.instructions.steps).toHaveLength(1);
+  });
+
+  it('не переспрашивает, когда ответ разобрался полностью', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: () => ({ text: planJson({ file: 'a.ts', operations: false }) }),
+    });
+
+    await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(llm.counter.planCalls).toBe(1);
+  });
+});
+
+describe('правка участком проверяется по файлу', () => {
+  let dir: string | undefined;
+
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  function projectWith(path: string, body: string): string {
+    dir = mkdtempSync(join(tmpdir(), 'cognidoc-patch-'));
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), body, 'utf8');
+
+    return dir;
+  }
+
+  it('отбрасывает неоднозначный участок и оставляет шаг', async () => {
+    const path = 'src/a.ts';
+    const root = projectWith(
+      path,
+      'export function a() {\n  return 1;\n}\n\nexport function b() {\n  return 2;\n}\n',
+    );
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path], read: [], missing: [] }),
+      plan: () => ({
+        text: JSON.stringify({
+          summary: 'правлю',
+          steps: [{ order: 1, title: 'правка', file: path, action: 'меняю' }],
+          // `}` встречается в файле несколько раз — замена неоднозначна.
+          operations: [{ op: 'patch', path, find: '}', replace: '}\n' }],
+        }),
+      }),
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page(path, 'модуль')]),
+      inventory: `- ${path}`,
+      projectDir: root,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toEqual([]);
+    expect(result.instructions.steps).toHaveLength(1);
+    expect(result.missing.join(' ')).toMatch(/встречается \d+ раз/);
+  });
+
+  it('отбрасывает участок, которого в файле нет', async () => {
+    const path = 'src/a.ts';
+    const root = projectWith(path, 'export const a = 1;\n');
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path], read: [], missing: [] }),
+      plan: () => ({
+        text: JSON.stringify({
+          summary: 'правлю',
+          steps: [{ order: 1, title: 'правка', file: path, action: 'меняю' }],
+          operations: [{ op: 'patch', path, find: 'такого текста нет', replace: 'x' }],
+        }),
+      }),
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page(path, 'модуль')]),
+      inventory: `- ${path}`,
+      projectDir: root,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toEqual([]);
+    expect(result.missing.join(' ')).toContain('не найден');
+  });
+
+  it('оставляет однозначный участок и считает diff', async () => {
+    const path = 'src/a.ts';
+    const root = projectWith(path, 'export const a = 1;\nexport const b = 2;\n');
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path], read: [], missing: [] }),
+      plan: () => ({
+        text: JSON.stringify({
+          summary: 'правлю',
+          steps: [{ order: 1, title: 'правка', file: path, action: 'меняю' }],
+          operations: [
+            { op: 'patch', path, find: 'export const b = 2;', replace: 'export const b = 3;' },
+          ],
+        }),
+      }),
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page(path, 'модуль')]),
+      inventory: `- ${path}`,
+      projectDir: root,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toHaveLength(1);
+    expect(result.diffs[0]?.after).toContain('export const b = 3;');
+    expect(result.missing).toEqual([]);
+  });
+});

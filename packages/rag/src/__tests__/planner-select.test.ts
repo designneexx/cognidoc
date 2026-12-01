@@ -1,0 +1,227 @@
+import { describe, expect, it } from 'vitest';
+import type { RagConfig } from '../config';
+import type { CorpusPage, CorpusSource } from '../corpus/types';
+import type { CompleteParams, CompleteResult, Llm } from '../llm';
+import { renderMaterial } from '../planner/render';
+import { explicitPaths, resolveCorpusPath, selectFiles } from '../planner/select';
+
+/**
+ * Отбор файлов проверяется на том, ради чего его переписывали: путь, названный
+ * в задаче человеком, — не предложение модели, а решение. Он разрешается до
+ * вызова, остаётся при любом ответе модели и не заменяется лексическим
+ * запасным вариантом. Обратная сторона — не угадывать: путь вне корпуса
+ * и неоднозначный хвост остаются без выбора.
+ */
+
+const APP = 'packages/web-docs/src/App.tsx';
+const STYLES = 'packages/web-docs/src/styles.css';
+
+function page(path: string, text = 'приложение', raw = `// ${path}\n`): CorpusPage {
+  return {
+    path,
+    title: path,
+    summary: `назначение ${path}`,
+    text,
+    brief: text,
+    raw,
+    nodes: [],
+    capabilities: [],
+    kind: 'page',
+  };
+}
+
+function sourceOf(pages: CorpusPage[]): CorpusSource {
+  return { pages, lines: () => [], slice: () => '' };
+}
+
+function config(): RagConfig {
+  return { routerModel: 'router', planPages: 12, maxUnitChars: 48_000 } as RagConfig;
+}
+
+/** Модель отбора: отвечает заданным JSON или падает. */
+function selector(reply: () => string): Llm {
+  return {
+    async complete(p: CompleteParams): Promise<string> {
+      void p;
+
+      return reply();
+    },
+    async completeFull(p: CompleteParams): Promise<CompleteResult> {
+      return { text: await this.complete(p), stop: 'stop' };
+    },
+    async stream(p: CompleteParams): Promise<CompleteResult> {
+      return { text: await this.complete(p), stop: 'stop' };
+    },
+  };
+}
+
+const EMPTY = JSON.stringify({ edit: [], read: [], missing: [] });
+
+const PAGES = [
+  page(APP),
+  page(STYLES),
+  page('packages/a/src/x.ts'),
+  page('apps/a/src/x.ts'),
+  page('src/other.ts'),
+];
+
+describe('разрешение явного пути', () => {
+  it('приводит все три формы записи к одному пути корпуса', () => {
+    for (const raw of [
+      'packages\\web-docs\\src\\App.tsx',
+      'packages/web-docs/src/App.tsx',
+      'web-docs/src/App.tsx',
+      '`packages/web-docs/src/App.tsx`',
+      './packages/web-docs/src/App.tsx',
+    ]) {
+      expect(resolveCorpusPath(raw, PAGES)).toEqual({ path: APP });
+    }
+  });
+
+  it('не сопоставляет по одному имени файла', () => {
+    expect(resolveCorpusPath('App.tsx', PAGES)).toMatchObject({ reason: expect.any(String) });
+  });
+
+  it('не угадывает при неоднозначном хвосте', () => {
+    // `a/src/x.ts` подходит и пакету packages/a, и apps/a.
+    expect(resolveCorpusPath('a/src/x.ts', PAGES)).toMatchObject({ reason: expect.any(String) });
+  });
+
+  it('отказывает пути вне корпуса', () => {
+    expect(resolveCorpusPath('src/nothing.tsx', PAGES)).toMatchObject({
+      reason: expect.any(String),
+    });
+    expect(resolveCorpusPath('../../etc/passwd', PAGES)).toMatchObject({
+      reason: expect.any(String),
+    });
+  });
+});
+
+describe('выбор файлов с явным путём', () => {
+  it('оставляет явный путь, даже если модель выбрала другой файл', async () => {
+    const result = await selectFiles({
+      task: `packages\\web-docs\\src\\App.tsx сделай заголовок радужным`,
+      source: sourceOf(PAGES),
+      llm: selector(() => JSON.stringify({ edit: [STYLES], read: [], missing: [] })),
+      config: config(),
+    });
+
+    expect(result.edit[0]).toBe(APP);
+    expect(result.edit).toContain(STYLES);
+  });
+
+  it('оставляет явный путь, если модель вернула пустой выбор', async () => {
+    const result = await selectFiles({
+      task: 'в файле web-docs/src/App.tsx сделай заголовок радужным',
+      source: sourceOf(PAGES),
+      llm: selector(() => EMPTY),
+      config: config(),
+    });
+
+    expect(result.edit).toEqual([APP]);
+  });
+
+  it('оставляет явный путь, если вызов модели завершился ошибкой', async () => {
+    const result = await selectFiles({
+      task: 'packages/web-docs/src/App.tsx: заголовок радужным',
+      source: sourceOf(PAGES),
+      llm: selector(() => {
+        throw new Error('провайдер недоступен');
+      }),
+      config: config(),
+    });
+
+    expect(result.edit).toEqual([APP]);
+  });
+
+  it('не создаёт дублей при повторе одного пути', async () => {
+    const result = await selectFiles({
+      task: 'packages/web-docs/src/App.tsx и снова packages\\web-docs\\src\\App.tsx',
+      source: sourceOf(PAGES),
+      llm: selector(() => JSON.stringify({ edit: [APP], read: [], missing: [] })),
+      config: config(),
+    });
+
+    expect(result.edit).toEqual([APP]);
+  });
+
+  it('не добавляет путь вне корпуса и сообщает причину', async () => {
+    const result = await selectFiles({
+      task: 'поправь src/missing-file.tsx',
+      source: sourceOf(PAGES),
+      llm: selector(() => EMPTY),
+      config: config(),
+    });
+
+    expect(result.edit).not.toContain('src/missing-file.tsx');
+    expect(result.missing.join(' ')).toContain('missing-file.tsx');
+  });
+
+  it('не вытесняет явный путь лексическим запасным вариантом', async () => {
+    // В тексте страниц есть «приложение», и лексика нашла бы их, но задача
+    // называет конкретный файл — запасной вариант не должен разбавить выбор.
+    const result = await selectFiles({
+      task: 'приложение: web-docs/src/App.tsx сделай заголовок радужным',
+      source: sourceOf(PAGES),
+      llm: selector(() => EMPTY),
+      config: config(),
+    });
+
+    expect(result.edit).toEqual([APP]);
+  });
+});
+
+describe('обычный запрос без явного пути', () => {
+  it('сохраняет выбор модели', async () => {
+    const result = await selectFiles({
+      task: 'добавь заголовок в шапку',
+      source: sourceOf(PAGES),
+      llm: selector(() => JSON.stringify({ edit: [STYLES], read: [APP], missing: [] })),
+      config: config(),
+    });
+
+    expect(result.edit).toEqual([STYLES]);
+    expect(result.read).toEqual([APP]);
+  });
+
+  it('сохраняет лексический запасной вариант', async () => {
+    const result = await selectFiles({
+      task: 'приложение',
+      source: sourceOf(PAGES),
+      llm: selector(() => EMPTY),
+      config: config(),
+    });
+
+    expect(result.edit.length).toBeGreaterThan(0);
+    expect(result.edit.every((path) => PAGES.some((item) => item.path === path))).toBe(true);
+  });
+});
+
+describe('передача в материал', () => {
+  it('канонический путь доходит до подготовки материала как файл для изменения', async () => {
+    const styled = page(STYLES, 'стили', '.title { color: red }\n');
+
+    const selection = await selectFiles({
+      task: 'packages\\web-docs\\src\\styles.css: сделай заголовок радужным',
+      source: sourceOf([page(APP), styled]),
+      llm: selector(() => EMPTY),
+      config: config(),
+    });
+
+    const material = renderMaterial(sourceOf([page(APP), styled]), selection, 20_000, config());
+
+    expect(selection.edit).toEqual([STYLES]);
+    expect(material.files.map((file) => file.path)).toContain(STYLES);
+    expect(material.files.find((file) => file.path === STYLES)?.text).toContain(
+      '.title { color: red }',
+    );
+  });
+});
+
+describe('explicitPaths отдельно', () => {
+  it('возвращает пути в порядке появления', () => {
+    const found = explicitPaths('сначала packages/a/src/x.ts, потом web-docs/src/App.tsx', PAGES);
+
+    expect(found.edit).toEqual(['packages/a/src/x.ts', APP]);
+  });
+});

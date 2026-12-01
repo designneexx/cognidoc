@@ -66,6 +66,22 @@ function isJsonModeRefusal(error: unknown): boolean {
   return message.includes('response_format') || message.includes('json_object');
 }
 
+/**
+ * Провайдер не знает поля запроса.
+ *
+ * Шлюзы отвечают по-разному: «unrecognized request argument supplied:
+ * max_tokens», «unknown field», «Unsupported parameter». Общее — 400 и имя
+ * поля в тексте. Такой отказ лечится не повтором, а отказом от поля.
+ */
+function isUnknownParam(error: unknown, field: string): boolean {
+  const status = (error as { status?: number }).status;
+  if (status !== 400 && status !== 422) return false;
+
+  const message = error instanceof Error ? error.message : String(error);
+
+  return message.toLowerCase().includes(field.toLowerCase());
+}
+
 /** Достаёт человеческий текст из чужого формата ошибки. */
 function extractMessage(body: string): string {
   try {
@@ -165,13 +181,17 @@ export function createLlm(config: RagConfig, custom?: ChatProvider): Llm {
     fetch: explainingFetch,
   });
 
-  /** Потолок ответа: один и тот же для полного и потокового вызова. */
-  function limitOf(
-    params: CompleteParams,
-  ): { max_completion_tokens: number } | Record<string, never> {
-    return params.maxTokens && params.maxTokens > 0
-      ? { max_completion_tokens: params.maxTokens }
-      : {};
+  /**
+   * Потолок ответа.
+   *
+   * `max_tokens`, а не `max_completion_tokens`: второе — поле новых моделей
+   * OpenAI, и OpenAI-совместимые серверы (vLLM, Ollama, большинство шлюзов)
+   * его не знают, отвечая 400 на весь запрос. Это единственное место, которое
+   * просит потолок, и единственное, что ломалось на qwen: остальные вызовы
+   * поле не передают и потому работали.
+   */
+  function limitOf(params: CompleteParams): { max_tokens: number } | Record<string, never> {
+    return params.maxTokens && params.maxTokens > 0 ? { max_tokens: params.maxTokens } : {};
   }
 
   function stopOf(reason: string | null | undefined): StopReason {
@@ -216,14 +236,50 @@ export function createLlm(config: RagConfig, custom?: ChatProvider): Llm {
       }
     },
 
+    /**
+     * Поток с теми же отступлениями, что у полного вызова.
+     *
+     * Прежде запасного пути здесь не было, и это ломало ровно того, кто
+     * пользуется потоком с JSON — Планировщика правок. Полный вызов при отказе
+     * от `response_format` повторялся без него, поток — нет: запрос отвергался
+     * целиком, и план не собирался вовсе.
+     *
+     * Отступлений два, и порядок между ними важен. Сначала — поле потолка:
+     * без него ответ может упереться в умолчание провайдера. Затем — режим
+     * JSON. Каждое следующее повторение слабее предыдущего, назад не идём.
+     */
     async stream(params: CompleteParams, onDelta: (text: string) => void): Promise<CompleteResult> {
-      const response = await client.chat.completions.create({
-        model: params.model,
-        messages: params.messages,
-        stream: true,
-        ...limitOf(params),
-        ...(params.json ? { response_format: { type: 'json_object' as const } } : {}),
-      });
+      const open = (withLimit: boolean, withJsonMode: boolean) =>
+        client.chat.completions.create({
+          model: params.model,
+          messages: params.messages,
+          stream: true,
+          ...(withLimit ? limitOf(params) : {}),
+          ...(withJsonMode ? { response_format: { type: 'json_object' as const } } : {}),
+        });
+
+      let response: Awaited<ReturnType<typeof open>>;
+
+      try {
+        response = await open(true, params.json === true);
+      } catch (error) {
+        if (isUnknownParam(error, 'max_tokens')) {
+          // Поле потолка этим провайдером не поддерживается: без него ответ
+          // придёт по умолчанию, а это лучше отказа на весь вызов.
+          try {
+            response = await open(false, params.json === true);
+          } catch (nested) {
+            // Оба поля могут быть незнакомы одному и тому же шлюзу. Тогда
+            // остаётся самый скромный запрос: без потолка и без режима JSON.
+            if (params.json && isJsonModeRefusal(nested)) response = await open(false, false);
+            else throw nested;
+          }
+        } else if (params.json && isJsonModeRefusal(error)) {
+          response = await open(true, false);
+        } else {
+          throw error;
+        }
+      }
 
       let text = '';
       let stop: StopReason = 'unknown';

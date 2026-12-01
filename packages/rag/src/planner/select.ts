@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { RagConfig } from '../config';
 import type { CorpusSource } from '../corpus/load';
+import type { CorpusPage } from '../corpus/types';
 import { extractJson } from '../json';
 import type { Llm } from '../llm';
 import { lexicalScores } from '../retrieve/lexical';
@@ -54,11 +55,124 @@ function renderCatalog(source: CorpusSource): string {
 }
 
 /**
+ * Сколько файлов можно предложить менять. Совпадает с пределом схемы отбора:
+ * список длиннее модель присылать не может, и явные пути живут в том же лимите.
+ */
+const MAX_EDIT = 12;
+
+/** Пределы чтения и нехватки — из той же схемы, чтобы контракт не разъезжался. */
+const MAX_READ = 16;
+const MAX_MISSING = 8;
+
+/**
+ * Путь в тексте задачи.
+ *
+ * Требуется хотя бы один разделитель и расширение в последнем сегменте:
+ * без этого совпадением считались бы обычные слова с точкой. Обратные слэши
+ * допустимы — в задачах их пишут постоянно, а в корпусе пути всегда прямые.
+ */
+const PATH_LIKE = /[A-Za-z0-9_@.$-]+(?:[\\/][A-Za-z0-9_@.-]+)+\.[A-Za-z0-9]+/g;
+
+/** Кавычки и скобки, в которые путь заворачивают в тексте. */
+const BEFORE = /^["'`«»(]+/;
+const AFTER = /["'`«»)!,;:]+$/;
+
+/** Путь в том виде, в каком он записан в корпусе. */
+function normalise(raw: string): string {
+  return raw
+    .replace(BEFORE, '')
+    .replace(AFTER, '')
+    .replace(/\\/g, '/')
+    .replace(/\/{2,}/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '')
+    .trim();
+}
+
+export type ExplicitResolution = { path: string } | { reason: string };
+
+/**
+ * Явный путь из задачи → канонический путь корпуса.
+ *
+ * Порядок разрешения: точное совпадение, затем хвост по сегментам пути.
+ * `web-docs/src/App.tsx` — не имя файла, а путь относительно пакета: он
+ * допускается только если такой хвост у страницы корпуса ровно один.
+ * По голому имени (`App.tsx`) не сопоставляем вовсе: одноимённых файлов
+ * в проекте много, и угадывание здесь дороже отказа.
+ *
+ * Совпадений может не быть или оказаться несколько — тогда путь не
+ * добавляется, а причина уходит в `missing`. Подставить похожий путь значит
+ * отправить читателя править не тот файл.
+ */
+export function resolveCorpusPath(raw: string, pages: CorpusPage[]): ExplicitResolution {
+  const path = normalise(raw);
+
+  if (path.length === 0) return { reason: 'путь пуст' };
+  if (path.split('/').includes('..')) return { reason: 'путь выходит за пределы проекта' };
+
+  const files = pages.filter((page) => page.kind === 'page');
+  const exact = files.find((page) => page.path === path);
+  if (exact) return { path: exact.path };
+
+  /**
+   * Одно имя без каталога — не путь. `App.tsx` есть в десятке мест, и хвост
+   * из одного сегмента совпадёт с любым из них: это угадывание, а не выбор.
+   */
+  if (!path.includes('/')) return { reason: 'указано только имя файла, без пути' };
+
+  const suffix = files.filter((page) => page.path.endsWith(`/${path}`));
+
+  if (suffix.length === 1) return { path: suffix[0]!.path };
+  if (suffix.length === 0) return { reason: 'нет такой страницы в корпусе' };
+
+  return { reason: `неоднозначно: подходит ${suffix.length} файла` };
+}
+
+/** Явные пути задачи, уже приведённые к корпусу, и причины отказов. */
+export function explicitPaths(
+  task: string,
+  pages: CorpusPage[],
+): { edit: string[]; missing: string[] } {
+  const edit: string[] = [];
+  const missing: string[] = [];
+  const seen = new Set<string>();
+  const tried = new Set<string>();
+
+  for (const match of task.matchAll(PATH_LIKE)) {
+    const raw = match[0];
+    if (tried.has(raw)) continue;
+    tried.add(raw);
+
+    const resolved = resolveCorpusPath(raw, pages);
+
+    if ('path' in resolved) {
+      if (seen.has(resolved.path)) continue;
+
+      seen.add(resolved.path);
+      edit.push(resolved.path);
+      continue;
+    }
+
+    missing.push(`явный путь «${raw}»: ${resolved.reason}`);
+  }
+
+  return {
+    edit: edit.slice(0, MAX_EDIT),
+    missing: missing.slice(0, MAX_MISSING),
+  };
+}
+
+/**
  * Смесь выбора модели и лексики.
  *
  * Лексика добавляется, а не заменяет: модель видит назначение и лучше
  * понимает задачу, но может пропустить файл, чьё имя прямо совпадает
  * с формулировкой. Оба списка объединяются, модель идёт первой.
+ *
+ * Явно названный в задаче путь не зависит от модели вовсе: он разрешается
+ * до вызова, ставится первым и остаётся, даже если модель выбрала другое,
+ * ответила пусто или отказала. Человек, назвавший файл, уже сделал выбор;
+ * модель его не отменяет.
  */
 export async function selectFiles(params: {
   task: string;
@@ -66,6 +180,9 @@ export async function selectFiles(params: {
   llm: Llm;
   config: RagConfig;
 }): Promise<FileSelection> {
+  // До модели: отказ вызова не должен стирать выбор, сделанный в задаче.
+  const explicit = explicitPaths(params.task, params.source.pages);
+
   const messages = [
     { role: 'system' as const, content: SYSTEM },
     {
@@ -94,8 +211,8 @@ export async function selectFiles(params: {
     const parsed = selectSchema.safeParse(extractJson(raw));
     chosen = parsed.success ? parsed.data : { edit: [], read: [], missing: [] };
   } catch {
-    // Сеть или формат: без модели остаётся лексика. Отказ отбора не должен
-    // отменять планирование — это только уменьшит контекст.
+    // Сеть или формат: без модели остаются явные пути и лексика. Отказ отбора
+    // не должен отменять планирование — это только уменьшит контекст.
     chosen = { edit: [], read: [], missing: [] };
   }
 
@@ -103,12 +220,22 @@ export async function selectFiles(params: {
     ...new Set(paths.map((path) => path.trim()).filter((path) => byPath.has(path))),
   ];
 
-  const edit = clean(chosen.edit);
-  const read = clean(chosen.read).filter((path) => !edit.includes(path));
+  /**
+   * Явные пути идут первыми, поэтому лимит их не вытесняет: он отсекает
+   * хвост, который модель добавила сверх названного человеком.
+   */
+  const edit = [...new Set([...explicit.edit, ...clean(chosen.edit)])].slice(0, MAX_EDIT);
+  const read = clean(chosen.read)
+    .filter((path) => !edit.includes(path))
+    .slice(0, MAX_READ);
 
+  /**
+   * Запасной вариант — только когда выбирать нечего. Если явный путь найден,
+   * лексика его не заменяет и не разбавляет: задача называет конкретный файл.
+   */
   return {
     edit: edit.length > 0 ? edit : lexical.slice(0, params.config.planPages),
     read,
-    missing: chosen.missing,
+    missing: [...chosen.missing, ...explicit.missing].slice(0, MAX_MISSING),
   };
 }
