@@ -12,6 +12,7 @@ import type {
 } from '../ask/turn';
 
 import { Bubble, Intro, MODE_LABELS, MODE_PLACEHOLDERS, type Mode } from './AskParts';
+import { CustomSelect } from './CustomSelect';
 
 /** Поле ввода растёт под текст до этого предела, дальше прокручивается. */
 const MAX_INPUT_HEIGHT = 160;
@@ -549,20 +550,20 @@ export function AskWiki() {
     <section className="ask">
       <h1>{MODE_LABELS[mode]}</h1>
 
-      <label>
-        Режим:{' '}
-        <select
-          value={mode}
-          onChange={(event) => {
-            setMode(event.target.value as Mode);
-            setDraft('');
-          }}
-        >
-          <option value="ask">Спроси Вики</option>
-          <option value="plan">Планировщик правок</option>
-          <option value="askShort">Спроси Вики (коротко)</option>
-        </select>
-      </label>
+      <label htmlFor="ask-mode">Режим:</label>{' '}
+      <CustomSelect
+        id="ask-mode"
+        value={mode}
+        onChange={(value) => {
+          setMode(value as Mode);
+          setDraft('');
+        }}
+        options={[
+          { value: 'ask', label: 'Спроси Вики' },
+          { value: 'plan', label: 'Планировщик правок' },
+          { value: 'askShort', label: 'Спроси Вики (коротко)' },
+        ]}
+      />
 
       {messages.length === 0 ? (
         <Intro mode={mode} onPick={(example) => void send(example)} pending={pending} examples={suggestions} />

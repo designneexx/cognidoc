@@ -114,6 +114,27 @@ export function renderNewFile(path: string): string {
   ].join('\n');
 }
 
+/**
+ * Крупный файл, который придёт отдельными частями.
+ *
+ * Без этой пометки модель видит путь в перечне проекта, не находит ни одной
+ * строки исходника и пишет «файл не предоставлен» — как и случилось со
+ * `styles.css` при правке темы. Текст придёт следующими запросами, и это
+ * надо сказать прямо: иначе модель либо отказывается от правки, либо
+ * придумывает переменные, не глядя на существующие.
+ */
+export function renderChunkedNote(chunk: Chunked): string {
+  return [
+    `### ${chunk.path}`,
+    `Файл крупный: исходник показан не здесь, а частями (${chunk.fragments.length}).`,
+    chunk.summary ? `Назначение: ${chunk.summary}` : '',
+    chunk.description ? `Описание: ${chunk.description.slice(0, 800)}` : '',
+    'Не утверждай, что исходника нет: его части придут отдельными запросами.',
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
+}
+
 /** Текст одного фрагмента: описание роли плюс сам участок с границами. */
 export function renderFragment(chunk: Chunked, fragment: Fragment): string {
   const seams = [

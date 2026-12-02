@@ -12,7 +12,13 @@ import { diffsOf, type FileDiff } from './diff';
 import type { PlanEmitter } from './events';
 import { withFallbackSteps } from './fallback';
 import { demoteWholeWrites } from './merge';
-import { renderFragment, renderMaterial, type Chunked, type Material } from './render';
+import {
+  renderChunkedNote,
+  renderFragment,
+  renderMaterial,
+  type Chunked,
+  type Material,
+} from './render';
 import { selectFiles, type FileSelection } from './select';
 import { PLAN_SYSTEM } from './system';
 
@@ -208,6 +214,7 @@ function materialText(material: Material): string {
   return [
     ...material.files.map((file) => file.text),
     ...material.creates,
+    ...material.chunked.map((chunk) => renderChunkedNote(chunk)),
     ...material.context,
   ].join('\n\n---\n\n');
 }
@@ -701,7 +708,11 @@ async function planChunked(
 
     const content = requestText(params, missing, renderFragment(chunk, fragment));
     const result = await callPlan(params, draft, content, known);
-    const { operations, notes } = demoteWholeWrites(result.instructions.operations, fragment);
+    const { operations, notes } = demoteWholeWrites(
+      result.instructions.operations,
+      fragment,
+      chunk.path,
+    );
 
     absorb(
       draft,

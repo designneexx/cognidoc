@@ -1,0 +1,67 @@
+.custom-select {
+  position: relative;
+  display: inline-block;
+  color: var(--ask-select-text, CanvasText);
+  font: inherit;
+}
+
+.custom-select__trigger {
+  display: inline-flex;
+  min-height: 2.5rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--ask-select-border, currentColor);
+  border-radius: var(--ask-select-radius, 0.5rem);
+  background: var(--ask-select-background, Canvas);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.custom-select__trigger:focus-visible,
+.custom-select__option:focus-visible {
+  outline: 2px solid var(--ask-select-focus, Highlight);
+  outline-offset: 2px;
+}
+
+.custom-select__chevron {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-0.125rem) rotate(45deg);
+}
+
+.custom-select__listbox {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 0.25rem);
+  left: 0;
+  min-width: 100%;
+  box-sizing: border-box;
+  padding: 0.25rem;
+  border: 1px solid var(--ask-select-border, currentColor);
+  border-radius: var(--ask-select-radius, 0.5rem);
+  background: var(--ask-select-background, Canvas);
+  color: var(--ask-select-text, CanvasText);
+  box-shadow: 0 0.5rem 1.25rem var(--ask-select-shadow, rgb(0 0 0 / 18%));
+}
+
+.custom-select__option {
+  padding: 0.5rem 0.75rem;
+  border-radius: calc(var(--ask-select-radius, 0.5rem) / 2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.custom-select__option:hover,
+.custom-select__option--active {
+  background: var(--ask-select-hover, Highlight);
+  color: var(--ask-select-hover-text, HighlightText);
+}
+
+.custom-select__option[aria-selected='true'] {
+  font-weight: 600;
+}

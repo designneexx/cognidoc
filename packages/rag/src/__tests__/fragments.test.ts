@@ -67,32 +67,46 @@ describe('нарезка на фрагменты', () => {
 });
 
 describe('понижение полной записи из части файла', () => {
-  it('запись из первой части остаётся операцией', () => {
-    const result = demoteWholeWrites([{ op: 'write', path: 'a.ts', content: 'x' }], {
-      index: 0,
-      fromLine: 1,
-    });
+  it('запись из первой части тоже не применяется: конца файла не видно', () => {
+    const result = demoteWholeWrites(
+      [{ op: 'write', path: 'a.ts', content: 'x' }],
+      { index: 0, fromLine: 1 },
+      'a.ts',
+    );
 
-    expect(result.operations).toHaveLength(1);
-    expect(result.notes).toEqual([]);
+    expect(result.operations).toEqual([]);
+    expect(result.notes[0]).toContain('конец');
   });
 
   it('запись из второй части не применяется и объясняет почему', () => {
-    const result = demoteWholeWrites([{ op: 'write', path: 'big.ts', content: 'середина файла' }], {
-      index: 1,
-      fromLine: 400,
-    });
+    const result = demoteWholeWrites(
+      [{ op: 'write', path: 'big.ts', content: 'середина файла' }],
+      { index: 1, fromLine: 400 },
+      'big.ts',
+    );
 
     expect(result.operations).toEqual([]);
     expect(result.notes[0]).toContain('big.ts');
     expect(result.notes[0]).toContain('400');
   });
 
+  it('запись другого файла из того же ответа сохраняется', () => {
+    const result = demoteWholeWrites(
+      [{ op: 'write', path: 'other.ts', content: 'x' }],
+      { index: 1, fromLine: 400 },
+      'big.ts',
+    );
+
+    expect(result.operations).toHaveLength(1);
+    expect(result.notes).toEqual([]);
+  });
+
   it('правка участком из любой части сохраняется', () => {
-    const result = demoteWholeWrites([{ op: 'patch', path: 'big.ts', find: 'a', replace: 'b' }], {
-      index: 3,
-      fromLine: 900,
-    });
+    const result = demoteWholeWrites(
+      [{ op: 'patch', path: 'big.ts', find: 'a', replace: 'b' }],
+      { index: 3, fromLine: 900 },
+      'big.ts',
+    );
 
     expect(result.operations).toHaveLength(1);
   });

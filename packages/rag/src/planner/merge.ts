@@ -14,32 +14,49 @@ import type { Operation } from '@cognidoc/apply';
  */
 
 /**
- * Полная запись из части файла — это не правка файла.
+ * Полная запись файла, который показан частями, не применяется.
  *
- * Её содержимое начинается с середины, и запись означает удаление всего, что
- * было до неё. Такое предложение не применяется, но и не выбрасывается:
- * код в нём может быть верным, и человек увидит его в тексте ответа.
+ * Её содержимое покрывает только видимый кусок: запись из первой части
+ * удалила бы конец файла, из любой другой — начало. Такое предложение
+ * не применяется, но и не выбрасывается: код в нём может быть верным,
+ * и человек увидит его в тексте ответа.
+ *
+ * Отбрасывается только запись самого нарезанного файла. Раньше здесь
+ * отбрасывались все `write` подряд, и запись нового компонента, придуманная
+ * при разборе части CSS, пропадала с сообщением про «часть 2 со строки 1185
+ * файла CustomSelect.tsx» — чужие строки под чужим именем.
  */
 export function demoteWholeWrites(
   operations: Operation[],
   fragment: { index: number; fromLine: number },
+  chunkPath: string,
 ): { operations: Operation[]; notes: string[] } {
-  if (fragment.index === 0) return { operations, notes: [] };
-
   const kept: Operation[] = [];
   const notes: string[] = [];
+  const target = normalise(chunkPath);
 
   for (const operation of operations) {
-    if (operation.op !== 'write') {
+    if (operation.op !== 'write' || normalise(operation.path) !== target) {
       kept.push(operation);
       continue;
     }
 
-    notes.push(
-      `${operation.path}: полное содержимое из части ${fragment.index + 1} ` +
-        `(со строки ${fragment.fromLine}) не применяется — в ней нет начала файла`,
-    );
+    const where =
+      fragment.index === 0
+        ? 'в запросе только начало файла — запись удалила бы его конец'
+        : `в запросе часть ${fragment.index + 1} со строки ${fragment.fromLine}, ` +
+          'запись удалила бы его начало';
+
+    notes.push(`${operation.path}: полное содержимое не применяется — ${where}`);
   }
 
   return { operations: kept, notes };
+}
+
+/** Путь в том же виде, в каком сравнивает планировщик. */
+function normalise(path: string): string {
+  return path
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '');
 }

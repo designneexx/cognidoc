@@ -125,7 +125,7 @@ function pick<T>(value: T | undefined, fallback: T): T {
  * для текущего пути, обязательно меняйте и RAG_BASE_URL, иначе получите отказ
  * на каждом вопросе.
  */
-const FALLBACK_MODEL = 'qwen-2.5-coder-32b-instruct';
+const FALLBACK_MODEL = 'gpt-6-luna';
 
 /**
  * Сколько знаков влезает в окно модели.

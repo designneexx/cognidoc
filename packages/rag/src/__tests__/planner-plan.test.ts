@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RagConfig } from '../config';
 import type { CorpusPage, CorpusSource } from '../corpus/types';
 import type { CompleteParams, CompleteResult, Llm } from '../llm';
@@ -132,15 +132,42 @@ describe('целевой запрос по реальным исходникам
   const path = 'packages/web-docs/src/styles.css';
   const absolute = join(ROOT, path);
 
+  /**
+   * Хвост файла, который в нём ровно один раз.
+   *
+   * Три последние строки — не гарантия уникальности: после реального
+   * применения правки файл оканчивается блоком `}`, и такой хвост
+   * повторяется. Якорь расширяется вверх, пока не станет уникальным.
+   */
+  function uniqueTail(lines: string[]): string {
+    /**
+     * Пустые строки по краям якорь не считает: `applyPatch` их отбрасывает.
+     * Без этого хвост с завершающим переводом строки проверялся бы на
+     * уникальность в одном виде, а искался в другом.
+     */
+    const trimmed = [...lines];
+    while (trimmed.length > 0 && (trimmed[trimmed.length - 1] ?? '').trim().length === 0) {
+      trimmed.pop();
+    }
+
+    for (let take = 3; take <= Math.min(trimmed.length, 40); take += 1) {
+      const candidate = trimmed.slice(-take).join('\n');
+
+      if (candidate.split(candidate).length === 2) return candidate;
+    }
+
+    return trimmed.slice(-Math.min(trimmed.length, 40)).join('\n');
+  }
+
   it('ссылается на настоящий файл и правит настоящее содержимое', async () => {
     /**
      * Задача «переливающийся радужный цвет» должна приводить к файлу, который
      * в проекте есть, и к участку, который в нём действительно встречается.
      * Выдуманный путь здесь — самая частая ошибка слабой модели.
      */
-    const content = readFileSync(absolute, 'utf8');
+    const content = readFileSync(absolute, 'utf8').replace(/\r\n/g, '\n');
     const lines = content.split('\n');
-    const find = lines.slice(-3).join('\n');
+    const find = uniqueTail(lines);
     const replace = `${find}\n/* rainbow */`;
 
     const llm = stubLlm({
@@ -163,7 +190,10 @@ describe('целевой запрос по реальным исходникам
     });
 
     expect(result.instructions.steps[0]?.file).toBe(path);
-    expect(result.diffs.map((diff) => diff.path)).toEqual([path]);
+    expect(
+      result.diffs.map((diff) => diff.path),
+      result.missing.join('; '),
+    ).toEqual([path]);
     expect(events.filter((event) => event.type === 'step')).toHaveLength(1);
   });
 });
@@ -707,6 +737,21 @@ describe('правка участком проверяется по файлу',
 describe('создание нового файла', () => {
   const NEW = 'packages/web-docs/src/components/CustomSelect.tsx';
 
+  /**
+   * Свой пустой проект, а не корень репозитория: файл, который план создаёт,
+   * не должен существовать до теста. Он мог появиться в рабочем дереве после
+   * реального применения правки, и тогда «новый путь» перестаёт быть новым.
+   */
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cognidoc-create-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   function createPlan(params: {
     file: string;
     op: 'write' | 'patch';
@@ -746,7 +791,7 @@ describe('создание нового файла', () => {
       task: `Замени select в ${NEW} на кастомный`,
       source: sourceOf([page('a.ts')]),
       inventory: '- a.ts',
-      projectDir: ROOT,
+      projectDir: dir,
       llm,
       config: config(),
     });
@@ -805,7 +850,7 @@ describe('создание нового файла', () => {
       task: `Замени стандартный <select> в файле ${ask} на кастомный. Сейчас такого компонента нет, поэтому создай новый.`,
       source: sourceOf([page(ask)]),
       inventory: `- ${ask}`,
-      projectDir: ROOT,
+      projectDir: dir,
       llm,
       config: config(),
     });
@@ -848,7 +893,7 @@ describe('создание нового файла', () => {
       task: `Добавь компонент ${NEW}`,
       source: sourceOf([page('a.ts')]),
       inventory: '- a.ts',
-      projectDir: ROOT,
+      projectDir: dir,
       llm,
       config: config(),
     });
