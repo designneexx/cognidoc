@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -297,6 +297,39 @@ describe('пустой и повреждённый ответ', () => {
 
     // Предел повторов: первая попытка и один ремонт, не больше.
     expect(llm.counter.planCalls).toBe(2);
+  });
+
+  it('сохраняет неразобранные ответы и показывает путь в отказе', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cognidoc-fail-'));
+    const broken = '{"summary":"правлю","steps":[1,2,,,3]}';
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: () => ({ text: broken }),
+    });
+
+    try {
+      await expect(
+        buildPlan({
+          task: 'правка',
+          source: sourceOf([page('a.ts')]),
+          inventory: '- a.ts',
+          projectDir: dir,
+          llm,
+          config: config(),
+        }),
+      ).rejects.toThrow(/plan-failures/);
+
+      // Причина сбоя обязана оставаться на диске: обрезка в сообщении
+      // не даёт увидеть место, где модель сломала JSON.
+      const failures = readdirSync(join(dir, '.cognidoc', 'plan-failures'));
+      expect(failures.length).toBeGreaterThan(0);
+      expect(readFileSync(join(dir, '.cognidoc', 'plan-failures', failures[0]!), 'utf8')).toBe(
+        broken,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('чинит оборванный JSON вторым запросом и сохраняет валидный результат', async () => {

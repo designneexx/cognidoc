@@ -45,6 +45,14 @@ export type Attempt = {
   parseIssue?: ParseIssue;
   /** Пунктуация, которую пришлось починить, чтобы вообще разобрать ответ. */
   repaired?: string[];
+  /**
+   * Ответ модели целиком, когда разбор не удался.
+   *
+   * Нужен, чтобы причину сбоя можно было установить по факту, а не по догадке.
+   * Диагностика `excerpt` — 240 знаков начала; для ответа с кодом внутри этого
+   * мало: сломанное место обычно ближе к концу, где лежит правка.
+   */
+  raw?: string;
 };
 
 export type AttemptParams = {
@@ -105,6 +113,17 @@ export async function attempt(params: AttemptParams): Promise<Attempt> {
    */
   const parsed = parseLenientOrEmpty(result.text);
 
+  /**
+   * Текст сохраняется и тогда, когда разбор прошёл, но плана не получилось.
+   *
+   * Пустой ответ — такой же сбой, как сломанный JSON, только причину в нём
+   * видно лишь целиком: модель могла прислать верную структуру с чужими
+   * именами полей. Обрезка в сообщении этого не показывает.
+   */
+  const empty =
+    parsed.instructions.steps.length === 0 && parsed.instructions.operations.length === 0;
+  const keepRaw = Boolean(parsed.issue) || empty;
+
   return {
     instructions: {
       ...parsed.instructions,
@@ -115,6 +134,7 @@ export async function attempt(params: AttemptParams): Promise<Attempt> {
     ...(parsed.problem ? { parseProblem: parsed.problem } : {}),
     ...(parsed.issue ? { parseIssue: parsed.issue } : {}),
     ...(parsed.repaired.length > 0 ? { repaired: parsed.repaired } : {}),
+    ...(keepRaw ? { raw: result.text } : {}),
   };
 }
 

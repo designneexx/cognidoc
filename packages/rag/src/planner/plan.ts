@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { applyToText } from '@cognidoc/apply';
 import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply';
@@ -284,10 +284,12 @@ type Draft = {
   operations: Operation[];
   dropped: Dropped[];
   notes: string[];
+  /** Ответы модели, которые не разобрались: их сохраняем при отказе. */
+  raws: string[];
 };
 
 function createDraft(): Draft {
-  return { summary: '', steps: [], operations: [], dropped: [], notes: [] };
+  return { summary: '', steps: [], operations: [], dropped: [], notes: [], raws: [] };
 }
 
 async function findAdditionalFiles(
@@ -515,6 +517,8 @@ async function callPlan(
     // Повтор мог оказаться хуже: тогда остаётся первая попытка.
     if (scoreOf(again) >= scoreOf(result)) result = again;
   }
+
+  if (result.raw) draft.raws.push(result.raw);
 
   return result;
 }
@@ -885,9 +889,20 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
       ...draft.notes,
     ].filter(Boolean);
 
+    /**
+     * Сырой ответ сохраняется рядом с планом.
+     *
+     * Без него причину сбоя не установить: `excerpt` — 240 знаков начала,
+     * а ломается обычно ближе к концу, там, где лежит правка. Путь печатается
+     * в сообщении, чтобы его было видно сразу.
+     */
+    const saved = await saveRawFailures(params, draft.raws);
+    const where = saved.length > 0 ? `. Сырые ответы: ${saved.join(', ')}` : '';
+
     throw new Error(
       `План не составлен: ${draft.summary || 'модель не назвала, что менять'}` +
-        (reasons.length > 0 ? `. Причины: ${[...new Set(reasons)].slice(0, 4).join('; ')}` : ''),
+        (reasons.length > 0 ? `. Причины: ${[...new Set(reasons)].slice(0, 4).join('; ')}` : '') +
+        where,
     );
   }
 
@@ -904,6 +919,40 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
     ],
     truncated: material.chunked.map((item) => item.path),
   };
+}
+
+/**
+ * Сырые ответы на диск: `.cognidoc/plan-failures/`.
+ *
+ * Каталог уже исключён из сканирования проекта, поэтому его файлы не попадут
+ * ни в корпус, ни в документацию. Имя с отметкой времени — чтобы несколько
+ * прогонов подряд не затирали друг друга.
+ *
+ * Ошибка записи не заменяет исходную: если каталог недоступен, отказ плана
+ * всё равно показывается, просто без пути к ответу.
+ */
+async function saveRawFailures(params: PlanParams, raws: string[]): Promise<string[]> {
+  // Повторы часто повторяют один и тот же текст: файл ему нужен один.
+  const unique = [...new Set(raws)];
+  if (unique.length === 0) return [];
+
+  const dir = resolve(params.projectDir, '.cognidoc', 'plan-failures');
+  const stamp = new Date().toISOString().replace(/[:.]/gu, '-');
+  const saved: string[] = [];
+
+  try {
+    await mkdir(dir, { recursive: true });
+
+    for (const [index, text] of unique.entries()) {
+      const path = resolve(dir, `${stamp}-${index + 1}.txt`);
+      await writeFile(path, text, 'utf8');
+      saved.push(path);
+    }
+  } catch {
+    return [];
+  }
+
+  return saved;
 }
 
 /** Одна попытка добить пустой план: с причиной, а не тем же запросом. */

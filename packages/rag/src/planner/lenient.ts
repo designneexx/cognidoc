@@ -41,6 +41,14 @@ export function closeKeys(text: string): { text: string; fixed: boolean } {
   let expectKey = false;
   let index = 0;
 
+  /**
+   * Стек контейнеров: позиция ключа существует только в объекте.
+   *
+   * Без него правило деления `"имя: значение"` задевало бы строки-значения
+   * в массивах — там после запятой идёт следующий элемент, а не имя поля.
+   */
+  const stack: ('object' | 'array')[] = [];
+
   while (index < text.length) {
     const char = text[index]!;
 
@@ -58,9 +66,25 @@ export function closeKeys(text: string): { text: string; fixed: boolean } {
       continue;
     }
 
-    if (char === '{' || char === '[' || char === ',') {
+    if (char === '{' || char === '[') {
       out += char;
-      expectKey = true;
+      stack.push(char === '{' ? 'object' : 'array');
+      expectKey = char === '{';
+      index += 1;
+      continue;
+    }
+
+    if (char === '}' || char === ']') {
+      out += char;
+      stack.pop();
+      expectKey = false;
+      index += 1;
+      continue;
+    }
+
+    if (char === ',') {
+      out += char;
+      expectKey = stack[stack.length - 1] === 'object';
       index += 1;
       continue;
     }
@@ -85,27 +109,48 @@ export function closeKeys(text: string): { text: string; fixed: boolean } {
     }
 
     if (expectKey && (char === '"' || SMART.test(char))) {
-      const rest = text.slice(index + 1);
-      const name = /^[A-Za-z_$][\w$]*/.exec(rest)?.[0] ?? '';
-      const after = rest.slice(name.length);
+      const end = closingQuoteAt(text, index);
+      const content = end === -1 ? '' : text.slice(index + 1, end);
+      const name = /^[A-Za-z_$][\w$]*/.exec(content)?.[0] ?? '';
+      const after = content.slice(name.length);
+      const colon = name.length > 0 ? /^\s*:/.exec(after) : null;
 
-      // Исправная запись: кавычка после имени на месте — копируем как есть.
-      if (
-        name.length > 0 &&
-        (after.startsWith('"') || after.startsWith('“') || after.startsWith('”'))
-      ) {
-        out += `"${name}"`;
-        expectKey = false;
-        index += 1 + name.length + 1;
-        continue;
-      }
+      /**
+       * Ключ, слитый со значением: `"file: packages/a.tsx"`.
+       *
+       * Двоеточие попало внутрь кавычек, и весь член объекта стал одной
+       * строкой — `JSON.parse` видит строку там, где ждал имя поля, и падает
+       * с «Unexpected string». Разделение механическое: имя до первого
+       * двоеточия, остаток — в значение. Смысл полей от этого не меняется,
+       * а ответ перестаёт теряться целиком.
+       */
+      if (colon && end !== -1) {
+        const value = after.slice(colon[0].length).trimStart();
 
-      // Потерянная закрывающая кавычка: имя, пробелы, двоеточие.
-      if (name.length > 0 && /^\s*:/.test(after)) {
+        if (value.length > 0) {
+          // Число остаётся числом: `"order: 1"` — это поле-счётчик, и строка
+          // `"1"` сломала бы схему сильнее, чем сама поломка пунктуации.
+          const literal = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)$/u.test(value);
+          out += literal ? `"${name}": ${value}` : `"${name}": "${value}"`;
+          fixed = true;
+          expectKey = false;
+          index = end + 1;
+          continue;
+        }
+
+        // Потерянная закрывающая кавычка: `"title: "шаг"`.
         out += `"${name}":`;
         fixed = true;
         expectKey = false;
-        index += 1 + name.length + /^\s*:/.exec(after)![0].length;
+        index += 1 + name.length + colon[0].length;
+        continue;
+      }
+
+      // Исправная запись: кавычка после имени на месте — копируем как есть.
+      if (name.length > 0 && end === index + 1 + name.length) {
+        out += `"${name}"`;
+        expectKey = false;
+        index = end + 1;
         continue;
       }
 
@@ -124,11 +169,31 @@ export function closeKeys(text: string): { text: string; fixed: boolean } {
     }
 
     out += char;
-    expectKey = false;
+    // Отступы между элементами не отменяют позицию ключа: ответ приходит
+    // с переносами и пробелами, и раньше первый же пробел её и сбрасывал.
+    if (!/\s/u.test(char)) expectKey = false;
     index += 1;
   }
 
   return { text: out, fixed };
+}
+
+/** Индекс парной закрывающей кавычки, начиная сразу после открывающей. */
+function closingQuoteAt(text: string, start: number): number {
+  const close = text[start] === '“' || text[start] === '”' ? '”' : '"';
+
+  for (let index = start + 1; index < text.length; index += 1) {
+    const char = text[index]!;
+
+    if (char === '\\') {
+      index += 1;
+      continue;
+    }
+
+    if (char === close) return index;
+  }
+
+  return -1;
 }
 
 function stripFences(raw: string): string {
@@ -256,6 +321,7 @@ function changedParts(before: string, after: string, keyFixed: boolean): string[
   const parts: string[] = [];
 
   if (keyFixed) parts.push('ключ без закрывающей кавычки');
+  if (/"[A-Za-z_$][\w$]*:\s/.test(before)) parts.push('ключ слит со значением');
   if (/,\s*[}\]]/.test(before)) parts.push('висячая запятая');
   if (/[“”«»]/.test(before)) parts.push('кавычки заменены на прямые');
   if (/'/.test(before) && !/'/.test(after)) parts.push('одиночные кавычки заменены на двойные');
