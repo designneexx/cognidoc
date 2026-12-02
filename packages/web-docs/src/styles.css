@@ -1,3 +1,5 @@
+@import '@fontsource/inter';
+
 :root {
   --bg: #0d1117;
   --surface: #161b22;
@@ -120,7 +122,8 @@ body {
   background: var(--bg);
   color: var(--text);
   font:
-    16px/1.65 ui-sans-serif,
+    16px/1.65 Inter,
+    ui-sans-serif,
     -apple-system,
     'Segoe UI',
     Roboto,
@@ -1627,6 +1630,30 @@ pre {
   border-top: 1px dashed var(--border);
   font-size: 14px;
 }
+
+.answer__overview,
+.answer__section-summary,
+.answer__section-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.answer__overview pre,
+.answer__section-summary pre,
+.answer__section-body pre {
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.answer__overview table,
+.answer__section-summary table,
+.answer__section-body table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 
 /* ───────────────────────────────────── граф пайплайна в ответе ── */
 
