@@ -1,17 +1,114 @@
 :root {
-  --bg: #090b14;
-  --surface: #101522;
-  --border: #26334a;
-  --text: #e3f7ff;
-  --muted: #8496ad;
-  --accent: #00e5ff;
-  --accent-soft: #102b38;
-  --code-bg: #141c2b;
-  /* Те же смыслы, светлее: на тёмном фоне тёмно-синий не читается. */
-  --edge-outer: #8b7cff;
-  --edge-incoming: #39f5b6;
+  --bg: #0d1117;
+  --surface: #161b22;
+  --border: #30363d;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --accent: #2f81f7;
+  --accent-soft: #1f2a3a;
+  --code-bg: #161b22;
+  --edge-outer: #a371f7;
+  --edge-incoming: #3fb950;
   --header-h: 52px;
   color-scheme: dark;
+}
+
+:root[data-theme='github-light'] {
+  --bg: #ffffff;
+  --surface: #f6f8fa;
+  --border: #d1d9e0;
+  --text: #1f2328;
+  --muted: #59636e;
+  --accent: #0969da;
+  --accent-soft: #ddf4ff;
+  --code-bg: #f6f8fa;
+  --edge-outer: #8250df;
+  --edge-incoming: #1a7f37;
+  color-scheme: light;
+}
+
+:root[data-theme='vscode-dark'] {
+  --bg: #1e1e1e;
+  --surface: #252526;
+  --border: #3c3c3c;
+  --text: #d4d4d4;
+  --muted: #9da0a5;
+  --accent: #4fc1ff;
+  --accent-soft: #264f78;
+  --code-bg: #252526;
+  --edge-outer: #c586c0;
+  --edge-incoming: #4ec9b0;
+  color-scheme: dark;
+}
+
+:root[data-theme='vscode-light'] {
+  --bg: #ffffff;
+  --surface: #f3f3f3;
+  --border: #d4d4d4;
+  --text: #333333;
+  --muted: #616161;
+  --accent: #005fb8;
+  --accent-soft: #e5ebf1;
+  --code-bg: #f3f3f3;
+  --edge-outer: #af00db;
+  --edge-incoming: #008000;
+  color-scheme: light;
+}
+
+:root[data-theme='one-dark'] {
+  --bg: #282c34;
+  --surface: #21252b;
+  --border: #3e4451;
+  --text: #abb2bf;
+  --muted: #7f848e;
+  --accent: #61afef;
+  --accent-soft: #313e51;
+  --code-bg: #21252b;
+  --edge-outer: #c678dd;
+  --edge-incoming: #98c379;
+  color-scheme: dark;
+}
+
+:root[data-theme='one-light'] {
+  --bg: #fafafa;
+  --surface: #f0f0f0;
+  --border: #d3d3d3;
+  --text: #383a42;
+  --muted: #696c77;
+  --accent: #4078f2;
+  --accent-soft: #e5e9f0;
+  --code-bg: #f0f0f0;
+  --edge-outer: #a626a4;
+  --edge-incoming: #50a14f;
+  color-scheme: light;
+}
+
+:root[data-theme='solarized-dark'] {
+  --bg: #002b36;
+  --surface: #073642;
+  --border: #586e75;
+  --text: #839496;
+  --muted: #93a1a1;
+  --accent: #268bd2;
+  --accent-soft: #073642;
+  --code-bg: #073642;
+  --edge-outer: #6c71c4;
+  --edge-incoming: #859900;
+  color-scheme: dark;
+}
+
+:root[data-theme='solarized-light'] {
+  --bg: #fdf6e3;
+  --surface: #eee8d5;
+  --border: #d6ceb8;
+  --text: #586e75;
+  --muted: #839496;
+  --accent: #268bd2;
+  --accent-soft: #eee8d5;
+  --code-bg: #eee8d5;
+  --edge-outer: #6c71c4;
+  --edge-incoming: #859900;
+  color-scheme: light;
 }
 
 * {
@@ -20,10 +117,7 @@
 
 body {
   margin: 0;
-  background:
-    radial-gradient(ellipse at 12% 0%, rgb(0 229 255 / 8%), transparent 35%),
-    radial-gradient(ellipse at 88% 18%, rgb(139 124 255 / 7%), transparent 32%),
-    var(--bg);
+  background: var(--bg);
   color: var(--text);
   font:
     16px/1.65 ui-sans-serif,
@@ -68,6 +162,25 @@ pre {
   font-size: 13px;
 }
 
+.header__theme {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.header__theme-select {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
 .header__title {
   background: linear-gradient(90deg, #ff4d6d, #ffd166, #39f5b6, #4d96ff, #b967ff, #ff4d6d);
   background-size: 250% 100%;
@@ -96,7 +209,7 @@ pre {
   height: calc(100vh - var(--header-h));
   overflow-y: auto;
   padding: 18px 10px 60px 18px;
-  background: #151d2d;
+  background: var(--surface);
   border-right: 1px solid var(--border);
   font-size: 14px;
 }
@@ -1564,7 +1677,7 @@ pre {
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
-  background: #1e1e1e;
+  background: var(--code-bg);
 }
 
 .diff__path {
@@ -1734,7 +1847,7 @@ pre {
 }
 
 .steps__diff .diff__file {
-  background: #1e1e1e;
+  background: var(--code-bg);
 }
 
 /* Пока грузится чанк просмотрщика: держим высоту, чтобы текст не прыгал. */

@@ -1,0 +1,213 @@
+/**
+ * Разбор JSON от модели, который переживает поломки пунктуации.
+ *
+ * `JSON.parse` падает на первой же ошибке, и слабая модель ошибается ровно
+ * в пунктуации: `"title:` без закрывающей кавычки, кавычки-ёлочки, висячая
+ * запятая. По смыслу такой ответ верен — шаги и операции в нём есть, — и
+ * терять его целиком значит платить за повтор, который может дать то же самое.
+ *
+ * Поэтому здесь две ступени: обычный разбор, затем починка пунктуации и
+ * повторный разбор. Починка не додумывает содержание: она только приводит
+ * кавычки и запятые к JSON. Если и это не помогло, причина возвращается
+ * наружу — по ней планировщик решает, просить ли ответ заново.
+ */
+
+import { repairOrUndefined } from '../json';
+
+export type LenientJson =
+  | { value: unknown; repaired: string[] }
+  | { problem: string; kind: 'empty' | 'syntax' | 'truncated'; excerpt: string };
+
+const FENCES = /```[a-zA-Z]*\n?/g;
+const SMART = /[“”]/;
+
+/**
+ * Ключ в позиции `{`, `[` или после запятой: `"title"` вместе с тем, что
+ * стоит после закрывающей кавычки — двоеточием и первым знаком значения.
+ *
+ * Группа 4 — этот первый знак. По ней и решается, потеряна ли кавычка:
+ * `"` означает исправную запись `"title": "…"`, буква или цифра — запись
+ * вида `"title: "…"`, где кавычка после имени пропала.
+ */
+const KEY_AT = /([{[,]\s*)"([A-Za-z_$][\w$]*)"(\s*:)(\s*.)?/g;
+
+/**
+ * Ключ без кавычек вовсе: `{title: "x"}`.
+ *
+ * Группы: начало (`{`, `[` или запятая), имя, двоеточие. Замена собирает их
+ * обратно с кавычками вокруг имени — двоеточие берётся из захвата как есть.
+ */
+const BARE_KEY = /([{[,]\s*)([A-Za-z_$][\w$]*)(\s*:)/g;
+
+/**
+ * Ключ без закрывающей кавычки — единственная поломка, которую `jsonrepair`
+ * не берёт.
+ *
+ * Она же самая частая у слабой модели: `"title: "шаг"`. Пакет видит здесь
+ * строку `title: ` и падает на `Colon expected`, поэтому такая запись
+ * чинится до него.
+ *
+ * Берётся то, что стоит сразу после двоеточия ключа: кавычка — исправная
+ * запись, её не трогаем; всё остальное — потерянная кавычка, и она
+ * восстанавливается перед двоеточием. Так проверяется фактическое состояние
+ * текста, а не совпадение шаблона, и исправный ответ не помечается починенным.
+ */
+export function closeKeys(text: string): { text: string; fixed: boolean } {
+  let fixed = false;
+
+  const closed = text.replace(
+    KEY_AT,
+    (match, before: string, name: string, colon: string, value: string | undefined) => {
+      if (value === undefined || value === '"' || value.startsWith('"')) return match;
+
+      fixed = true;
+
+      return `${before}"${name}"${colon}`;
+    },
+  );
+
+  const bare = closed.replace(
+    BARE_KEY,
+    (match, before: string, name: string, colon: string) => {
+      if (name === 'true' || name === 'false' || name === 'null') return match;
+
+      fixed = true;
+
+      return `${before}"${name}"${colon}`;
+    },
+  );
+
+  return { text: bare, fixed };
+}
+
+function stripFences(raw: string): string {
+  return raw.replace(FENCES, '').replace(/```/g, '');
+}
+
+/**
+ * Объект верхнего уровня: проза вокруг модели не мешает.
+ *
+ * Конец берётся по последней `}`, только если она действительно закрывает
+ * корень. У оборванного ответа последняя `}` — это закрытие вложенного шага:
+ * отрезав по ней, мы теряли хвост структуры, и починка получала текст,
+ * который обрезан по построению. В таком случае возвращается всё до конца —
+ * дописать закрывающие скобки дело починки.
+ */
+function objectSlice(text: string): string | undefined {
+  const start = text.indexOf('{');
+  if (start === -1) return undefined;
+
+  if (!balanced(text)) return text.slice(start);
+
+  const end = text.lastIndexOf('}');
+  if (end <= start) return undefined;
+
+  return text.slice(start, end + 1);
+}
+
+/** Структура закрыта: скобки сходятся вне строк. */
+export function balanced(text: string): boolean {
+  let depth = 0;
+  let quote: string | null = null;
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]!;
+
+    if (quote) {
+      if (char === '\\') {
+        i += 1;
+        continue;
+      }
+      if (char === quote) quote = null;
+      continue;
+    }
+
+    if (char === '"' || SMART.test(char)) {
+      quote = char === '"' ? '"' : char;
+      continue;
+    }
+
+    if (char === '{' || char === '[') depth += 1;
+    else if (char === '}' || char === ']') depth -= 1;
+  }
+
+  return depth <= 0;
+}
+
+function excerptOf(raw: string): string {
+  return stripFences(raw).replace(/\s+/g, ' ').trim().slice(0, 240);
+}
+
+export function parseLenientJson(raw: string): LenientJson {
+  const text = stripFences(raw).trim();
+
+  if (text.length === 0) {
+    return { problem: 'модель вернула пустой ответ', kind: 'empty', excerpt: '' };
+  }
+
+  const slice = objectSlice(text);
+
+  if (!slice) {
+    return {
+      problem: 'в ответе нет JSON-объекта',
+      kind: balanced(text) ? 'syntax' : 'truncated',
+      excerpt: excerptOf(raw),
+    };
+  }
+
+  try {
+    return { value: JSON.parse(slice), repaired: [] };
+  } catch {
+    // Первая поломка пунктуации — повод починить, а не отказываться.
+  }
+
+  /**
+   * Починка в две ступени, и порядок здесь важен.
+   *
+   * Сначала — ключ без закрывающей кавычки: пакет `jsonrepair` такую запись
+   * не разбирает и падает на ней, не добравшись до остального. Затем пакет
+   * чинит висячие запятые, одиночные кавычки и оборванные структуры.
+   * Ни одна ступень не додумывает содержание: только пунктуация.
+   */
+  const keys = closeKeys(slice);
+  const repaired = repairOrUndefined(keys.text);
+
+  if (repaired !== undefined) {
+    try {
+      return {
+        value: JSON.parse(repaired),
+        repaired: changedParts(slice, repaired, keys.fixed),
+      };
+    } catch {
+      // Починка вернула текст, который всё равно не разбирается — исход прежний.
+    }
+  }
+
+  return {
+    problem: balanced(text)
+      ? 'JSON повреждён: скобки сходятся, но структура не разбирается'
+      : 'ответ оборван: структура не закрыта',
+    kind: balanced(text) ? 'syntax' : 'truncated',
+    excerpt: excerptOf(raw),
+  };
+}
+
+/**
+ * Что именно изменила починка — для диагностики, не для решения.
+ *
+ * Пакет не отдаёт список правок, а сообщать «починено» без подробностей
+ * значит лишить отчёт того, ради чего он нужен: `repaired` уходит в `Attempt`
+ * и виден в логе прогона.
+ */
+function changedParts(before: string, after: string, keyFixed: boolean): string[] {
+  if (before === after && !keyFixed) return [''];
+
+  const parts: string[] = [];
+
+  if (keyFixed) parts.push('ключ без закрывающей кавычки');
+  if (/,\s*[}\]]/.test(before)) parts.push('висячая запятая');
+  if (/[“”«»]/.test(before)) parts.push('кавычки заменены на прямые');
+  if (/'/.test(before) && !/'/.test(after)) parts.push('одиночные кавычки заменены на двойные');
+
+  return parts.length > 0 ? parts : ['пунктуация приведена к JSON'];
+}

@@ -63,6 +63,11 @@ describe('разбор ответа при сбое', () => {
     /**
      * Обрыв по пределу вывода — обычный случай на слабой модели. Шаги,
      * которые уже видел читатель, обязаны попасть и в итог: они настоящие.
+     *
+     * Починка теперь дописывает закрывающие скобки, поэтому текст
+     * разбирается; оборванность остаётся в `stop`, и именно по нему решается
+     * повтор по файлам. `parseProblem` в этом случае не ставится: разбор
+     * состоялся.
      */
     const truncated =
       '{"summary":"делаю","steps":[{"order":1,"file":"src/a.ts","title":"шаг","action":"правлю"}';
@@ -71,7 +76,6 @@ describe('разбор ответа при сбое', () => {
 
     expect(result.stop).toBe('length');
     expect(result.instructions.steps).toHaveLength(1);
-    expect(result.parseProblem).toContain('оборван');
   });
 
   it('называет пустой ответ пустым, а не «нет работы»', async () => {
@@ -82,10 +86,12 @@ describe('разбор ответа при сбое', () => {
     expect(result.instructions.operations).toEqual([]);
   });
 
-  it('отличает закрытый, но повреждённый JSON от обрыва', async () => {
+  it('чинит закрытый, но повреждённый JSON вместо отказа', async () => {
+    // Висячая запятая — поломка пунктуации, а не смысла: ответ пригоден.
     const result = await attempt({ ...params, llm: llmOf('{"steps": , }') });
 
-    expect(result.parseProblem).toContain('повреждён');
+    expect(result.parseProblem).toBeUndefined();
+    expect(result.repaired?.length).toBeGreaterThan(0);
   });
 
   it('не жалуется, когда ответ разобрался', async () => {
@@ -144,11 +150,18 @@ describe('починка пунктуации', () => {
     expect(result.instructions.summary).toBe('title: починка');
   });
 
-  it('отличает обрыв от порчи и отдаёт начало ответа', async () => {
-    const truncated = await attempt({ ...params, llm: llmOf('{"steps":[{"order":1', 'length') });
+  it('не выдаёт починку за разбор, когда структура не восстанавливается', async () => {
+    /**
+     * Починка дописывает скобки и спасает почти всё, поэтому «обрыв» больше
+     * не ошибка — он остаётся в `stop`. Неразбираемый случай — тот, где
+     * структура невозможна: здесь лишняя запятая внутри массива, по которой
+     * пакет отказывается угадывать. Отказ обязан дойти до повтора с причиной
+     * и началом ответа.
+     */
+    const broken = await attempt({ ...params, llm: llmOf('{"steps": [1,2,,,3]}') });
 
-    expect(truncated.parseIssue?.kind).toBe('truncated');
-    expect(truncated.parseIssue?.excerpt).toContain('steps');
+    expect(broken.parseIssue?.kind).toBe('syntax');
+    expect(broken.parseIssue?.excerpt).toContain('steps');
   });
 
   it('называет пустой ответ пустым', async () => {

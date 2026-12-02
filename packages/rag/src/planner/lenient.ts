@@ -12,23 +12,143 @@
  * наружу — по ней планировщик решает, просить ли ответ заново.
  */
 
+import { repairOrUndefined } from '../json';
+
 export type LenientJson =
   | { value: unknown; repaired: string[] }
   | { problem: string; kind: 'empty' | 'syntax' | 'truncated'; excerpt: string };
 
 const FENCES = /```[a-zA-Z]*\n?/g;
 const SMART = /[“”]/;
-const KEY_CHAR = /[A-Za-z0-9_\-@$.]/;
-const SPACE = /\s/;
+
+/**
+ * Ключ без закрывающей кавычки — единственная поломка, которую `jsonrepair`
+ * не берёт.
+ *
+ * Она же самая частая у слабой модели: `"title: "шаг"`. Пакет видит здесь
+ * строку `title: ` и падает на `Colon expected`, поэтому такая запись
+ * чинится до него.
+ *
+ * Разбор посимвольный и с учётом состояния: нужна позиция после `{`, `[`
+ * или запятой вне строки, иначе правило задевало бы значения. Регулярное
+ * выражение здесь уже ошибалость дважды: цепляло исправные ключи и съедало
+ * значения — фиксированный шаблон не выражает «снаружи строки».
+ */
+export function closeKeys(text: string): { text: string; fixed: boolean } {
+  let out = '';
+  let fixed = false;
+  let quote: string | null = null;
+  let expectKey = false;
+  let index = 0;
+
+  while (index < text.length) {
+    const char = text[index]!;
+
+    if (quote) {
+      out += char;
+
+      if (char === '\\') {
+        out += text[index + 1] ?? '';
+        index += 2;
+        continue;
+      }
+
+      if (char === quote) quote = null;
+      index += 1;
+      continue;
+    }
+
+    if (char === '{' || char === '[' || char === ',') {
+      out += char;
+      expectKey = true;
+      index += 1;
+      continue;
+    }
+
+    /**
+     * Позиция ключа. Имя без кавычек (`{title:`) — ставим обе кавычки;
+     * открытая кавычка с потерянной закрывающей — ищем двоеточие сразу
+     * за именем и дописываем кавычку перед ним.
+     */
+    if (expectKey && /[A-Za-z_$]/.test(char)) {
+      const name = /^[A-Za-z_$][\w$]*/.exec(text.slice(index))?.[0] ?? '';
+      const at = index + name.length;
+      const colon = /^\s*:/.exec(text.slice(at));
+
+      if (colon && name.length > 0) {
+        out += `"${name}":`;
+        fixed = true;
+        expectKey = false;
+        index = at + colon[0].length;
+        continue;
+      }
+    }
+
+    if (expectKey && (char === '"' || SMART.test(char))) {
+      const rest = text.slice(index + 1);
+      const name = /^[A-Za-z_$][\w$]*/.exec(rest)?.[0] ?? '';
+      const after = rest.slice(name.length);
+
+      // Исправная запись: кавычка после имени на месте — копируем как есть.
+      if (
+        name.length > 0 &&
+        (after.startsWith('"') || after.startsWith('“') || after.startsWith('”'))
+      ) {
+        out += `"${name}"`;
+        expectKey = false;
+        index += 1 + name.length + 1;
+        continue;
+      }
+
+      // Потерянная закрывающая кавычка: имя, пробелы, двоеточие.
+      if (name.length > 0 && /^\s*:/.test(after)) {
+        out += `"${name}":`;
+        fixed = true;
+        expectKey = false;
+        index += 1 + name.length + /^\s*:/.exec(after)![0].length;
+        continue;
+      }
+
+      // Это не ключ, а значение строки — пусть разбирается как строка.
+      quote = char === '"' ? '"' : char;
+      out += '"';
+      index += 1;
+      continue;
+    }
+
+    if (char === '"') {
+      quote = '"';
+      out += char;
+      index += 1;
+      continue;
+    }
+
+    out += char;
+    expectKey = false;
+    index += 1;
+  }
+
+  return { text: out, fixed };
+}
 
 function stripFences(raw: string): string {
   return raw.replace(FENCES, '').replace(/```/g, '');
 }
 
-/** Объект верхнего уровня: проза вокруг модели не мешает. */
+/**
+ * Объект верхнего уровня: проза вокруг модели не мешает.
+ *
+ * Конец берётся по последней `}`, только если она действительно закрывает
+ * корень. У оборванного ответа последняя `}` — это закрытие вложенного шага:
+ * отрезав по ней, мы теряли хвост структуры, и починка получала текст,
+ * который обрезан по построению. В таком случае возвращается всё до конца —
+ * дописать закрывающие скобки дело починки.
+ */
 function objectSlice(text: string): string | undefined {
   const start = text.indexOf('{');
   if (start === -1) return undefined;
+
+  if (!balanced(text)) return text.slice(start);
 
   const end = text.lastIndexOf('}');
   if (end <= start) return undefined;
@@ -65,127 +185,6 @@ export function balanced(text: string): boolean {
   return depth <= 0;
 }
 
-/** Идентификатор ключа, начиная с позиции: `title`, `file`, `why`. */
-function readKey(text: string, from: number): { name: string; next: number } {
-  let index = from;
-  let name = '';
-
-  while (index < text.length && KEY_CHAR.test(text[index]!)) {
-    name += text[index];
-    index += 1;
-  }
-
-  while (index < text.length && SPACE.test(text[index]!)) index += 1;
-
-  return { name, next: index };
-}
-
-/**
- * Починка пунктуации.
- *
- * Ключ без закрывающей кавычки распознаётся только в позиции ключа — после
- * `{` или `,`. Без этого правило задевало бы строковые значения: `"title:
- * привет"` — текст, а не ключ, и кавычку там вставлять нельзя.
- */
-export function repairStructure(text: string): { text: string; fixes: string[] } {
-  const fixes: string[] = [];
-  let out = '';
-  let expectKey = false;
-  let index = 0;
-
-  while (index < text.length) {
-    const char = text[index]!;
-
-    if (char === '{') {
-      out += char;
-      expectKey = true;
-      index += 1;
-      continue;
-    }
-
-    if (char === '[' || char === ':') {
-      out += char;
-      expectKey = false;
-      index += 1;
-      continue;
-    }
-
-    if (char === ',') {
-      out += char;
-      expectKey = true;
-      index += 1;
-      continue;
-    }
-
-    /**
-     * Ключ: кавычка, идентификатор, двоеточие. Если после идентификатора
-     * сразу идёт `:`, закрывающая кавычка потеряна — её и вставляем.
-     */
-    if (expectKey && (char === '"' || SMART.test(char))) {
-      const key = readKey(text, index + 1);
-
-      if (key.name && text[key.next] === ':') {
-        out += `"${key.name}":`;
-        fixes.push(`ключ «${key.name}» без закрывающей кавычки`);
-        index = key.next + 1;
-        expectKey = false;
-        continue;
-      }
-    }
-
-    /** Голый ключ: `{title: "…"}`. */
-    if (expectKey && /[A-Za-z_]/.test(char)) {
-      const key = readKey(text, index);
-
-      if (key.name && text[key.next] === ':') {
-        out += `"${key.name}":`;
-        fixes.push(`ключ «${key.name}» без кавычек`);
-        index = key.next + 1;
-        expectKey = false;
-        continue;
-      }
-    }
-
-    /** Строковое значение: копируется дословно, ёлочки становятся прямыми. */
-    if (char === '"' || SMART.test(char)) {
-      out += '"';
-      if (char !== '"') fixes.push('кавычка-ёлочка заменена на прямую');
-
-      let cursor = index + 1;
-
-      while (cursor < text.length) {
-        const inner = text[cursor]!;
-
-        if (inner === '\\') {
-          out += inner + (text[cursor + 1] ?? '');
-          cursor += 2;
-          continue;
-        }
-
-        if (inner === '"' || SMART.test(inner)) {
-          out += '"';
-          cursor += 1;
-          break;
-        }
-
-        out += inner;
-        cursor += 1;
-      }
-
-      index = cursor;
-      continue;
-    }
-
-    out += char;
-    index += 1;
-  }
-
-  const withoutTrailing = out.replace(/,(\s*[}\]])/g, '$1');
-  if (withoutTrailing !== out) fixes.push('висячая запятая удалена');
-
-  return { text: withoutTrailing, fixes };
-}
-
 function excerptOf(raw: string): string {
   return stripFences(raw).replace(/\s+/g, ' ').trim().slice(0, 240);
 }
@@ -213,17 +212,53 @@ export function parseLenientJson(raw: string): LenientJson {
     // Первая поломка пунктуации — повод починить, а не отказываться.
   }
 
-  const fixed = repairStructure(slice);
+  /**
+   * Починка в две ступени, и порядок здесь важен.
+   *
+   * Сначала — ключ без закрывающей кавычки: пакет `jsonrepair` такую запись
+   * не разбирает и падает на ней, не добравшись до остального. Затем пакет
+   * чинит висячие запятые, одиночные кавычки и оборванные структуры.
+   * Ни одна ступень не додумывает содержание: только пунктуация.
+   */
+  const keys = closeKeys(slice);
+  const repaired = repairOrUndefined(keys.text);
 
-  try {
-    return { value: JSON.parse(fixed.text), repaired: fixed.fixes };
-  } catch {
-    return {
-      problem: balanced(text)
-        ? 'JSON повреждён: скобки сходятся, но структура не разбирается'
-        : 'ответ оборван: структура не закрыта',
-      kind: balanced(text) ? 'syntax' : 'truncated',
-      excerpt: excerptOf(raw),
-    };
+  if (repaired !== undefined) {
+    try {
+      return {
+        value: JSON.parse(repaired),
+        repaired: changedParts(slice, repaired, keys.fixed),
+      };
+    } catch {
+      // Починка вернула текст, который всё равно не разбирается — исход прежний.
+    }
   }
+
+  return {
+    problem: balanced(text)
+      ? 'JSON повреждён: скобки сходятся, но структура не разбирается'
+      : 'ответ оборван: структура не закрыта',
+    kind: balanced(text) ? 'syntax' : 'truncated',
+    excerpt: excerptOf(raw),
+  };
+}
+
+/**
+ * Что именно изменила починка — для диагностики, не для решения.
+ *
+ * Пакет не отдаёт список правок, а сообщать «починено» без подробностей
+ * значит лишить отчёт того, ради чего он нужен: `repaired` уходит в `Attempt`
+ * и виден в логе прогона.
+ */
+function changedParts(before: string, after: string, keyFixed: boolean): string[] {
+  if (before === after && !keyFixed) return [''];
+
+  const parts: string[] = [];
+
+  if (keyFixed) parts.push('ключ без закрывающей кавычки');
+  if (/,\s*[}\]]/.test(before)) parts.push('висячая запятая');
+  if (/[“”«»]/.test(before)) parts.push('кавычки заменены на прямые');
+  if (/'/.test(before) && !/'/.test(after)) parts.push('одиночные кавычки заменены на двойные');
+
+  return parts.length > 0 ? parts : ['пунктуация приведена к JSON'];
 }

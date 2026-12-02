@@ -68,7 +68,7 @@ function FileBlock({ diff }: { diff: FileDiff }) {
       <GitDiffView
         diffFile={file}
         diffViewMode={DiffModeEnum.Unified}
-        diffViewTheme="dark"
+        diffViewTheme={document.documentElement.dataset.theme?.endsWith('-light') ? 'light' : 'dark'}
         diffViewHighlight
         diffViewWrap={false}
         diffViewFontSize={12}

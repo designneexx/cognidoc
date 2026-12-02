@@ -9,6 +9,8 @@
  * поэтому промпт и валидатор не могут разойтись.
  */
 
+import { jsonrepair } from 'jsonrepair';
+
 export type Shape =
   | { kind: 'string'; optional?: boolean; hint?: string }
   | { kind: 'number'; optional?: boolean; min?: number; max?: number; hint?: string }
@@ -88,15 +90,25 @@ function findBalanced(text: string): { balanced: string } | { unterminated: bool
   return { unterminated: sawOpener };
 }
 
-/** Починка того, что LLM ломает чаще всего. Синтаксис, не смысл. */
-function repair(candidate: string): string {
-  return candidate
-    .replace(/,(\s*[}\]])/g, '$1') // висячая запятая перед закрытием
-    .replace(/^\uFEFF/, '') // BOM в начале ответа
-    .replace(/[\u2018\u2019]/g, "'") // типографские кавычки
-    .replace(/[\u201C\u201D]/g, '"');
+/**
+ * Починка того, что LLM ломает чаще всего.
+ *
+ * Только синтаксис, не смысл. Прежняя своя реализация чинила ровно два
+ * случая — висячую запятую и кавычки, — а модель пропускает закрывающую
+ * кавычку у ключа, ставит одиночные вместо двойных, обрамляет ключи скобками.
+ * Пакет `jsonrepair` покрывает эти поломки, не додумывая содержание: если
+ * починить нельзя, возвращается undefined, и исход остаётся прежним — unparsable.
+ *
+ * Валидный JSON через починку не пропускается: она нормализует текст,
+ * который и так верен, и меняла бы то, что менять не нужно.
+ */
+function repair(candidate: string): string | undefined {
+  try {
+    return jsonrepair(candidate);
+  } catch {
+    return undefined;
+  }
 }
-
 /**
  * Почему JSON не достали. Сообщение «JSON не разобран» без этого различения
  * не даёт ни понять причину, ни выбрать лечение: пустой ответ, проза вместо
@@ -146,11 +158,23 @@ export function extractJson(raw: string): unknown {
       continue;
     }
 
-    for (const attempt of [found.balanced, repair(found.balanced)]) {
+    /**
+     * Сначала обычный разбор, и только при его отказе — починка того же
+     * извлечённого фрагмента. Обратный порядок испортил бы валидный ответ.
+     */
+    try {
+      return JSON.parse(found.balanced);
+    } catch {
+      // ниже — восстановление
+    }
+
+    const repaired = repair(found.balanced);
+
+    if (repaired !== undefined) {
       try {
-        return JSON.parse(attempt);
+        return JSON.parse(repaired);
       } catch {
-        // следующая попытка
+        // починка не помогла — исход прежний
       }
     }
 

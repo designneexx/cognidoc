@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { applyToText } from '@cognidoc/apply';
 import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply';
 import type { RagConfig } from '../config';
 import { contextCharsOf } from '../config';
@@ -620,21 +621,6 @@ function whyNoOperations(draft: Draft, material: Material, stop: string): string
   return reasons;
 }
 
-/** Сколько раз `find` встречается в тексте: по этому решается однозначность. */
-function occurrences(text: string, find: string): number {
-  if (find.length === 0) return 0;
-
-  let count = 0;
-  let index = text.indexOf(find);
-
-  while (index !== -1) {
-    count += 1;
-    index = text.indexOf(find, index + find.length);
-  }
-
-  return count;
-}
-
 /**
  * Правки участком проверяются по настоящему файлу до выдачи плана.
  *
@@ -652,58 +638,81 @@ async function verifyPatches(
 ): Promise<{ operations: Operation[]; problems: string[] }> {
   const problems: string[] = [];
   const kept: Operation[] = [];
-  const cache = new Map<string, string | undefined>();
+  const texts = new Map<string, string | undefined>();
   const root = resolve(projectDir);
 
-  const contentOf = async (path: string): Promise<string | undefined> => {
-    if (cache.has(path)) return cache.get(path);
+  const outside = (path: string): boolean => {
+    const rel = relative(root, resolve(root, path));
 
-    const absolute = resolve(root, path);
-    const rel = relative(root, absolute);
+    return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+  };
+
+  const textOf = async (path: string): Promise<string | undefined> => {
+    if (texts.has(path)) return texts.get(path);
+
     let text: string | undefined;
 
-    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-      text = undefined;
-    } else {
+    if (!outside(path)) {
       try {
-        text = await readFile(absolute, 'utf8');
+        text = await readFile(resolve(root, path), 'utf8');
       } catch {
         text = undefined;
       }
     }
 
-    cache.set(path, text);
+    texts.set(path, text);
 
     return text;
   };
 
   for (const operation of operations) {
-    if (operation.op !== 'patch') {
+    if (operation.op === 'install') {
       kept.push(operation);
       continue;
     }
 
-    const text = await contentOf(operation.path);
+    if (outside(operation.path)) {
+      problems.push(`${operation.path}: путь выходит за пределы проекта — операция отброшена`);
+      continue;
+    }
 
-    if (text === undefined) {
+    /** `write` создаёт или переписывает: правки дальше считаются по новому тексту. */
+    if (operation.op === 'write') {
+      texts.set(operation.path, operation.content);
+      kept.push(operation);
+      continue;
+    }
+
+    if (operation.op === 'delete') {
+      texts.delete(operation.path);
+      kept.push(operation);
+      continue;
+    }
+
+    const before = await textOf(operation.path);
+
+    if (before === undefined) {
       problems.push(`${operation.path}: файл не читается — правка участком отброшена`);
       continue;
     }
 
-    const count = occurrences(text, operation.find);
+    /**
+     * Проверка — тем же кодом, что применяет и рисует: `applyToText`.
+     *
+     * Собственный поиск по подстроке расходился с ним на переводах строк:
+     * файлы репозитория лежат в CRLF, `find` от модели приходит в LF, и каждая
+     * многострочная правка считалась ненайденной при верной по смыслу операции.
+     * `applyPatch` приводит текст к LF и допускает переотступ — повторять это
+     * здесь значило завести второе правило, которое неизбежно разойдётся.
+     */
+    const outcome = applyToText(operation, before);
 
-    if (count === 0) {
-      problems.push(`${operation.path}: участок для замены не найден в файле — правка отброшена`);
+    if (!outcome.ok) {
+      problems.push(`${operation.path}: ${outcome.reason} — правка отброшена`);
       continue;
     }
 
-    if (count > 1) {
-      problems.push(
-        `${operation.path}: участок для замены встречается ${count} раз — правка неоднозначна и отброшена`,
-      );
-      continue;
-    }
-
+    texts.set(operation.path, outcome.text);
     kept.push(operation);
   }
 

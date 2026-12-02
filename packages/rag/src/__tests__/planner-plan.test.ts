@@ -564,4 +564,109 @@ describe('правка участком проверяется по файлу',
     expect(result.diffs[0]?.after).toContain('export const b = 3;');
     expect(result.missing).toEqual([]);
   });
+
+  it('находит правку в CRLF-файле, когда модель прислала LF', async () => {
+    /**
+     * Файлы репозитория лежат в CRLF, а `find` от модели приходит с `\n`.
+     * Проверка сравнивала подстроки в сыром тексте и отбрасывала каждую
+     * многострочную правку — именно это давало шесть отказов подряд.
+     * Применение (`applyPatch`) приводило текст к LF всегда; проверка обязана
+     * идти тем же кодом.
+     */
+    const path = 'src/a.ts';
+    const root = projectWith(path, 'export const a = 1;\r\nexport const b = 2;\r\n');
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path], read: [], missing: [] }),
+      plan: () => ({
+        text: JSON.stringify({
+          summary: 'правлю',
+          steps: [{ order: 1, title: 'правка', file: path, action: 'меняю' }],
+          operations: [
+            {
+              op: 'patch',
+              path,
+              find: 'export const a = 1;\nexport const b = 2;',
+              replace: 'export const a = 10;\nexport const b = 20;',
+            },
+          ],
+        }),
+      }),
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page(path, 'модуль')]),
+      inventory: `- ${path}`,
+      projectDir: root,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toHaveLength(1);
+    expect(result.missing).toEqual([]);
+    expect(result.diffs[0]?.after).toContain('export const a = 10;');
+  });
+
+  it('допускает переотступ участка, как и при применении', async () => {
+    const path = 'src/a.ts';
+    const root = projectWith(path, 'function a() {\n    return 1;\n}\n');
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path], read: [], missing: [] }),
+      plan: () => ({
+        text: JSON.stringify({
+          summary: 'правлю',
+          steps: [{ order: 1, title: 'правка', file: path, action: 'меняю' }],
+          // Отступ не совпадает с файлом: модель выравнивает иначе.
+          operations: [{ op: 'patch', path, find: '\treturn 1;', replace: '\treturn 2;' }],
+        }),
+      }),
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page(path, 'модуль')]),
+      inventory: `- ${path}`,
+      projectDir: root,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toHaveLength(1);
+  });
+
+  it('применяет несколько правок одного файла по порядку', async () => {
+    const path = 'src/a.ts';
+    const root = projectWith(path, 'export const a = 1;\n');
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path], read: [], missing: [] }),
+      plan: () => ({
+        text: JSON.stringify({
+          summary: 'правлю',
+          steps: [{ order: 1, title: 'правка', file: path, action: 'меняю' }],
+          operations: [
+            { op: 'patch', path, find: 'export const a = 1;', replace: 'export const a = 2;' },
+            // Второй якорь существует только после первой правки.
+            { op: 'patch', path, find: 'export const a = 2;', replace: 'export const a = 3;' },
+          ],
+        }),
+      }),
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page(path, 'модуль')]),
+      inventory: `- ${path}`,
+      projectDir: root,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toHaveLength(2);
+    // Показ обязан идти по порядку: вторая правка считается по тексту после первой.
+    expect(result.diffs).toHaveLength(2);
+    expect(result.diffs[1]?.after).toContain('export const a = 3;');
+  });
 });

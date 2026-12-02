@@ -88,21 +88,42 @@ export function diffOf(projectDir: string, path: string, newText: string): FileD
   };
 }
 
-/** Diff-пара по всем операциям, меняющим текст файла. */
+/**
+ * Diff-пара по всем операциям, меняющим текст файла.
+ *
+ * Операции одного файла применяются по порядку к растущему тексту — так же,
+ * как это сделает выполнение. Прежде каждая правка сравнивалась с исходным
+ * файлом на диске: вторая правка того же файла опирается на текст, которого
+ * в исходнике ещё нет, и её diff пропадал, хотя применялась она успешно.
+ */
 export function diffsOf(
   projectDir: string,
   operations: { op: string; path?: string; content?: string; find?: string; replace?: string }[],
 ): FileDiff[] {
-  return operations.flatMap((operation) => {
-    if (!operation.path) return [];
+  const current = new Map<string, string>();
+  const diffs: FileDiff[] = [];
+
+  const textOf = (path: string): string => {
+    if (!current.has(path)) current.set(path, readCurrent(projectDir, path));
+
+    return current.get(path) ?? '';
+  };
+
+  for (const operation of operations) {
+    if (!operation.path) continue;
 
     if (operation.op === 'write') {
-      return [diffOf(projectDir, operation.path, operation.content ?? '')];
+      const before = textOf(operation.path);
+      const after = operation.content ?? '';
+
+      current.set(operation.path, after);
+      diffs.push({ path: operation.path, before, after, added: before.length === 0 });
+      continue;
     }
 
-    if (operation.op !== 'patch') return [];
+    if (operation.op !== 'patch') continue;
 
-    const before = readCurrent(projectDir, operation.path);
+    const before = textOf(operation.path);
     const patched = applyPatch(before, operation.find ?? '', operation.replace ?? '');
 
     /**
@@ -110,8 +131,11 @@ export function diffsOf(
      * изменений: рисовать diff по несостоявшейся замене значит показать
      * правку, которой не будет. Причина при этом уже лежит в `missing`.
      */
-    if (!patched.ok) return [];
+    if (!patched.ok) continue;
 
-    return [{ path: operation.path, before, after: patched.text, added: false }];
-  });
+    current.set(operation.path, patched.text);
+    diffs.push({ path: operation.path, before, after: patched.text, added: false });
+  }
+
+  return diffs;
 }
