@@ -105,7 +105,13 @@ async function applyText(
   }
 
   await backup(absPath, path, backupDir);
-  await mkdir(dirname(absPath), { recursive: true });
+
+  /**
+   * Каталог нужен только новому файлу: у существующего он уже есть, и создавать
+   * его повторно бессмысленно. Проверка пути (`resolveInside`) к этому моменту
+   * выполнена, поэтому `mkdir` не может выйти за пределы проекта.
+   */
+  if (!existed) await mkdir(dirname(absPath), { recursive: true });
   await writeFile(absPath, next, 'utf8');
 
   if (!existed) return 'создан';

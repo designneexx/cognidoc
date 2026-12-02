@@ -703,3 +703,176 @@ describe('правка участком проверяется по файлу',
     expect(result.diffs[1]?.after).toContain('export const a = 3;');
   });
 });
+
+describe('создание нового файла', () => {
+  const NEW = 'packages/web-docs/src/components/CustomSelect.tsx';
+
+  function createPlan(params: {
+    file: string;
+    op: 'write' | 'patch';
+    content?: string;
+    /** Файл шага: у невыбранной цели шаг пришлось бы отбросить. */
+    stepFile?: string;
+  }): string {
+    const operation =
+      params.op === 'write'
+        ? { op: 'write', path: params.file, content: params.content ?? 'export const X = 1;\n' }
+        : { op: 'patch', path: params.file, find: 'x', replace: 'y' };
+
+    return JSON.stringify({
+      summary: 'создаю компонент',
+      steps: [
+        {
+          order: 1,
+          title: 'Создать компонент',
+          file: params.stepFile ?? params.file,
+          entity: 'CustomSelect',
+          place: 'новый файл',
+          action: 'создать компонент',
+          code: params.content ?? 'export const X = 1;',
+        },
+      ],
+      operations: [operation],
+    });
+  }
+
+  it('write в явно названный новый путь доходит до плана и diff', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [], read: [], missing: [] }),
+      plan: () => ({ text: createPlan({ file: NEW, op: 'write' }) }),
+    });
+
+    const result = await buildPlan({
+      task: `Замени select в ${NEW} на кастомный`,
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.steps).toHaveLength(1);
+    expect(result.instructions.steps[0]?.file).toBe(NEW);
+    expect(result.instructions.operations).toHaveLength(1);
+    expect(result.diffs[0]).toMatchObject({ path: NEW, added: true });
+  });
+
+  it('новый файл рядом с правимым создаётся, даже если отбор его не назвал', async () => {
+    const ask = 'packages/web-docs/src/components/AskWiki.tsx';
+    const component = 'packages/web-docs/src/components/CustomSelect.tsx';
+    const css = 'packages/web-docs/src/components/CustomSelect.css';
+
+    /**
+     * Имя нового компонента знает только план: отбор видит лишь существующие
+     * файлы. Ровно на этом сломался запрос про `<select>` — обе цели отбора
+     * были «невыбранными», хотя задача прямо просит создать файл.
+     */
+    const text = JSON.stringify({
+      version: 1,
+      summary: 'заменяю select на новый компонент',
+      steps: [
+        {
+          order: 1,
+          title: 'Создать новый компонент',
+          file: component,
+          entity: 'CustomSelect',
+          place: 'новый файл',
+          action: 'создать компонент',
+          code: 'export const CustomSelect = () => null;',
+        },
+        {
+          order: 2,
+          title: 'Добавить стили',
+          file: css,
+          entity: 'CustomSelect',
+          place: 'новый файл',
+          action: 'добавить стили',
+          code: '.select { color: red; }',
+        },
+      ],
+      operations: [
+        { op: 'write', path: component, content: 'export const CustomSelect = () => null;\n' },
+        { op: 'write', path: css, content: '.select { color: red; }\n' },
+      ],
+    });
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [], read: [], missing: [] }),
+      plan: () => ({ text }),
+    });
+
+    const result = await buildPlan({
+      task: `Замени стандартный <select> в файле ${ask} на кастомный. Сейчас такого компонента нет, поэтому создай новый.`,
+      source: sourceOf([page(ask)]),
+      inventory: `- ${ask}`,
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.steps).toHaveLength(2);
+    expect(result.instructions.operations).toHaveLength(2);
+    expect(result.missing.join('\n')).not.toContain('невыбранного');
+    expect(result.missing.join('\n')).not.toContain('путь, которого нет');
+    expect(result.diffs.every((diff) => diff.added)).toBe(true);
+  });
+
+  it('write в невыбранный путь отбрасывается с причиной', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: () => ({
+        text: createPlan({ file: 'src/invented.ts', op: 'write', stepFile: 'a.ts' }),
+      }),
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toEqual([]);
+    expect(result.missing.join('\n')).toContain('невыбранного файла');
+  });
+
+  it('patch для нового файла не принимается: нужна операция write', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [], read: [], missing: [] }),
+      plan: () => ({ text: createPlan({ file: NEW, op: 'patch' }) }),
+    });
+
+    const result = await buildPlan({
+      task: `Добавь компонент ${NEW}`,
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toEqual([]);
+    expect(result.missing.join('\n')).toContain('для нового файла нужна операция write');
+  });
+
+  it('абсолютный путь отбрасывается до записи', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: () => ({ text: createPlan({ file: 'C:/tmp/x.ts', op: 'write', stepFile: 'a.ts' }) }),
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toEqual([]);
+    expect(result.missing.join('\n')).toContain('абсолютный путь');
+  });
+});

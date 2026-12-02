@@ -1,10 +1,11 @@
 import { z } from 'zod';
+import { resolveInside } from '@cognidoc/apply';
 import type { RagConfig } from '../config';
 import type { CorpusSource } from '../corpus/load';
 import type { CorpusPage } from '../corpus/types';
-import { extractJson } from '../json';
 import type { Llm } from '../llm';
 import { lexicalScores } from '../retrieve/lexical';
+import { parseLenientJson } from './lenient';
 
 /**
  * Отбор файлов под задачу правки.
@@ -23,6 +24,13 @@ import { lexicalScores } from '../retrieve/lexical';
 const selectSchema = z.object({
   /** Пути, которые придётся менять. Копируются из оглавления дословно. */
   edit: z.array(z.string()).max(12).default([]),
+  /**
+   * Новые файлы, которые правка создаёт.
+   *
+   * Их нет в оглавлении, поэтому исходника для них не существует: модель
+   * получает только путь и указание, что файл создаётся операцией `write`.
+   */
+  create: z.array(z.string()).max(8).default([]),
   /** Пути, которые нужно прочитать, чтобы понять контекст, но не менять. */
   read: z.array(z.string()).max(16).default([]),
   /** Чего не хватает, по мнению модели. Пишется в план, если правка не выйдет. */
@@ -34,16 +42,19 @@ export type FileSelection = z.infer<typeof selectSchema>;
 const SYSTEM = [
   'Ты готовишь правку проекта. Тебе дают задачу и оглавление: путь и назначение.',
   '',
-  'Верни JSON: {"edit":["путь"],"read":["путь"],"missing":["чего не хватает"]}',
+  'Верни JSON: {"edit":["путь"],"create":["путь"],"read":["путь"],"missing":["чего не хватает"]}',
   '',
   'Правила:',
   '- edit — файлы, которые придётся ИЗМЕНИТЬ. Копируй пути из оглавления дословно;',
   '  выдуманный путь отбросят, и правка ляжет не туда;',
+  '- create — НОВЫЕ файлы, которых в проекте ещё нет, но которые надо создать;',
+  '  путь относительный, от корня проекта, с расширением (например',
+  '  packages/app/src/components/Select.tsx). Не заноси сюда каталоги и пути с ..;',
   '- read — файлы, которые надо прочитать, чтобы понять, как устроено вокруг',
   '  (типы, конфиг, вызывающие). Не больше шестнадцати: контекст конечен;',
   '- не бери тесты, lock-файлы и конфиги сборки, если задача прямо их не касается;',
-  '- если по оглавлению не видно, где это менять, — оставь edit пустым и напиши',
-  '  в missing, каких частей не хватает. Это честнее, чем угадать.',
+  '- если по оглавлению не видно, где это менять, — оставь edit и create пустыми',
+  '  и напиши в missing, каких частей не хватает. Это честнее, чем угадать.',
 ].join('\n');
 
 /** Оглавление: путь и назначение, без текста. Оно и так большое. */
@@ -63,6 +74,9 @@ const MAX_EDIT = 12;
 /** Пределы чтения и нехватки — из той же схемы, чтобы контракт не разъезжался. */
 const MAX_READ = 16;
 const MAX_MISSING = 8;
+
+/** Новых файлов за один план: столько же, сколько разрешает схема отбора. */
+const MAX_CREATE = 8;
 
 /**
  * Путь в тексте задачи.
@@ -90,6 +104,53 @@ function normalise(raw: string): string {
 }
 
 export type ExplicitResolution = { path: string } | { reason: string };
+
+/** Причина, по которой путь не нашёлся в корпусе: только она даёт шанс «создать». */
+const NOT_FOUND = 'нет такой страницы в корпусе';
+
+/** Есть ли в последнем сегменте расширение: признак файла, а не каталога. */
+function hasExtension(path: string): boolean {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+
+  return name.includes('.') && !name.startsWith('.') && !name.endsWith('.');
+}
+
+/**
+ * Новый файл: путь внутри проекта, которого ещё нет.
+ *
+ * Проверки те же, что при применении правки, и берутся из того же места
+ * (`resolveInside`), а не повторяются здесь: правило про `..`, абсолютные
+ * пути и служебные каталоги не должно существовать в двух редакциях.
+ * Дополнительно требуется каталог и расширение — по одному имени файл
+ * не создаётся, иначе `index.ts` создался бы в корне проекта.
+ */
+export function resolveNewPath(raw: string): ExplicitResolution {
+  const trimmed = raw.trim();
+
+  /**
+   * Абсолютный путь проверяется до нормализации: она снимает ведущий слэш,
+   * и `/etc/x.ts` превратился бы в безобидный `etc/x.ts`. Модель может писать
+   * и `C:\...`, поэтому диск проверяется отдельно.
+   */
+  if (/^[A-Za-z]:[\\/]/.test(trimmed) || /^[\\/]/.test(trimmed)) {
+    return { reason: `абсолютный путь запрещён: ${trimmed}` };
+  }
+
+  const path = normalise(trimmed);
+
+  if (path.length === 0) return { reason: 'путь пуст' };
+  if (!path.includes('/')) return { reason: 'нужен путь от корня проекта, а не имя файла' };
+  if (!hasExtension(path)) return { reason: 'путь не похож на файл: нет расширения' };
+
+  try {
+    // Корень здесь условный: проверяется форма пути, а не его существование.
+    resolveInside('.', path);
+  } catch (error) {
+    return { reason: error instanceof Error ? error.message : 'недопустимый путь' };
+  }
+
+  return { path };
+}
 
 /**
  * Явный путь из задачи → канонический путь корпуса.
@@ -123,17 +184,24 @@ export function resolveCorpusPath(raw: string, pages: CorpusPage[]): ExplicitRes
   const suffix = files.filter((page) => page.path.endsWith(`/${path}`));
 
   if (suffix.length === 1) return { path: suffix[0]!.path };
-  if (suffix.length === 0) return { reason: 'нет такой страницы в корпусе' };
+  if (suffix.length === 0) return { reason: NOT_FOUND };
 
   return { reason: `неоднозначно: подходит ${suffix.length} файла` };
 }
 
-/** Явные пути задачи, уже приведённые к корпусу, и причины отказов. */
+/**
+ * Явные пути задачи: существующие цели и новые файлы, и причины отказов.
+ *
+ * Новый файл принимается только тогда, когда в корпусе его нет вовсе.
+ * Неоднозначный хвост и голое имя остаются отказом: подставить похожий путь
+ * или создать второй `App.tsx` — одинаково неверно.
+ */
 export function explicitPaths(
   task: string,
   pages: CorpusPage[],
-): { edit: string[]; missing: string[] } {
+): { edit: string[]; create: string[]; missing: string[] } {
   const edit: string[] = [];
+  const create: string[] = [];
   const missing: string[] = [];
   const seen = new Set<string>();
   const tried = new Set<string>();
@@ -153,11 +221,27 @@ export function explicitPaths(
       continue;
     }
 
+    if (resolved.reason === NOT_FOUND) {
+      const created = resolveNewPath(raw);
+
+      if ('path' in created) {
+        if (!seen.has(created.path)) {
+          seen.add(created.path);
+          create.push(created.path);
+        }
+        continue;
+      }
+
+      missing.push(`явный путь «${raw}»: ${created.reason}`);
+      continue;
+    }
+
     missing.push(`явный путь «${raw}»: ${resolved.reason}`);
   }
 
   return {
     edit: edit.slice(0, MAX_EDIT),
+    create: create.slice(0, MAX_CREATE),
     missing: missing.slice(0, MAX_MISSING),
   };
 }
@@ -208,33 +292,75 @@ export async function selectFiles(params: {
       messages,
     });
 
-    const parsed = selectSchema.safeParse(extractJson(raw));
-    chosen = parsed.success ? parsed.data : { edit: [], read: [], missing: [] };
+    /**
+     * Разбор тот же, что у плана: ответ отбора тоже приходит от слабой модели
+     * со слитыми ключами и висячими запятыми. Пустой выбор из-за пунктуации
+     * терял бы целиком верный отбор.
+     */
+    const lenient = parseLenientJson(raw);
+    const parsed = 'value' in lenient ? selectSchema.safeParse(lenient.value) : undefined;
+    chosen =
+      parsed?.success === true ? parsed.data : { edit: [], create: [], read: [], missing: [] };
   } catch {
     // Сеть или формат: без модели остаются явные пути и лексика. Отказ отбора
     // не должен отменять планирование — это только уменьшит контекст.
-    chosen = { edit: [], read: [], missing: [] };
+    chosen = { edit: [], create: [], read: [], missing: [] };
   }
 
-  const clean = (paths: string[]): string[] => [
+  const cleanRead = (paths: string[]): string[] => [
     ...new Set(paths.map((path) => path.trim()).filter((path) => byPath.has(path))),
   ];
+
+  /**
+   * Выбор модели раскладывается на существующие цели и новые файлы.
+   *
+   * Слабая модель называет новый файл в `edit` — это тот же выбор, просто
+   * в чужом поле. Отбросить его значит потерять единственную верную цель
+   * правки; принять без проверки — позволить создать файл по выдуманному
+   * пути. Поэтому путь проверяется формой и уходит в свою категорию.
+   */
+  const route = (paths: string[]): { edit: string[]; create: string[] } => {
+    const edit: string[] = [];
+    const create: string[] = [];
+
+    for (const raw of paths) {
+      const path = normalise(raw);
+
+      if (path.length === 0) continue;
+
+      if (byPath.has(path)) {
+        edit.push(path);
+        continue;
+      }
+
+      const created = resolveNewPath(path);
+      if ('path' in created) create.push(created.path);
+    }
+
+    return { edit, create };
+  };
+
+  const routed = route([...chosen.edit, ...chosen.create]);
 
   /**
    * Явные пути идут первыми, поэтому лимит их не вытесняет: он отсекает
    * хвост, который модель добавила сверх названного человеком.
    */
-  const edit = [...new Set([...explicit.edit, ...clean(chosen.edit)])].slice(0, MAX_EDIT);
-  const read = clean(chosen.read)
+  const edit = [...new Set([...explicit.edit, ...routed.edit])].slice(0, MAX_EDIT);
+  const read = cleanRead(chosen.read)
     .filter((path) => !edit.includes(path))
     .slice(0, MAX_READ);
+  const create = [...new Set([...explicit.create, ...routed.create])]
+    .filter((path) => !edit.includes(path) && !read.includes(path))
+    .slice(0, MAX_CREATE);
 
   /**
    * Запасной вариант — только когда выбирать нечего. Если явный путь найден,
    * лексика его не заменяет и не разбавляет: задача называет конкретный файл.
    */
   return {
-    edit: edit.length > 0 ? edit : lexical.slice(0, params.config.planPages),
+    edit: edit.length > 0 || create.length > 0 ? edit : lexical.slice(0, params.config.planPages),
+    create,
     read,
     missing: [...chosen.missing, ...explicit.missing].slice(0, MAX_MISSING),
   };

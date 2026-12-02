@@ -67,11 +67,23 @@ describe('diff-пара одной правки', () => {
     expect(diff.after).toBe('export const a = 1;\n');
   });
 
-  it('пустой файл на диске тоже считается новым', () => {
+  it('пустой файл на диске — существующий, а не новый', () => {
     const root = project({ 'src/empty.ts': '' });
     const diff = diffOf(root, 'src/empty.ts', 'const a = 1;');
 
-    expect(diff.added).toBe(true);
+    // Пустой текст и отсутствие файла — разные состояния: если показывать
+    // пустой файл как создание, инструмент сочтёт, что перезаписывать нечего.
+    expect(diff.added).toBe(false);
+    expect(diff.before).toBe('');
+  });
+
+  it('не маскирует ошибку чтения под новый файл', () => {
+    const root = project({});
+    // Каталог вместо файла: это не «файла нет», и молча вернуть пустой текст
+    // значит показать создание поверх того, что существует.
+    mkdirSync(join(root, 'src', 'dir.ts'), { recursive: true });
+
+    expect(() => diffOf(root, 'src/dir.ts', 'x')).toThrow();
   });
 });
 
@@ -101,6 +113,24 @@ describe('diff по операциям', () => {
     const diffs = diffsOf(root, [{ op: 'write', path: 'src/a.ts' }]);
 
     expect(diffs[0]?.after).toBe('');
+  });
+
+  it('создание нового файла остаётся созданием и во второй операции', () => {
+    const root = project({});
+
+    const diffs = diffsOf(root, [
+      { op: 'write', path: 'src/new.ts', content: 'const a = 1;\n' },
+      { op: 'patch', path: 'src/new.ts', find: '1', replace: '2' },
+    ]);
+
+    expect(diffs).toHaveLength(2);
+    // Оба шага относятся к файлу, которого до плана не было: `added` — свойство
+    // файла, а не операции, иначе второй diff выглядел бы правкой существующего.
+    expect(diffs[0]?.added).toBe(true);
+    expect(diffs[1]?.added).toBe(true);
+    // Последовательное применение: вторая правка идёт по тексту первой.
+    expect(diffs[1]?.before).toBe('const a = 1;\n');
+    expect(diffs[1]?.after).toBe('const a = 2;\n');
   });
 });
 

@@ -20,7 +20,7 @@ export type PlanEvent =
   /** Что происходит прямо сейчас. Одна строка для индикатора. */
   | { type: 'stage'; stage: PlanStage; note: string }
   /** Какие файлы отобраны менять и читать. Показывает, что план не наугад. */
-  | { type: 'selection'; edit: string[]; read: string[]; missing: string[] }
+  | { type: 'selection'; edit: string[]; read: string[]; missing: string[]; create?: string[] }
   /** Что попало в контекст: видно, по каким исходникам составлен план. */
   | { type: 'reading'; path: string; chars: number; truncated: boolean }
   /** Сводка плана, дописанная моделью: первое, что читатель может оценить. */

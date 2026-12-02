@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { applyToText } from '@cognidoc/apply';
+import { applyToText, resolveInside } from '@cognidoc/apply';
 import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply';
 import type { RagConfig } from '../config';
 import { contextCharsOf } from '../config';
@@ -119,6 +119,7 @@ async function chooseFiles(params: PlanParams): Promise<FileSelection> {
 
   const edit = new Set(selection.edit);
   const read = new Set(selection.read);
+  const create = new Set(selection.create);
 
   while (selection.missing.length > 0) {
     const next = await selectFiles({
@@ -143,14 +144,26 @@ async function chooseFiles(params: PlanParams): Promise<FileSelection> {
         added = true;
       }
     }
+    for (const path of next.create) {
+      if (!create.has(path)) {
+        create.add(path);
+        added = true;
+      }
+    }
 
-    selection = { edit: [...edit], read: [...read], missing: next.missing };
+    selection = {
+      edit: [...edit],
+      create: [...create],
+      read: [...read],
+      missing: next.missing,
+    };
     if (selection.missing.length === 0 || !added) break;
   }
 
   params.emit?.({
     type: 'selection',
     edit: selection.edit,
+    create: selection.create,
     read: selection.read,
     missing: selection.missing,
   });
@@ -185,6 +198,21 @@ function requestText(params: PlanParams, missing: string[], material: string): s
 }
 
 /**
+ * Материал в один текст: исходники, блоки новых файлов, окружение.
+ *
+ * Новые файлы идут рядом с исходниками, а не в конце: модель читает материал
+ * сверху вниз и решает, что менять, по первым же блокам. Блоки маленькие,
+ * бюджета почти не занимают.
+ */
+function materialText(material: Material): string {
+  return [
+    ...material.files.map((file) => file.text),
+    ...material.creates,
+    ...material.context,
+  ].join('\n\n---\n\n');
+}
+
+/**
  * Путь в том же виде, в каком он записан в корпусе.
  *
  * Модель пишет `./src/x.ts`, `src\\x.ts` или `/src/x.ts` — всё это один файл,
@@ -200,8 +228,11 @@ function normalisePath(raw: string): string {
 }
 
 /** Пути, которые действительно есть в проекте: по ним сверяются шаги. */
-function knownPaths(source: CorpusSource): Set<string> {
-  return new Set(source.pages.map((page) => normalisePath(page.path)));
+function knownPaths(source: CorpusSource, creates: string[] = []): Set<string> {
+  return new Set([
+    ...source.pages.map((page) => normalisePath(page.path)),
+    ...creates.map((path) => normalisePath(path)),
+  ]);
 }
 
 /**
@@ -235,14 +266,18 @@ function realStep(step: PlanStep, known: Set<string>): { step?: PlanStep; proble
  * Операции, приведённые к реальности проекта.
  *
  * `patch` и `delete` работают с существующим файлом: если пути нет в корпусе,
- * правка не ляжет никуда. `write` — единственная форма, которой позволено
- * называть новый файл, поэтому она проходит всегда, кроме выхода за пределы
- * проекта: `../../etc/passwd` не станет файлом проекта от того, что модели
- * так показалось.
+ * правка не ляжет никуда. `write` может и создать файл, но только если путь
+ * выбран целью правки — новый файл из отбора или существующий файл проекта.
+ * Иначе `/tmp/x.ts` или `../../etc/passwd` становились бы файлом проекта
+ * от того, что модели так показалось.
+ *
+ * Куда путь ведёт, решает `resolveInside`: он же проверяет абсолютные пути,
+ * `..` и служебные каталоги при применении. Двух правил здесь быть не должно.
  */
 function realOperations(
   operations: Operation[],
   known: Set<string>,
+  projectDir: string,
 ): { operations: Operation[]; problems: string[] } {
   const problems: string[] = [];
   const kept: Operation[] = [];
@@ -253,15 +288,22 @@ function realOperations(
       continue;
     }
 
-    const file = normalisePath(operation.path);
-
-    if (file.length === 0 || file.split('/').includes('..')) {
-      problems.push(`операция ${operation.op} указывает путь вне проекта: ${operation.path}`);
+    try {
+      resolveInside(projectDir, operation.path);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      problems.push(`операция ${operation.op} отброшена: ${reason}`);
       continue;
     }
 
-    if (operation.op !== 'write' && !known.has(file)) {
-      problems.push(`${operation.op} для несуществующего файла ${operation.path} отброшен`);
+    const file = normalisePath(operation.path);
+
+    if (!known.has(file)) {
+      problems.push(
+        operation.op === 'write'
+          ? `write для невыбранного файла ${operation.path} отброшен: пути нет среди целей правки`
+          : `${operation.op} для несуществующего файла ${operation.path} отброшен`,
+      );
       continue;
     }
 
@@ -307,7 +349,7 @@ async function findAdditionalFiles(
       report,
     )
   ) {
-    return { edit: [], read: [], missing: [] };
+    return { edit: [], create: [], read: [], missing: [] };
   }
 
   const next = await selectFiles({
@@ -320,7 +362,53 @@ async function findAdditionalFiles(
   const edit = next.edit.filter((path) => !known.has(path));
   const read = next.read.filter((path) => !known.has(path) && !edit.includes(path));
 
-  return { edit, read, missing: next.missing };
+  // Новые файлы не закрывают нехватку исходников: их читать нечего.
+  return { edit, create: [], read, missing: next.missing };
+}
+
+/**
+ * Новые файлы, которые план создаёт сам.
+ *
+ * Отбор идёт до плана и имён новых файлов знать не может: задача говорит
+ * «создай новый компонент», а имя придумывает уже автор плана. Требовать,
+ * чтобы отбор угадал это имя заранее, значит никогда не дать создать файл —
+ * ровно это и случилось на задаче про `<select>`.
+ *
+ * Поэтому цель принимается из `write`, но только если она безопасна
+ * (`resolveInside`) и лежит в каталоге уже выбранного файла. Второе условие
+ * и есть защита от посторонних целей: `write` в чужой пакет или в корень
+ * проекта по-прежнему отбрасывается, а новый компонент рядом с правимым
+ * файлом — законная часть той же правки.
+ */
+function plannedCreates(
+  operations: Operation[],
+  known: Set<string>,
+  projectDir: string,
+  anchors: Set<string>,
+): string[] {
+  const dirs = [...anchors]
+    .map((path) => path.slice(0, path.lastIndexOf('/') + 1))
+    .filter((dir) => dir.length > 0);
+  const found: string[] = [];
+
+  for (const operation of operations) {
+    if (operation.op !== 'write') continue;
+
+    const file = normalisePath(operation.path);
+    if (known.has(file)) continue;
+
+    try {
+      resolveInside(projectDir, operation.path);
+    } catch {
+      continue;
+    }
+
+    if (!dirs.some((dir) => file.startsWith(dir))) continue;
+
+    found.push(file);
+  }
+
+  return found;
 }
 
 /**
@@ -330,7 +418,23 @@ async function findAdditionalFiles(
  * файлы существуют, и не должен — его дело форма ответа. Знание проекта есть
  * только здесь.
  */
-function absorb(draft: Draft, result: Attempt, known: Set<string>, notes: string[] = []): void {
+function absorb(
+  draft: Draft,
+  result: Attempt,
+  known: Set<string>,
+  projectDir: string,
+  anchors: Set<string>,
+  notes: string[] = [],
+): void {
+  /**
+   * Создаваемые файлы регистрируются до шагов: шаг и операция одной правки
+   * приходят вместе, и шаг нового файла не должен отбрасываться только
+   * потому, что операция разобрана ниже.
+   */
+  for (const path of plannedCreates(result.instructions.operations, known, projectDir, anchors)) {
+    known.add(path);
+  }
+
   for (const step of result.instructions.steps) {
     const checked = realStep(step, known);
 
@@ -350,7 +454,7 @@ function absorb(draft: Draft, result: Attempt, known: Set<string>, notes: string
     if (!duplicate) draft.steps.push(item);
   }
 
-  const checkedOps = realOperations(result.instructions.operations, known);
+  const checkedOps = realOperations(result.instructions.operations, known, projectDir);
 
   for (const operation of checkedOps.operations) {
     const duplicate = draft.operations.some((existing) => {
@@ -553,6 +657,7 @@ async function retryPerFile(
   missing: string[],
   stop: string,
   known: Set<string>,
+  anchors: Set<string>,
 ): Promise<void> {
   if (stop !== 'length' || files.length === 0) return;
 
@@ -571,6 +676,8 @@ async function retryPerFile(
       draft,
       result,
       known,
+      params.projectDir,
+      anchors,
       result.stop === 'length' ? [`${file.path}: ответ снова оборван по пределу вывода`] : [],
     );
   }
@@ -583,6 +690,7 @@ async function planChunked(
   chunk: Chunked,
   missing: string[],
   known: Set<string>,
+  anchors: Set<string>,
 ): Promise<void> {
   for (const fragment of chunk.fragments) {
     params.emit?.({
@@ -595,12 +703,19 @@ async function planChunked(
     const result = await callPlan(params, draft, content, known);
     const { operations, notes } = demoteWholeWrites(result.instructions.operations, fragment);
 
-    absorb(draft, { ...result, instructions: { ...result.instructions, operations } }, known, [
-      ...notes,
-      ...(result.stop === 'length'
-        ? [`${chunk.path}: ответ по части ${fragment.index + 1} оборван по пределу вывода`]
-        : []),
-    ]);
+    absorb(
+      draft,
+      { ...result, instructions: { ...result.instructions, operations } },
+      known,
+      params.projectDir,
+      anchors,
+      [
+        ...notes,
+        ...(result.stop === 'length'
+          ? [`${chunk.path}: ответ по части ${fragment.index + 1} оборван по пределу вывода`]
+          : []),
+      ],
+    );
   }
 }
 
@@ -639,6 +754,7 @@ function whyNoOperations(draft: Draft, material: Material, stop: string): string
 async function verifyPatches(
   operations: Operation[],
   projectDir: string,
+  creates: Set<string> = new Set(),
 ): Promise<{ operations: Operation[]; problems: string[] }> {
   const problems: string[] = [];
   const kept: Operation[] = [];
@@ -696,7 +812,11 @@ async function verifyPatches(
     const before = await textOf(operation.path);
 
     if (before === undefined) {
-      problems.push(`${operation.path}: файл не читается — правка участком отброшена`);
+      problems.push(
+        creates.has(normalisePath(operation.path))
+          ? `${operation.path}: файла ещё нет — для нового файла нужна операция write`
+          : `${operation.path}: файл не читается — правка участком отброшена`,
+      );
       continue;
     }
 
@@ -764,7 +884,7 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
   const material = renderMaterial(loaded.source, selection, budgetOf(params), params.config);
 
   const missing = [...selection.missing, ...loaded.missing, ...material.missing];
-  if (selection.edit.length === 0) {
+  if (selection.edit.length === 0 && selection.create.length === 0) {
     missing.push('по оглавлению не нашлось файла, который нужно менять');
   }
 
@@ -782,11 +902,7 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
   params.emit?.({ type: 'stage', stage: 'write', note: 'Пишу план: шаги, места, правки' });
 
   const draft = createDraft();
-  const content = requestText(
-    params,
-    missing,
-    [...material.files.map((file) => file.text), ...material.context].join('\n\n---\n\n'),
-  );
+  const content = requestText(params, missing, materialText(material));
 
   /**
    * Пути проекта — один раз на весь план.
@@ -794,10 +910,20 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
    * Сверяются и потоковые шаги, и итоговые: экран и `done` обязаны совпадать,
    * иначе шаг с выдуманным путём сначала покажется, а потом исчезнет.
    */
-  const known = knownPaths(params.source);
+  const known = knownPaths(params.source, selection.create);
+
+  /**
+   * Каталоги, рядом с которыми плану разрешено создавать файлы.
+   *
+   * Отбор знает только существующие цели; имя нового компонента придумывает
+   * план. Разрешение привязано к каталогу выбранного файла, а не к проекту
+   * целиком: новый компонент рядом с правимым — часть той же правки, а файл
+   * в чужом пакете — посторонняя цель.
+   */
+  const anchors = new Set(selection.edit.map((path) => normalisePath(path)));
 
   const first = await callPlan(params, draft, content, known);
-  absorb(draft, first, known);
+  absorb(draft, first, known, params.projectDir, anchors);
 
   const additional = await findAdditionalFiles(params, draft, selection);
   if (additional.edit.length > 0 || additional.read.length > 0) {
@@ -822,31 +948,34 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
     params.emit?.({
       type: 'selection',
       edit: [...selection.edit, ...additional.edit],
+      create: selection.create,
       read: [...selection.read, ...additional.read],
       missing,
     });
 
-    const retryContent = requestText(
-      params,
-      missing,
-      [...additionalMaterial.files.map((file) => file.text), ...additionalMaterial.context].join(
-        '\n\n---\n\n',
-      ),
-    );
+    const retryContent = requestText(params, missing, materialText(additionalMaterial));
     const retry = await callPlan(params, draft, retryContent, known);
     if (retry.instructions.summary.trim()) draft.summary = retry.instructions.summary;
-    absorb(draft, retry, known);
-    await retryPerFile(params, draft, additionalMaterial.files, missing, retry.stop, known);
+    absorb(draft, retry, known, params.projectDir, anchors);
+    await retryPerFile(
+      params,
+      draft,
+      additionalMaterial.files,
+      missing,
+      retry.stop,
+      known,
+      anchors,
+    );
 
     for (const chunk of additionalMaterial.chunked) {
-      await planChunked(params, draft, chunk, missing, known);
+      await planChunked(params, draft, chunk, missing, known, anchors);
     }
   }
 
-  await retryPerFile(params, draft, material.files, missing, first.stop, known);
+  await retryPerFile(params, draft, material.files, missing, first.stop, known, anchors);
 
   for (const chunk of material.chunked) {
-    await planChunked(params, draft, chunk, missing, known);
+    await planChunked(params, draft, chunk, missing, known, anchors);
   }
 
   /**
@@ -858,7 +987,7 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
    * превращается в удвоенный расход без шанса на другой ответ.
    */
   if (draft.steps.length === 0 && draft.operations.length === 0) {
-    await repairEmptyPlan(params, draft, known, missing, content);
+    await repairEmptyPlan(params, draft, known, anchors, missing, content);
   }
 
   const instructions: Instructions = {
@@ -869,7 +998,13 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
   };
 
   const filled = withFallbackSteps(instructions);
-  const verified = await verifyPatches(filled.operations, params.projectDir);
+  /**
+   * Всё, что есть в `known`, но отсутствует в корпусе, — создаваемые файлы.
+   * Их два вида: выбранные отбором и предложенные самим планом.
+   */
+  const corpus = new Set(params.source.pages.map((page) => normalisePath(page.path)));
+  const created = new Set([...known].filter((path) => !corpus.has(path)));
+  const verified = await verifyPatches(filled.operations, params.projectDir, created);
   const finalInstructions: Instructions = { ...filled, operations: verified.operations };
 
   /**
@@ -960,6 +1095,7 @@ async function repairEmptyPlan(
   params: PlanParams,
   draft: Draft,
   known: Set<string>,
+  anchors: Set<string>,
   missing: string[],
   content: string,
 ): Promise<void> {
@@ -990,5 +1126,5 @@ async function repairEmptyPlan(
   );
 
   if (repair.instructions.summary.trim()) draft.summary = repair.instructions.summary;
-  absorb(draft, repair, known);
+  absorb(draft, repair, known, params.projectDir, anchors);
 }

@@ -54,6 +54,14 @@ export type Material = {
   context: string[];
   /** Файлы, каждый фрагмент которых требует своего вызова. */
   chunked: Chunked[];
+  /**
+   * Новые файлы: исходника нет, есть только путь и назначение.
+   *
+   * Отдельно от `files`, потому что читать и повторять по файлу здесь нечего.
+   * Модель обязана увидеть, что цель существует, иначе она либо не станет
+   * создавать файл, либо придумает для него путь заново.
+   */
+  creates: string[];
   /** Чего не хватило: причина, а не факт молчания. */
   missing: string[];
 };
@@ -89,6 +97,21 @@ function chunkOf(page: CorpusPage, size: number, overlap: number): Chunked {
     description: descriptionOf(page),
     fragments: all,
   };
+}
+
+/**
+ * Новый файл в материале.
+ *
+ * Без исходника, но с явным разрешением: иначе модель видит путь в задаче,
+ * не находит его в оглавлении и либо молчит, либо пытается править участком
+ * файл, которого нет.
+ */
+export function renderNewFile(path: string): string {
+  return [
+    `### ${path}`,
+    'НОВЫЙ ФАЙЛ: в проекте его пока нет, исходника тоже.',
+    'Чтобы создать его, нужна операция write с полным содержимым файла.',
+  ].join('\n');
 }
 
 /** Текст одного фрагмента: описание роли плюс сам участок с границами. */
@@ -138,6 +161,12 @@ export function renderMaterial(
   const chunked: Chunked[] = [];
   const missing: string[] = [];
 
+  /**
+   * Новые цели — отдельными блоками: у них нет ни текста, ни доли бюджета.
+   * Путь, уже найденный в корпусе, сюда не попадает: это обычная правка.
+   */
+  const creates = selection.create.filter((path) => !byPath.has(path)).map(renderNewFile);
+
   edit.forEach((page, index) => {
     const raw = page.raw ?? '';
     const description = descriptionOf(page);
@@ -162,5 +191,5 @@ export function renderMaterial(
     );
   }
 
-  return { files, context, chunked, missing };
+  return { files, context, chunked, creates, missing };
 }

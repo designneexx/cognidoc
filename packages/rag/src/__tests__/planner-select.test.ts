@@ -3,7 +3,7 @@ import type { RagConfig } from '../config';
 import type { CorpusPage, CorpusSource } from '../corpus/types';
 import type { CompleteParams, CompleteResult, Llm } from '../llm';
 import { renderMaterial } from '../planner/render';
-import { explicitPaths, resolveCorpusPath, selectFiles } from '../planner/select';
+import { explicitPaths, resolveCorpusPath, resolveNewPath, selectFiles } from '../planner/select';
 
 /**
  * Отбор файлов проверяется на том, ради чего его переписывали: путь, названный
@@ -145,15 +145,16 @@ describe('выбор файлов с явным путём', () => {
     expect(result.edit).toEqual([APP]);
   });
 
-  it('не добавляет путь вне корпуса и сообщает причину', async () => {
+  it('не добавляет путь вне проекта и сообщает причину', async () => {
     const result = await selectFiles({
-      task: 'поправь src/missing-file.tsx',
+      task: 'поправь ../missing-file.tsx',
       source: sourceOf(PAGES),
       llm: selector(() => EMPTY),
       config: config(),
     });
 
-    expect(result.edit).not.toContain('src/missing-file.tsx');
+    expect(result.edit).not.toContain('../missing-file.tsx');
+    expect(result.create).not.toContain('../missing-file.tsx');
     expect(result.missing.join(' ')).toContain('missing-file.tsx');
   });
 
@@ -223,5 +224,86 @@ describe('explicitPaths отдельно', () => {
     const found = explicitPaths('сначала packages/a/src/x.ts, потом web-docs/src/App.tsx', PAGES);
 
     expect(found.edit).toEqual(['packages/a/src/x.ts', APP]);
+  });
+});
+
+describe('новые файлы в отборе', () => {
+  const NEW = 'packages/web-docs/src/components/CustomSelect.tsx';
+
+  it('явный путь, которого нет в корпусе, становится целью создания', () => {
+    const found = explicitPaths(`Замени select в ${NEW} на кастомный`, PAGES);
+
+    expect(found.edit).toEqual([]);
+    expect(found.create).toEqual([NEW]);
+    expect(found.missing).toEqual([]);
+  });
+
+  it('неоднозначный хвост не превращается в новый файл', () => {
+    // `apps/a/src/x.ts` и `packages/a/src/x.ts` оканчиваются одинаково:
+    // подставить один из них или создать третий — одинаково неверно.
+    const found = explicitPaths('правка в a/src/x.ts', PAGES);
+
+    expect(found.create).toEqual([]);
+    expect(found.missing[0]).toContain('неоднозначно');
+  });
+
+  it('модель может назвать новый файл в create', async () => {
+    const selection = await selectFiles({
+      task: 'добавь компонент',
+      source: sourceOf(PAGES),
+      llm: selector(() => JSON.stringify({ create: [NEW] })),
+      config: config(),
+    });
+
+    expect(selection.create).toEqual([NEW]);
+    expect(selection.edit).toEqual([]);
+  });
+
+  it('новый путь, названный моделью в edit, не теряется', async () => {
+    const selection = await selectFiles({
+      task: 'добавь компонент',
+      source: sourceOf(PAGES),
+      llm: selector(() => JSON.stringify({ edit: [NEW] })),
+      config: config(),
+    });
+
+    expect(selection.edit).toEqual([]);
+    expect(selection.create).toEqual([NEW]);
+  });
+
+  it('существующий путь в create остаётся обычной правкой', async () => {
+    const selection = await selectFiles({
+      task: 'правка',
+      source: sourceOf(PAGES),
+      llm: selector(() => JSON.stringify({ create: [APP] })),
+      config: config(),
+    });
+
+    expect(selection.edit).toEqual([APP]);
+    expect(selection.create).toEqual([]);
+  });
+
+  it('новый файл доходит до материала без исходника', async () => {
+    const selection = await selectFiles({
+      task: 'добавь компонент',
+      source: sourceOf(PAGES),
+      llm: selector(() => JSON.stringify({ create: [NEW] })),
+      config: config(),
+    });
+
+    const material = renderMaterial(sourceOf(PAGES), selection, 20_000, config());
+
+    expect(material.creates.join('\n')).toContain(NEW);
+    expect(material.creates.join('\n')).toContain('НОВЫЙ ФАЙЛ');
+    // Исходника у нового файла нет и быть не может.
+    expect(material.files.some((file) => file.path === NEW)).toBe(false);
+  });
+
+  it('отказывает абсолютным путям, выходам за корень и именам без пути', () => {
+    for (const raw of ['C:\\tmp\\x.ts', '/etc/x.ts', 'src/../../x.ts', 'App.tsx']) {
+      const resolved = resolveNewPath(raw);
+
+      expect('reason' in resolved).toBe(true);
+    }
   });
 });

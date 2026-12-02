@@ -61,12 +61,35 @@ export function languageOf(path: string): string {
   return known[ext] ?? 'plaintext';
 }
 
-function readCurrent(projectDir: string, relPath: string): string {
+/**
+ * Снимок файла на диске.
+ *
+ * Отсутствие файла и пустой файл — разные состояния, и разница не косметическая:
+ * по ней решается, что показать как создание. Прежняя реализация ловила любую
+ * ошибку чтения и возвращала пустой текст, поэтому файл без прав, каталог
+ * вместо файла и битая ссылка выглядели как «файла нет» — план молча показывал
+ * создание поверх существующего.
+ *
+ * Поэтому отсутствием считается только `ENOENT`. Всё остальное — ошибка,
+ * и она уходит наверх, а не растворяется в пустой строке.
+ */
+type Snapshot = { exists: boolean; text: string };
+
+function isMissing(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'ENOENT'
+  );
+}
+
+function snapshotOf(projectDir: string, relPath: string): Snapshot {
   try {
-    return readFileSync(join(projectDir, relPath), 'utf8');
-  } catch {
-    // Файла нет: операция его создаёт. Пустой текст — правильный ответ.
-    return '';
+    return { exists: true, text: readFileSync(join(projectDir, relPath), 'utf8') };
+  } catch (error) {
+    if (isMissing(error)) return { exists: false, text: '' };
+    throw error;
   }
 }
 
@@ -78,13 +101,13 @@ function readCurrent(projectDir: string, relPath: string): string {
  * корпусом показало бы правку, которой нет.
  */
 export function diffOf(projectDir: string, path: string, newText: string): FileDiff {
-  const before = readCurrent(projectDir, path);
+  const snapshot = snapshotOf(projectDir, path);
 
   return {
     path,
-    before,
+    before: snapshot.text,
     after: newText,
-    added: before.length === 0,
+    added: !snapshot.exists,
   };
 }
 
@@ -100,11 +123,30 @@ export function diffsOf(
   projectDir: string,
   operations: { op: string; path?: string; content?: string; find?: string; replace?: string }[],
 ): FileDiff[] {
+  const snapshots = new Map<string, Snapshot>();
   const current = new Map<string, string>();
   const diffs: FileDiff[] = [];
 
+  /**
+   * Состояние файла до всех операций.
+   *
+   * `added` — свойство файла, а не шага: после `write`, создавшего файл,
+   * следующий `patch` не делает его «существовавшим». Снимок берётся один раз
+   * при первом обращении и больше не обновляется, а текст для сравнения
+   * берётся из `current` — он живёт последовательно.
+   */
+  const initial = (path: string): Snapshot => {
+    if (!snapshots.has(path)) {
+      const snapshot = snapshotOf(projectDir, path);
+      snapshots.set(path, snapshot);
+      current.set(path, snapshot.text);
+    }
+
+    return snapshots.get(path)!;
+  };
+
   const textOf = (path: string): string => {
-    if (!current.has(path)) current.set(path, readCurrent(projectDir, path));
+    initial(path);
 
     return current.get(path) ?? '';
   };
@@ -117,7 +159,12 @@ export function diffsOf(
       const after = operation.content ?? '';
 
       current.set(operation.path, after);
-      diffs.push({ path: operation.path, before, after, added: before.length === 0 });
+      diffs.push({
+        path: operation.path,
+        before,
+        after,
+        added: !initial(operation.path).exists,
+      });
       continue;
     }
 
@@ -134,7 +181,12 @@ export function diffsOf(
     if (!patched.ok) continue;
 
     current.set(operation.path, patched.text);
-    diffs.push({ path: operation.path, before, after: patched.text, added: false });
+    diffs.push({
+      path: operation.path,
+      before,
+      after: patched.text,
+      added: !initial(operation.path).exists,
+    });
   }
 
   return diffs;
