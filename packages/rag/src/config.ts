@@ -164,7 +164,7 @@ export function loadRagConfig(settings: RagSettings = {}): RagConfig {
   const fast = env('LLM_MODEL_FAST') ?? env('OPENAI_MODEL') ?? FALLBACK_MODEL;
   const heavy = env('LLM_MODEL_HEAVY') ?? fast;
   const models = settings.models ?? {};
-  const contextTokens = intEnv('RAG_CONTEXT_TOKENS', 32_000);
+  const contextTokens = pick(settings.contextTokens, intEnv('RAG_CONTEXT_TOKENS', 32_000));
 
   return {
     apiKey: env('OPEN_AI_API_KEY') ?? env('OPENAI_API_KEY') ?? '',

@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
-import type { ProcLine, Process } from '../ask/turn';
+import { FILE_MARKS, fileLabel, toneOf } from '../ask/fileStatus';
+import type { ProcLine, Process, ReadMark } from '../ask/turn';
 import { findPage, routeOf } from '../docs/doc';
 
 /**
@@ -26,14 +27,26 @@ function thousands(value: number): string {
   return value >= 1000 ? `${Math.round(value / 100) / 10} тыс.` : String(value);
 }
 
-function PathChips({ paths }: { paths: readonly string[] }) {
+function PathChips({ paths, files }: { paths: readonly string[]; files?: readonly ReadMark[] }) {
+  const marks = new Map((files ?? []).map((file) => [file.path, file]));
+
   return (
     <span className="proc__paths">
-      {paths.map((path) => (
-        <Link key={path} to={routeOf(path)} className="proc__path" title={path}>
-          {findPage(path)?.name ?? path}
-        </Link>
-      ))}
+      {paths.map((path) => {
+        const mark = marks.get(path);
+
+        return (
+          <Link
+            key={path}
+            to={routeOf(path)}
+            className={`proc__path${mark ? ` proc__path--${toneOf(mark)}` : ''}`}
+            title={mark ? fileLabel(mark.status, mark.content) : path}
+          >
+            {findPage(path)?.name ?? path}
+            {mark ? <span className="proc__path-mark">{FILE_MARKS[mark.status]}</span> : null}
+          </Link>
+        );
+      })}
     </span>
   );
 }
@@ -79,23 +92,46 @@ function Line({ line }: { line: ProcLine }) {
   }
 
   if (line.kind === 'reading') {
-    const broken = line.unavailable;
+    /**
+     * Файл как «прочитанный» и как «недоступный» одновременно показывать
+     * нельзя: это разные состояния одного пути, и раньше они стояли рядом —
+     * в чипах и в строке «исходник недоступен».
+     */
+    const files = line.files ?? [];
+    const marked = files.length > 0;
+    const missing = files.filter((file) => file.status === 'missing');
+    const shown = marked
+      ? files.filter((file) => file.status !== 'missing').map((file) => file.path)
+      : line.paths.slice(0, 8);
+    const broken = marked ? missing.map((file) => file.path) : line.unavailable;
+    const full = files.filter(
+      (file) => file.content === 'full' && file.status !== 'missing',
+    ).length;
+    const chunked = files.filter((file) => file.content === 'chunks').length;
+    const cut = files.filter((file) => file.content === 'partial').length;
+    const editable = files.filter((file) => file.status === 'edit').length;
+    const legend = [
+      full > 0 ? `целиком ${full}` : '',
+      chunked > 0 ? `по частям ${chunked}` : '',
+      cut > 0 ? `обрезано ${cut}` : '',
+      editable > 0 ? `изменяемо ${editable}` : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
 
     return (
       <div className={`proc__line${broken.length > 0 ? ' proc__line--alert' : ''}`}>
         <span className="proc__mark">{MARKS.reading}</span>
         <span className="proc__note">
-          Читаю {line.paths.length} {line.paths.length === 1 ? 'единицу' : 'единиц'}
+          Читаю {shown.length} {shown.length === 1 ? 'единицу' : 'единиц'}
           <span className="proc__meta"> · {thousands(line.chars)} знаков</span>
+          {marked && legend ? <span className="proc__meta"> · {legend}</span> : null}
           {broken.length > 0 ? (
-            <span className="proc__meta">
-              {' '}
-              · исходник недоступен: {broken.join(', ')}
-            </span>
+            <span className="proc__meta"> · исходник недоступен: {broken.join(', ')}</span>
           ) : null}
         </span>
         <span />
-        <PathChips paths={line.paths.slice(0, 8)} />
+        {shown.length > 0 ? <PathChips paths={shown} files={marked ? files : undefined} /> : null}
       </div>
     );
   }

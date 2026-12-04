@@ -1,4 +1,4 @@
-import type { PlanResult, PlanStep } from './api';
+import type { FileContent, FileReport, FileStatus, PlanResult, PlanStep } from './api';
 
 /**
  * Типы того, что видит читатель в диалоге.
@@ -10,11 +10,29 @@ import type { PlanResult, PlanStep } from './api';
  * инициализации модулей от такого соседства зависит молча.
  */
 
+export type ReadMark = {
+  path: string;
+  status: FileStatus;
+  content: FileContent;
+  editable: boolean;
+};
+
 export type ProcLine =
   | { kind: 'stage'; note: string; done: boolean }
   | { kind: 'search'; query: string; scanned: number; hits: import('./chat').Hit[] }
   | { kind: 'missing'; round: number; items: import('./chat').MissingItem[] }
-  | { kind: 'reading'; paths: string[]; chars: number; unavailable: string[] }
+  | {
+      kind: 'reading';
+      paths: string[];
+      chars: number;
+      unavailable: string[];
+      /**
+       * Состояние по каждому файлу: прочитан, частями, недоступен, новый.
+       * Необязательно: старые события разговора приходят без него, и строка
+       * всё равно должна отрисоваться.
+       */
+      files?: ReadMark[];
+    }
   | { kind: 'shape'; note: string };
 
 export type Process = {
@@ -80,6 +98,8 @@ export type PlanDraft = {
   edit: string[];
   read: string[];
   missing: string[];
+  /** Состояние файлов по мере чтения: прочитан, частями, недоступен. */
+  files: FileReport[];
   writing: boolean;
 };
 

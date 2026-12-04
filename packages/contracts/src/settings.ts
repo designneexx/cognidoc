@@ -53,6 +53,14 @@ export type RagSettings = {
     generationTtlMs?: number;
   };
   maxPages?: number;
+  /**
+   * Окно контекста модели в токенах.
+   *
+   * Бюджет материала выводится из него. Значение по умолчанию (32 000)
+   * рассчитано на слабую модель; сильной оно занижает материал, и крупные
+   * файлы уходят фрагментами без необходимости.
+   */
+  contextTokens?: number;
   contextCharBudget?: number;
   fastContextChars?: number;
   maxRounds?: number;

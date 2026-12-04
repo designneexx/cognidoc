@@ -2,6 +2,7 @@ import type { RagConfig } from '../config';
 import type { CorpusSource } from '../corpus/load';
 import type { CorpusPage } from '../corpus/types';
 import { allocateByNeed } from '../retrieve/budget';
+import type { SentFile } from './files';
 import { fragmentHeader, splitSource, type Fragment } from './fragments';
 import type { FileSelection } from './select';
 
@@ -62,6 +63,15 @@ export type Material = {
    * создавать файл, либо придумает для него путь заново.
    */
   creates: string[];
+  /**
+   * Что фактически ушло модели по каждому файлу.
+   *
+   * Отдельно от `files`/`chunked`/`context`, потому что статус в интерфейсе
+   * строится по факту отправки, а не по решению отбора: крупный файл мог уйти
+   * фрагментами, а файл для чтения — сокращённым. `content` различает полный
+   * текст и часть, и это единственное место, где факт известен точно.
+   */
+  sent: SentFile[];
   /** Чего не хватило: причина, а не факт молчания. */
   missing: string[];
 };
@@ -181,12 +191,16 @@ export function renderMaterial(
   const context: string[] = [];
   const chunked: Chunked[] = [];
   const missing: string[] = [];
+  const sent: SentFile[] = [];
 
   /**
    * Новые цели — отдельными блоками: у них нет ни текста, ни доли бюджета.
    * Путь, уже найденный в корпусе, сюда не попадает: это обычная правка.
    */
   const creates = selection.create.filter((path) => !byPath.has(path)).map(renderNewFile);
+
+  /** Сколько знаков этого запроса реально занято. Считается по факту, не по резерву. */
+  let used = creates.reduce((sum, text) => sum + text.length, 0);
 
   edit.forEach((page, index) => {
     const raw = page.raw ?? '';
@@ -195,28 +209,69 @@ export function renderMaterial(
 
     // Влезает целиком — идёт в общий вызов как есть.
     if (raw.length + description.length <= share) {
-      files.push({ path: page.path, text: renderWhole(page, description) });
+      const text = renderWhole(page, description);
+
+      files.push({ path: page.path, text });
+      used += text.length;
+      sent.push({ path: page.path, content: 'full', chars: raw.length });
       return;
     }
 
     const size = Math.max(2_000, Math.min(config.planChunkChars, Math.max(share, 2_000)));
     const chunk = chunkOf(page, size, config.planOverlapLines);
     chunked.push(chunk);
+    /**
+     * Фрагменты уходят отдельными запросами — по ним пройдут ВСЕ части файла.
+     * Это `chunks`: покрытие полное, хотя в одном запросе видна часть.
+     * `partial` означал бы, что остального модель не увидит вовсе.
+     */
+    sent.push({ path: page.path, content: 'chunks', chars: raw.length });
   });
 
-  const readShare = Math.max(0, budget - limit) / Math.max(1, read.length);
+  /**
+   * Остаток бюджета отдаётся чтению по фактическому расходу.
+   *
+   * Прежде доля чтения считалась от резерва `budget - limit`, и если правки
+   * не занимали весь резерв (а крупные уходят в отдельные запросы и в этом
+   * вовсе не участвуют), свободные знаки пропадали. Файлы обрезались до
+   * равных долей, хотя места хватало на них целиком.
+   */
+  const readBudget = Math.max(0, budget - used);
+  const readLimits = allocateByNeed(
+    read.map((page) => (page.raw ?? '').length),
+    readBudget,
+  );
 
-  for (const page of read) {
-    context.push(
-      [
-        `### ${page.path}`,
-        'ТОЛЬКО ЧТЕНИЕ: правки сюда не применяются — это контекст, а не цель.',
-        `Назначение: ${page.summary}`,
-        '',
-        (page.raw ?? '').slice(0, Math.floor(readShare)),
-      ].join('\n'),
-    );
-  }
+  read.forEach((page, index) => {
+    const raw = page.raw ?? '';
+    const part = raw.slice(0, readLimits[index] ?? 0);
+    const cut = part.length < raw.length;
+    const block = [
+      `### ${page.path}`,
+      'ТОЛЬКО ЧТЕНИЕ: правки сюда не применяются — это контекст, а не цель.',
+      `Назначение: ${page.summary}`,
+    ];
 
-  return { files, context, chunked, creates, missing };
+    if (cut) {
+      /**
+       * Обрезка называется вслух. Иначе модель пишет «исходник не предоставлен»
+       * о файле, который существует и был выбран: она не отличает границу
+       * бюджета от отсутствия кода.
+       */
+      block.push(
+        `ПОКАЗАНО ЧАСТЬЮ: ${part.length} из ${raw.length} знаков. Файл доступен; ` +
+          'остальное не показано из-за бюджета, а не потому, что его нет.',
+      );
+    }
+
+    block.push('', part);
+    context.push(block.join('\n'));
+    sent.push({
+      path: page.path,
+      content: cut ? 'partial' : 'full',
+      chars: part.length,
+    });
+  });
+
+  return { files, context, chunked, creates, sent, missing };
 }

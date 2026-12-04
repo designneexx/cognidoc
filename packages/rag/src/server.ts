@@ -6,6 +6,7 @@ import type { ChatEvent } from './chat/events';
 import { log } from './logger';
 import { languageOf, type FileDiff } from './planner/diff';
 import type { PlanEvent } from './planner/events';
+import type { FileReport } from './planner/files';
 import type { PlanBuildResult } from './planner/plan';
 import { askRequestSchema, planRequestSchema } from './schemas/routing';
 import { createWiki } from './wiki';
@@ -39,6 +40,8 @@ export type PlanResponse = {
   diffs: FileDiff[];
   /** Чего не хватило при отборе: честная причина неполного плана. */
   missing: string[];
+  /** Состояние файлов: что прочитано, что частично, что недоступно. */
+  files: FileReport[];
 };
 
 function toPlanResponse(result: PlanBuildResult): PlanResponse {
@@ -54,6 +57,7 @@ function toPlanResponse(result: PlanBuildResult): PlanResponse {
     })),
     diffs: result.diffs.map((diff) => ({ ...diff, language: languageOf(diff.path) })),
     missing: result.missing,
+    files: result.files,
   };
 }
 

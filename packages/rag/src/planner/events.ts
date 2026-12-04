@@ -1,5 +1,7 @@
 import type { PlanStep } from '@cognidoc/apply';
+import type { SourceStatus } from '../corpus/types';
 import type { FileDiff } from './diff';
+import type { FileContent, FileReport, FileStatus } from './files';
 
 /**
  * События планировщика.
@@ -21,8 +23,25 @@ export type PlanEvent =
   | { type: 'stage'; stage: PlanStage; note: string }
   /** Какие файлы отобраны менять и читать. Показывает, что план не наугад. */
   | { type: 'selection'; edit: string[]; read: string[]; missing: string[]; create?: string[] }
-  /** Что попало в контекст: видно, по каким исходникам составлен план. */
-  | { type: 'reading'; path: string; chars: number; truncated: boolean }
+  /**
+   * Что попало в контекст: видно, по каким исходникам составлен план.
+   *
+   * `chars` — сколько знаков ушло, `truncated` — передан ли только фрагмент.
+   * `status` собирает право на изменение и факт чтения в одно слово для показа,
+   * `source` отделяет «файла нет» от «не читается». Поля добавлены поверх
+   * старых: клиент, который знает только `path/chars/truncated`, продолжает
+   * работать.
+   */
+  | {
+      type: 'reading';
+      path: string;
+      chars: number;
+      truncated: boolean;
+      status?: FileStatus;
+      content?: FileContent;
+      editable?: boolean;
+      source?: { state: SourceStatus; chars: number };
+    }
   /** Сводка плана, дописанная моделью: первое, что читатель может оценить. */
   | { type: 'summary'; text: string }
   /** Готовый шаг. Приходит по мере написания, в порядке плана. */
@@ -38,4 +57,6 @@ export type PlanPayload = {
   diffs: FileDiff[];
   /** Чего не хватило при отборе: честная причина неполного плана. */
   missing: string[];
+  /** Состояние файлов: прочитаны полностью, частями, недоступны, новые. */
+  files: FileReport[];
 };

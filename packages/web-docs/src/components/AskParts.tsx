@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
-import type { FileDiff, PlanResult, PlanStep } from '../ask/api';
+import type { FileDiff, FileReport, PlanResult, PlanStep } from '../ask/api';
+import { fileLabel, toneOf } from '../ask/fileStatus';
 import type { ChatTurn, PlanDraft } from '../ask/turn';
 import { findPage, routeOf } from '../docs/doc';
 import { AnswerSections } from './AnswerSections';
@@ -29,14 +30,13 @@ export type AskExamples = readonly string[];
 export const MODE_LABELS: Record<Mode, string> = {
   ask: 'Спроси Вики',
   plan: 'Планировщик правок',
-  askShort: 'Спроси Вики (коротко)'
+  askShort: 'Спроси Вики (коротко)',
 };
 
 export const MODE_PLACEHOLDERS: Record<Mode, string> = {
   ask: 'Вопрос о проекте',
   plan: 'Задача для планировщика',
-  askShort: 'Спроси Вики (коротко)'
-
+  askShort: 'Спроси Вики (коротко)',
 };
 
 /**
@@ -159,7 +159,9 @@ export function PlanDraftView({ draft }: { draft: PlanDraft }) {
         <p className="ask__pending">Составляю план…</p>
       ) : null}
 
-      {draft.edit.length > 0 || draft.read.length > 0 ? (
+      {draft.files.length > 0 ? (
+        <PlanFiles files={draft.files} />
+      ) : draft.edit.length > 0 || draft.read.length > 0 ? (
         <p className="plan__files">
           {draft.edit.length > 0 ? (
             <>
@@ -177,6 +179,9 @@ export function PlanDraftView({ draft }: { draft: PlanDraft }) {
       {draft.steps.length > 0 ? (
         <>
           <h3>Что менять</h3>
+          <p className="plan__preliminary">
+            Шаги предварительные: план ещё проверяется, итоговый набор может отличаться.
+          </p>
           <ol className="steps">
             {draft.steps.map((step) => (
               <StepCard key={`${step.order}-${step.file}`} step={step} diffs={[]} />
@@ -206,6 +211,78 @@ function Files({ paths }: { paths: readonly string[] }) {
   );
 }
 
+/** Файл со знаком состояния: прочитан, частями, изменяется, недоступен. */
+function FileChips({ files }: { files: readonly FileReport[] }) {
+  return (
+    <>
+      {files.map((file) => (
+        <code
+          key={file.path}
+          className={`plan__file plan__file--${toneOf(file)}`}
+          title={fileLabel(file.status, file.content)}
+        >
+          {file.path}
+          {file.content === 'partial' ? (
+            <span className="plan__file-mark"> · фрагмент</span>
+          ) : file.content === 'chunks' ? (
+            <span className="plan__file-mark"> · по частям</span>
+          ) : null}
+        </code>
+      ))}
+    </>
+  );
+}
+
+/**
+ * Состояние файлов плана.
+ *
+ * Цель правки и чтение — разные роли, поэтому списки раздельные: файл,
+ * прочитанный для контекста, не выглядит как изменяемый. Недоступные файлы
+ * не попадают ни в один из них — иначе один и тот же путь стоял бы и в
+ * «читаю», и в «недоступно».
+ */
+function PlanFiles({ files }: { files: readonly FileReport[] }) {
+  const editable = files.filter((file) => file.editable && file.status !== 'missing');
+  const context = files.filter((file) => !file.editable && file.status !== 'missing');
+  const missing = files.filter((file) => file.status === 'missing');
+  const chunked = files.filter((file) => file.content === 'chunks');
+  const cut = files.filter((file) => file.content === 'partial');
+
+  if (editable.length + context.length + missing.length === 0) return null;
+
+  return (
+    <>
+      <p className="plan__files">
+        {editable.length > 0 ? (
+          <>
+            Меняю: <FileChips files={editable} />
+          </>
+        ) : null}
+        {context.length > 0 ? (
+          <>
+            Читаю: <FileChips files={context} />
+          </>
+        ) : null}
+        {missing.length > 0 ? (
+          <>
+            Недоступно: <FileChips files={missing} />
+          </>
+        ) : null}
+      </p>
+      {chunked.length > 0 ? (
+        <p className="plan__note">
+          Крупные исходники прочитаны по частям: модели переданы все фрагменты.
+        </p>
+      ) : null}
+      {cut.length > 0 ? (
+        <p className="plan__note plan__note--warn">
+          Часть исходников показана фрагментами бюджета: правки по ним — по видимой части.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 /**
  * План правки: шаги с кодом и — если не вышло — причина.
  *
@@ -223,6 +300,8 @@ export function PlanView({ plan }: { plan: PlanResult }) {
           <MarkdownView markdown={plan.summary} />
         </p>
       ) : null}
+
+      {plan.files && plan.files.length > 0 ? <PlanFiles files={plan.files} /> : null}
 
       <h3>Что менять</h3>
 

@@ -86,6 +86,7 @@ export const ragSettingsSchema = z
       .strict()
       .optional(),
     maxPages: positiveInt.optional(),
+    contextTokens: positiveInt.optional(),
     contextCharBudget: positiveInt.optional(),
     fastContextChars: positiveInt.optional(),
     maxRounds: positiveInt.optional(),

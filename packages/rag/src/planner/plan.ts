@@ -5,12 +5,15 @@ import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply
 import type { RagConfig } from '../config';
 import { contextCharsOf } from '../config';
 import type { CorpusSource } from '../corpus/load';
+import { readSource } from '../corpus/source';
+import type { SourceStatus } from '../corpus/types';
 import type { Llm } from '../llm';
 import { CHARS_PER_TOKEN } from '../retrieve/budget';
 import { attempt, type Attempt } from './attempt';
 import { diffsOf, type FileDiff } from './diff';
 import type { PlanEmitter } from './events';
 import { withFallbackSteps } from './fallback';
+import { absenceClaims, reportsOf, statusOf, type FileContent, type FileReport } from './files';
 import { demoteWholeWrites } from './merge';
 import {
   renderChunkedNote,
@@ -65,6 +68,14 @@ export type PlanBuildResult = {
   /** Чего не хватило по мнению отбора: пишется в сводку плана. */
   missing: string[];
   truncated: string[];
+  /**
+   * Состояние каждого файла плана: что модель увидела и что разрешено менять.
+   *
+   * Интерфейс показывает по нему «Как получен ответ», и без этого списка
+   * приходилось угадывать: файл в строке «читаю» мог быть передан частями,
+   * а мог не прочитаться вовсе.
+   */
+  files: FileReport[];
 };
 
 export type PlanParams = {
@@ -275,7 +286,10 @@ function knownPaths(source: CorpusSource, creates: string[] = []): Set<string> {
  * правки. Шаг «измени rag/llm.ts» в задаче про фронтенд — тот же промах, что
  * и операция над ним, только руками; показывать его как часть плана нельзя.
  */
-function realStep(step: PlanStep, scope: PlanScope): { step?: PlanStep; problem?: string } {
+function realStep(
+  step: PlanStep,
+  scope: PlanScope,
+): { step?: PlanStep; problem?: string; promoted?: string } {
   const file = normalisePath(step.file);
 
   if (file.length === 0) {
@@ -284,9 +298,24 @@ function realStep(step: PlanStep, scope: PlanScope): { step?: PlanStep; problem?
 
   if (scope.allowed.has(file)) return { step: { ...step, file } };
 
+  /**
+   * Файл был выбран для чтения, но шаг называет его местом правки.
+   *
+   * Это не «файл просто лежит в контексте»: шаг — утверждение, что менять
+   * нужно здесь. Такой файл становится целью, но проверка полной записи
+   * остаётся: `write` по частично показанному файлу по-прежнему отклонится.
+   * Иначе план навсегда оставался бы контекстом без операций — ровно то,
+   * что случилось с `rag` в задаче про тултип.
+   */
   if (scope.read.has(file)) {
+    scope.allowed.add(file);
+    scope.anchors.add(file);
+    scope.read.delete(file);
+    scope.promote?.(file);
+
     return {
-      problem: `шаг «${step.title}» правит файл, выбранный только для чтения: ${file}`,
+      step: { ...step, file },
+      promoted: `${file}: назван шагом и был в контексте — добавлен в цели правки`,
     };
   }
 
@@ -339,6 +368,26 @@ function realOperations(
     const file = normalisePath(operation.path);
 
     if (scope.allowed.has(file)) {
+      /**
+       * Полная запись требует полного текста.
+       *
+       * Файл, показанный частями или обрезанный бюджетом, модель видела не
+       * целиком: `write` стёр бы невиданное. Правка участком остаётся —
+       * она опирается на видимый фрагмент, и это достаточное основание.
+       */
+      if (operation.op === 'write') {
+        const seen = scope.content.get(file);
+
+        if (seen !== 'full' && seen !== 'new') {
+          problems.push(
+            seen === 'missing'
+              ? `${file}: исходник недоступен — полная запись отброшена, нужна правка участком`
+              : `${file}: исходник передан не целиком — полная запись отброшена, нужна правка участком`,
+          );
+          continue;
+        }
+      }
+
       kept.push({ ...operation, path: file });
       continue;
     }
@@ -375,8 +424,25 @@ type PlanScope = {
   known: Set<string>;
   allowed: Set<string>;
   read: Set<string>;
+  /**
+   * Что модель реально увидела по каждому файлу.
+   *
+   * Нужно для права на полную запись: `write` требует полного текста. Передан
+   * частями — запись уничтожила бы невиданное, и разрешена только правка
+   * участком. Это не про то, можно ли трогать файл вообще, а про то, каким
+   * способом: `allowed` уже ответил на первый вопрос.
+   */
+  content: Map<string, FileContent>;
   projectDir: string;
   anchors: Set<string>;
+  /**
+   * Файл стал целью правки по ходу плана.
+   *
+   * Отчёт и интерфейс обязаны узнать об этом сразу: иначе файл окажется
+   * в шагах как место правки и в «Читаю» как контекст — то самое противоречие,
+   * ради которого статусы и вводились.
+   */
+  promote?: (path: string) => void;
 };
 
 /**
@@ -496,6 +562,8 @@ function absorb(draft: Draft, result: Attempt, scope: PlanScope, notes: string[]
   for (const path of plannedCreates(result.instructions.operations, scope)) {
     scope.known.add(path);
     scope.allowed.add(path);
+    // Новый файл модель создаёт сама: полный текст ей известен по построению.
+    scope.content.set(path, 'new');
   }
 
   for (const step of result.instructions.steps) {
@@ -504,6 +572,10 @@ function absorb(draft: Draft, result: Attempt, scope: PlanScope, notes: string[]
     if (!checked.step) {
       if (checked.problem) draft.notes.push(checked.problem);
       continue;
+    }
+
+    if (checked.promoted && !draft.notes.includes(checked.promoted)) {
+      draft.notes.push(checked.promoted);
     }
 
     const item = checked.step;
@@ -654,6 +726,10 @@ async function callPlan(
          */
         const checked = realStep(step, scope);
         if (!checked.step) return;
+
+        if (checked.promoted && !draft.notes.includes(checked.promoted)) {
+          draft.notes.push(checked.promoted);
+        }
 
         const key = `${checked.step.file}|${checked.step.order}|${checked.step.title}`;
         if (shown.has(key)) return;
@@ -904,14 +980,29 @@ async function verifyPatches(
   return { operations: kept, problems };
 }
 
+/**
+ * Прочитать выбранные исходники с диска.
+ *
+ * Чтение идёт через `readSource`: он различает «файла нет», «файл не читается»
+ * и «файл пуст». Прямой `readFile` смешивал их в одну причину, и статус файла
+ * в интерфейсе нельзя было бы построить честно.
+ *
+ * `unread` возвращается отдельно: по нему строится статус «недоступен», и он
+ * не должен смешиваться с обычной нехваткой материала.
+ */
 async function loadSelectedSources(
   projectDir: string,
   source: CorpusSource,
   selection: FileSelection,
-): Promise<{ source: CorpusSource; missing: string[] }> {
+): Promise<{
+  source: CorpusSource;
+  missing: string[];
+  unread: { path: string; source: SourceStatus }[];
+}> {
   const selected = new Set([...selection.edit, ...selection.read]);
   const root = resolve(projectDir);
   const missing: string[] = [];
+  const unread: { path: string; source: SourceStatus }[] = [];
   const pages = [];
 
   for (const page of source.pages) {
@@ -924,19 +1015,32 @@ async function loadSelectedSources(
     const rel = relative(root, absolute);
     if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
       missing.push(`${page.path}: путь выходит за пределы проекта`);
+      unread.push({ path: page.path, source: 'unreadable' });
       pages.push(page);
       continue;
     }
 
-    try {
-      pages.push({ ...page, raw: await readFile(absolute, 'utf8') });
-    } catch {
-      missing.push(`${page.path}: не удалось прочитать полный исходник с диска`);
+    /**
+     * Потолок снят: планировщик режет крупный файл сам, а diff считается по
+     * полному тексту. Обрезка здесь дала бы ложное «удалили весь хвост».
+     */
+    const read = readSource(root, page.path, new Map(), Number.MAX_SAFE_INTEGER);
+
+    if (read.status === 'missing' || read.status === 'unreadable') {
+      missing.push(
+        read.status === 'missing'
+          ? `${page.path}: файл не найден по корню проекта`
+          : `${page.path}: файл не читается`,
+      );
+      unread.push({ path: page.path, source: read.status });
       pages.push(page);
+      continue;
     }
+
+    pages.push({ ...page, raw: read.text, rawState: read.status });
   }
 
-  return { source: { ...source, pages }, missing };
+  return { source: { ...source, pages }, missing, unread };
 }
 
 export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
@@ -949,16 +1053,40 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
     missing.push('по оглавлению не нашлось файла, который нужно менять');
   }
 
-  for (const page of params.source.pages) {
-    if (!selection.edit.includes(page.path)) continue;
+  /**
+   * Состояние файлов накапливается по ходу плана.
+   *
+   * Один путь может встретиться дважды: сначала в отборе для чтения, затем
+   * в повторном отборе как цель правки. Показ обязан идти за фактом, поэтому
+   * карта хранит последнее состояние, а событие уходит на каждое изменение.
+   */
+  const reports = new Map<string, FileReport>();
 
-    params.emit?.({
-      type: 'reading',
-      path: page.path,
-      chars: (page.raw ?? '').length,
-      truncated: material.chunked.some((item) => item.path === page.path),
-    });
-  }
+  const emitReports = (list: FileReport[]): void => {
+    for (const report of list) {
+      reports.set(report.path, report);
+      params.emit?.({
+        type: 'reading',
+        path: report.path,
+        chars: report.chars,
+        truncated: report.content === 'partial',
+        status: report.status,
+        content: report.content,
+        editable: report.editable,
+        source: { state: report.source, chars: report.chars },
+      });
+    }
+  };
+
+  emitReports(
+    reportsOf({
+      edit: selection.edit,
+      read: selection.read,
+      create: selection.create,
+      sent: material.sent,
+      unread: loaded.unread,
+    }),
+  );
 
   params.emit?.({ type: 'stage', stage: 'write', note: 'Пишу план: шаги, места, правки' });
 
@@ -987,8 +1115,35 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
     known,
     allowed: new Set([...selection.edit, ...selection.create].map(normalisePath)),
     read: new Set(selection.read.map(normalisePath)),
+    content: new Map(),
     projectDir: params.projectDir,
     anchors: new Set(selection.edit.map(normalisePath)),
+  };
+
+  /**
+   * Карта содержимого синхронизируется с отчётами: полную запись можно
+   * разрешать только по факту, что файл был показан целиком.
+   */
+  const syncContent = (): void => {
+    for (const [path, report] of reports) scope.content.set(path, report.content);
+  };
+
+  syncContent();
+
+  /**
+   * Повышение файла из контекста в цели правки видно и в отчётах.
+   *
+   * Без этого шаг говорил бы «менять здесь», а панель показывала бы файл
+   * в «Читаю»: два состояния одного пути одновременно — то, что просили
+   * исключить. Событие уходит заново, и карта статусов в интерфейсе
+   * заменяет прежнюю запись.
+   */
+  scope.promote = (path: string): void => {
+    const report = reports.get(path);
+    if (!report) return;
+
+    emitReports([{ ...report, editable: true, status: statusOf(report.content, true) }]);
+    syncContent();
   };
 
   const content = requestText(params, missing, materialText(material), scope);
@@ -1031,6 +1186,17 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
       if (!scope.allowed.has(file)) scope.read.add(file);
     }
 
+    emitReports(
+      reportsOf({
+        edit: additional.edit,
+        read: additional.read,
+        create: [],
+        sent: additionalMaterial.sent,
+        unread: loadedAdditional.unread,
+      }),
+    );
+    syncContent();
+
     missing.push(...loadedAdditional.missing, ...additionalMaterial.missing);
     params.emit?.({
       type: 'selection',
@@ -1068,6 +1234,27 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
   if (draft.steps.length === 0 && draft.operations.length === 0) {
     await repairEmptyPlan(params, draft, scope, missing, content);
   }
+
+  /**
+   * «Исходник не предоставлен» о файле, который передан целиком, — не мнение,
+   * а ошибка. Факт известен коду, поэтому проверяется кодом: утверждение
+   * попадает в список нехватки, а не выдаётся за состояние проекта.
+   */
+  const provided = new Set(
+    [...reports.values()]
+      .filter((report) => report.content === 'full')
+      .map((report) => report.path),
+  );
+
+  draft.notes.push(
+    ...absenceClaims(
+      [
+        draft.summary,
+        ...draft.steps.flatMap((step) => [step.title, step.action, step.why, step.place]),
+      ],
+      provided,
+    ),
+  );
 
   const instructions: Instructions = {
     version: 1,
@@ -1132,6 +1319,7 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
       ...draft.dropped.map((item) => `${item.where}: ${item.reason}`),
     ],
     truncated: material.chunked.map((item) => item.path),
+    files: [...reports.values()],
   };
 }
 

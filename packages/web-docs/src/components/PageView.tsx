@@ -14,6 +14,7 @@ import {
   type DocPage,
 } from '../docs/doc';
 import { MarkdownView } from './MarkdownView';
+import { Tooltip } from './Tooltip';
 /**
  * Единственный шаблон страницы.
  *

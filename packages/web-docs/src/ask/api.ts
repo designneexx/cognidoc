@@ -62,6 +62,34 @@ export type FileDiff = {
   language?: string;
 };
 
+/**
+ * Состояние файла в плане правки.
+ *
+ * Два факта не смешиваются: что модель увидела и разрешено ли менять. Файл
+ * для чтения прочитан, но не изменяем; цель правки может быть передана
+ * частями. `status` — слово для показа, `content` — подробность рядом с ним.
+ */
+export type FileStatus = 'read' | 'partial' | 'edit' | 'missing' | 'create';
+
+/**
+ * Что модель увидела по файлу.
+ *
+ * `chunks` — все фрагменты переданы отдельными запросами, то есть файл
+ * прочитан целиком. `partial` — показана только часть, остального модель
+ * не увидит. Смешивать их нельзя: первое — нормальная работа с крупным
+ * файлом, второе — ограничение, о котором надо сказать честно.
+ */
+export type FileContent = 'full' | 'chunks' | 'partial' | 'missing' | 'new';
+
+export type FileReport = {
+  path: string;
+  status: FileStatus;
+  content: FileContent;
+  editable: boolean;
+  source?: 'ok' | 'empty' | 'missing' | 'unreadable' | 'capped';
+  chars?: number;
+};
+
 export type PlanResult = {
   id: string;
   url: string;
@@ -71,6 +99,8 @@ export type PlanResult = {
   diffs: FileDiff[];
   /** Чего не хватило при отборе: честная причина неполного плана. */
   missing: string[];
+  /** Состояние файлов: прочитаны полностью, частями, недоступны, новые. */
+  files?: FileReport[];
 };
 
 /**
@@ -82,8 +112,18 @@ export type PlanResult = {
  */
 export type PlanEvent =
   | { type: 'stage'; stage: 'select' | 'write' | 'diff'; note: string }
-  | { type: 'selection'; edit: string[]; read: string[]; missing: string[] }
-  | { type: 'reading'; path: string; chars: number; truncated: boolean }
+  | { type: 'selection'; edit: string[]; read: string[]; missing: string[]; create?: string[] }
+  | {
+      type: 'reading';
+      path: string;
+      chars: number;
+      truncated: boolean;
+      /** Слово для показа и подробность: старое поле `truncated` остаётся. */
+      status?: FileStatus;
+      content?: FileContent;
+      editable?: boolean;
+      source?: { state: string; chars: number };
+    }
   | { type: 'summary'; text: string }
   | { type: 'step'; step: PlanStep }
   | { type: 'done'; id: string; url: string; plan: Omit<PlanResult, 'id' | 'url'> }

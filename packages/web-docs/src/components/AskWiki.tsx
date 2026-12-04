@@ -35,11 +35,21 @@ function pushLine(process: Process, line: ProcLine): Process {
   const last = process.lines.at(-1);
 
   if (line.kind === 'reading' && last?.kind === 'reading') {
+    const files = [...(last.files ?? [])];
+
+    for (const file of line.files ?? []) {
+      const at = files.findIndex((item) => item.path === file.path);
+
+      if (at === -1) files.push(file);
+      else files[at] = file;
+    }
+
     const merged: ProcLine = {
       kind: 'reading',
       paths: [...new Set([...last.paths, ...line.paths])],
       chars: last.chars + line.chars,
       unavailable: [...new Set([...last.unavailable, ...line.unavailable])],
+      ...(files.length > 0 ? { files } : {}),
     };
 
     return { ...process, lines: [...process.lines.slice(0, -1), merged] };
@@ -86,7 +96,9 @@ export function AskWiki() {
           'suggestions' in data &&
           Array.isArray(data.suggestions)
         ) {
-          setSuggestions(data.suggestions.filter((item): item is string => typeof item === 'string'));
+          setSuggestions(
+            data.suggestions.filter((item): item is string => typeof item === 'string'),
+          );
         }
       })
       .catch(() => undefined);
@@ -273,7 +285,7 @@ export function AskWiki() {
           edges: event.edges,
           roots: event.roots,
           truncated: event.truncated,
-          explanation: event.explanation
+          explanation: event.explanation,
         };
         flushPipeline();
         return;
@@ -356,7 +368,13 @@ export function AskWiki() {
       }
     };
 
-    return runChat(question, history, handle, controller.signal, mode === 'askShort' ? 'short' : 'full')
+    return runChat(
+      question,
+      history,
+      handle,
+      controller.signal,
+      mode === 'askShort' ? 'short' : 'full',
+    )
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
         text = text || `⚠️ ${message}`;
@@ -390,6 +408,7 @@ export function AskWiki() {
       edit: [],
       read: [],
       missing: [],
+      files: [],
       writing: true,
     };
 
@@ -402,6 +421,7 @@ export function AskWiki() {
           edit: [...draft.edit],
           read: [...draft.read],
           missing: [...draft.missing],
+          files: [...draft.files],
         },
         process,
       }));
@@ -431,15 +451,31 @@ export function AskWiki() {
           flush();
           return;
 
-        case 'reading':
+        case 'reading': {
+          /**
+           * Статус приходит с сервера; старые события без него трактуются как
+           * «прочитан», а обрезка — как «частями». Одно поле `truncated` для
+           * показа мало: файл мог быть целью правки, а мог быть недоступен.
+           */
+          const status = event.status ?? (event.truncated ? 'partial' : 'read');
+          const content = event.content ?? (event.truncated ? 'partial' : 'full');
+          const editable = event.editable ?? false;
+          const report = { path: event.path, status, content, editable } as const;
+
           process = pushLine(process, {
             kind: 'reading',
             paths: [event.path],
             chars: event.chars,
-            unavailable: [],
+            unavailable: status === 'missing' ? [event.path] : [],
+            files: [report],
           });
+          draft = {
+            ...draft,
+            files: [...draft.files.filter((item) => item.path !== event.path), report],
+          };
           flush();
           return;
+        }
 
         case 'summary':
           draft = { ...draft, summary: event.text };
@@ -549,7 +585,6 @@ export function AskWiki() {
   return (
     <section className="ask">
       <h1>{MODE_LABELS[mode]}</h1>
-
       <label htmlFor="ask-mode">Режим:</label>{' '}
       <CustomSelect
         id="ask-mode"
@@ -564,11 +599,14 @@ export function AskWiki() {
           { value: 'askShort', label: 'Спроси Вики (коротко)' },
         ]}
       />
-
       {messages.length === 0 ? (
-        <Intro mode={mode} onPick={(example) => void send(example)} pending={pending} examples={suggestions} />
+        <Intro
+          mode={mode}
+          onPick={(example) => void send(example)}
+          pending={pending}
+          examples={suggestions}
+        />
       ) : null}
-
       <div className="ask__thread">
         {messages.map((message, index) => (
           <Bubble
@@ -580,7 +618,6 @@ export function AskWiki() {
         ))}
         {pending && mode === 'plan' ? <p className="ask__pending">Составляю план…</p> : null}
       </div>
-
       <form className="ask__form" onSubmit={onSubmit}>
         <textarea
           ref={inputRef}

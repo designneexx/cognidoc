@@ -1075,6 +1075,49 @@ pre {
   color: var(--accent);
 }
 
+/*
+ * Состояние файла в панели процесса.
+ *
+ * Цвет и знак различают четыре вещи, которые прежде сливались в одно:
+ * прочитанный, переданный частями, изменяемый и недоступный исходник.
+ * Недоступный — не ссылка на «хорошую» страницу: он приглушён и перечёркнут,
+ * чтобы не читался как прочитанный.
+ */
+.proc__path--read {
+  color: var(--muted);
+}
+
+.proc__path--partial {
+  color: #8a6d00;
+  border-bottom: 1px dashed currentColor;
+}
+
+/* Крупный файл, прочитанный по частям целиком: это норма, не предупреждение. */
+.proc__path--chunks {
+  color: var(--muted);
+  border-bottom: 1px dotted currentColor;
+}
+
+.proc__path--edit {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.proc__path--missing {
+  color: #b3261e;
+  text-decoration: line-through;
+}
+
+.proc__path--create {
+  color: #1a7f37;
+}
+
+.proc__path-mark {
+  margin-left: 4px;
+  font-size: 10px;
+  opacity: 0.9;
+}
+
 .proc__paths-label {
   grid-column: 2 / -1;
   font-size: 11px;
@@ -1943,6 +1986,60 @@ pre {
   font-family: ui-monospace, Consolas, monospace;
   font-size: 11.5px;
   word-break: break-all;
+  border-bottom: 1px solid transparent;
+}
+
+/* Состояние файла в плане: те же слова, что в панели процесса. */
+.plan__file--partial {
+  border-bottom-color: #8a6d00;
+  color: #8a6d00;
+}
+
+/* Крупный файл, прочитанный по частям целиком: нейтральный вид. */
+.plan__file--chunks {
+  border-bottom: 1px dotted var(--muted);
+}
+
+.plan__file--edit {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.plan__file--missing {
+  color: #b3261e;
+  text-decoration: line-through;
+}
+
+.plan__file--create {
+  color: #1a7f37;
+}
+
+.plan__file-mark {
+  opacity: 0.75;
+  font-weight: 400;
+}
+
+/*
+ * Пометка «предварительно» у шагов черновика.
+ *
+ * Поток показывает шаги до конца проверки: операция может быть отклонена,
+ * и набор изменится. Без пометки читатель принимает их за подтверждённый план.
+ */
+.plan__preliminary {
+  margin: -6px 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.plan__note {
+  margin: -6px 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Обрезка бюджета — предупреждение, в отличие от «по частям целиком». */
+.plan__note--warn {
+  color: #8a6d00;
 }
 
 /* Код правки — часть шага, а не отдельный экран. */
