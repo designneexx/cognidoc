@@ -13,7 +13,14 @@ import { attempt, type Attempt } from './attempt';
 import { diffsOf, type FileDiff } from './diff';
 import type { PlanEmitter } from './events';
 import { withFallbackSteps } from './fallback';
-import { absenceClaims, reportsOf, statusOf, type FileContent, type FileReport } from './files';
+import {
+  absenceClaims,
+  reportsOf,
+  statusOf,
+  type FileContent,
+  type FileReport,
+  type SentFile,
+} from './files';
 import { demoteWholeWrites } from './merge';
 import {
   renderChunkedNote,
@@ -119,7 +126,9 @@ function budgetOf(params: PlanParams): number {
 export function maxTokensOf(config: RagConfig, content: string): number {
   const wanted = Math.floor(config.outputCharBudget / 2.2);
   const inputTokens = Math.ceil((content.length + PLAN_SYSTEM.length) / CHARS_PER_TOKEN);
-  const room = config.contextTokens - inputTokens;
+  // Ноль — окно не ограничено: потолок ответа задаёт только бюджет выхода.
+  const room =
+    config.contextTokens > 0 ? config.contextTokens - inputTokens : Number.POSITIVE_INFINITY;
 
   return Math.max(700, Math.min(wanted, room));
 }
@@ -249,6 +258,41 @@ function materialText(material: Material): string {
     ...material.chunked.map((chunk) => renderChunkedNote(chunk)),
     ...material.context,
   ].join('\n\n---\n\n');
+}
+
+/**
+ * Повторный отбор дополняет материал, а не заменяет его.
+ *
+ * Прежде повтор уходил модели один: исходники целей правки в нём отсутствовали,
+ * и модель честно отвечала «показаны только файлы для чтения». План строился
+ * по обрывку, операции по остальным файлам пропадали. Теперь к исходному
+ * материалу добавляется найденное, а дубли схлопываются: файл, показанный
+ * целиком, не становится снова частичным из-за повтора.
+ */
+function mergeMaterial(base: Material, extra: Material): Material {
+  const rank = { full: 0, chunks: 1, partial: 2 } as const;
+  const sent = new Map<string, SentFile>();
+
+  for (const item of [...base.sent, ...extra.sent]) {
+    const previous = sent.get(item.path);
+
+    if (!previous || rank[item.content] < rank[previous.content]) sent.set(item.path, item);
+  }
+
+  const chunked = new Map<string, Chunked>();
+  for (const chunk of [...base.chunked, ...extra.chunked]) chunked.set(chunk.path, chunk);
+
+  const files = new Map(base.files.map((file) => [file.path, file]));
+  for (const file of extra.files) files.set(file.path, file);
+
+  return {
+    files: [...files.values()],
+    context: [...base.context, ...extra.context],
+    chunked: [...chunked.values()],
+    creates: [...new Set([...base.creates, ...extra.creates])],
+    sent: [...sent.values()],
+    missing: [...base.missing, ...extra.missing],
+  };
 }
 
 /**
@@ -644,7 +688,14 @@ function scoreOf(result: Attempt): number {
  * `repairEmptyPlan`, где причина конкретнее — с перечнем нехватки.
  */
 function worthRetry(result: Attempt, used: number): boolean {
-  if (result.stop === 'length') return false;
+  /**
+   * Обрыв по потолку — тоже повод, но ответ просят короче.
+   *
+   * Прежде такой ответ не переспрашивался: считалось, что длину лечит
+   * повтор по файлам. Но если модель упёрлась в предел вывода на общем
+   * шаге, повтора не было вовсе, и план терял операции целиком.
+   */
+  if (result.stop === 'length') return used < 1;
   if (result.parseIssue) return used < MAX_PARSE_RETRIES;
 
   return result.dropped.length > 0 && result.instructions.operations.length === 0 && used < 1;
@@ -676,7 +727,23 @@ function repairReason(result: Attempt): string {
  * `"title:` — это ошибка. Пример правильной записи ключа назван дословно;
  * просьба «верни весь объект» важна, потому что дописать хвост модель не может.
  */
-function repairPrompt(content: string, reason: string): string {
+function repairPrompt(content: string, reason: string, compact = false): string {
+  /**
+   * Ответ, оборванный по длине, нельзя просить «целиком»: он снова не влезет.
+   * Просим только операции — их объём в разы меньше, чем steps с кодом,
+   * а шаги восстановит `withFallbackSteps`.
+   */
+  if (compact) {
+    return [
+      content,
+      '',
+      'ПРЕДЫДУЩИЙ ОТВЕТ ОБОРВАН ПО ДЛИНЕ.',
+      'Верни КОРОТКО, только объект с полем operations, без steps и пояснений:',
+      '{"operations":[{"op":"patch","path":"…","find":"1–3 строки дословно","replace":"…"}]}',
+      'Не больше одного patch на файл; find — короткий уникальный участок.',
+    ].join('\n');
+  }
+
   return [
     content,
     '',
@@ -687,6 +754,11 @@ function repairPrompt(content: string, reason: string): string {
     'Кавычки у ключей обязательны с двух сторон: "title": "…", а не "title: …".',
     'Строки в значениях не обрывай: незакрытая кавычка делает объект нечитаемым.',
   ].join('\n');
+}
+
+/** Ответ не поместился: повтор просим короче, а не тем же объёмом. */
+function isTruncated(result: Attempt): boolean {
+  return result.stop === 'length' || result.parseIssue?.kind === 'truncated';
 }
 
 /**
@@ -756,9 +828,16 @@ async function callPlan(
       note: `Ответ не разобрался — прошу заново (${used} из ${MAX_PARSE_RETRIES})`,
     });
 
-    const again = await run(repairPrompt(content, repairReason(result)));
-    // Повтор мог оказаться хуже: тогда остаётся первая попытка.
-    if (scoreOf(again) >= scoreOf(result)) result = again;
+    const again = await run(repairPrompt(content, repairReason(result), isTruncated(result)));
+
+    /**
+     * Повтор мог оказаться хуже: тогда остаётся первая попытка. Но разобранный
+     * повтор предпочтительнее сломанного оригинала всегда — иначе «короткий»
+     * ответ с операциями проигрывал по счёту оборванному ответу с шагами,
+     * и операции терялись снова.
+     */
+    const prefer = result.parseIssue ? !again.parseIssue : scoreOf(again) >= scoreOf(result);
+    if (prefer) result = again;
   }
 
   if (result.raw) draft.raws.push(result.raw);
@@ -831,6 +910,7 @@ async function planChunked(
   chunk: Chunked,
   missing: string[],
   scope: PlanScope,
+  base: string,
 ): Promise<void> {
   for (const fragment of chunk.fragments) {
     params.emit?.({
@@ -839,7 +919,19 @@ async function planChunked(
       note: `Файл ${chunk.path}: часть ${fragment.index + 1} из ${chunk.fragments.length}`,
     });
 
-    const content = requestText(params, missing, renderFragment(chunk, fragment), scope);
+    /**
+     * Фрагмент идёт вместе с остальным материалом.
+     *
+     * Иначе ответ на кусок CSS строится без компонента и его типов: модель
+     * не может согласовать правки между файлами и предлагает то, что не
+     * ложится в проект. Кусок остаётся куском, но картина — целой.
+     */
+    const content = requestText(
+      params,
+      missing,
+      [base, renderFragment(chunk, fragment)].filter(Boolean).join('\n\n---\n\n'),
+      scope,
+    );
     const result = await callPlan(params, draft, content, scope);
     const { operations, notes } = demoteWholeWrites(
       result.instructions.operations,
@@ -1206,21 +1298,25 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
       missing,
     });
 
-    const retryContent = requestText(params, missing, materialText(additionalMaterial), scope);
+    const retryMaterial = mergeMaterial(material, additionalMaterial);
+    const retryContent = requestText(params, missing, materialText(retryMaterial), scope);
     const retry = await callPlan(params, draft, retryContent, scope);
-    if (retry.instructions.summary.trim()) draft.summary = retry.instructions.summary;
+    // Сводка первого плана не перетирается жалобой повтора на «нехватку».
+    if (!draft.summary.trim() && retry.instructions.summary.trim()) {
+      draft.summary = retry.instructions.summary;
+    }
     absorb(draft, retry, scope);
     await retryPerFile(params, draft, additionalMaterial.files, missing, retry.stop, scope);
 
     for (const chunk of additionalMaterial.chunked) {
-      await planChunked(params, draft, chunk, missing, scope);
+      await planChunked(params, draft, chunk, missing, scope, materialText(retryMaterial));
     }
   }
 
   await retryPerFile(params, draft, material.files, missing, first.stop, scope);
 
   for (const chunk of material.chunked) {
-    await planChunked(params, draft, chunk, missing, scope);
+    await planChunked(params, draft, chunk, missing, scope, materialText(material));
   }
 
   /**

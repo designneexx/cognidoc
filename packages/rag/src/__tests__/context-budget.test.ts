@@ -20,14 +20,23 @@ function config(overrides: Partial<RagConfig>): RagConfig {
 }
 
 describe('бюджет контекста', () => {
-  it('по умолчанию не превышает скромное окно модели', () => {
+  it('по умолчанию общий бюджет не ограничен', () => {
     const loaded = loadRagConfig({});
 
-    // Окно 32 000 токенов минус четверть на ответ — заметно меньше миллиона,
-    // и именно это значение уходило в запрос раньше.
-    expect(loaded.contextCharBudget).toBeLessThan(100_000);
-    expect(loaded.contextCharBudget).toBeGreaterThan(20_000);
+    /**
+     * Ограничение снято сознательно: сильной модели материал нужен целиком,
+     * а промах окна лечится явной настройкой. Предел включается только тем,
+     * кто его задал — `RAG_CONTEXT_TOKENS`, `RAG_CONTEXT_CHARS` или конфигом.
+     */
+    expect(loaded.contextTokens).toBe(0);
+    expect(Number.isFinite(contextCharsOf(loaded))).toBe(false);
+  });
+
+  it('явно заданное окно снова становится пределом', () => {
+    const loaded = loadRagConfig({ contextTokens: 32_000 });
+
     expect(loaded.contextTokens).toBe(32_000);
+    expect(contextCharsOf(loaded)).toBe(76_800);
   });
 
   it('настроенный бюджет урезается до предела окна', () => {

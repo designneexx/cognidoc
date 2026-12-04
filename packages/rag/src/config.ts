@@ -154,8 +154,16 @@ function budgetFor(contextTokens: number): number {
  */
 export function contextCharsOf(config: RagConfig): number {
   const tokens = Number.isFinite(config.contextTokens) ? config.contextTokens : 0;
+  /**
+   * Ноль (значение по умолчанию) — бюджета нет: материал ограничивает только
+   * нарезка на фрагменты. Ограничение включается явно — окном модели или
+   * `RAG_CONTEXT_CHARS`, — потому что промах наружу провайдер отвергает.
+   */
   const physical = tokens > 0 ? budgetFor(tokens) : Number.POSITIVE_INFINITY;
-  const budget = Number.isFinite(config.contextCharBudget) ? config.contextCharBudget : 0;
+  const budget =
+    Number.isFinite(config.contextCharBudget) && config.contextCharBudget > 0
+      ? config.contextCharBudget
+      : Number.POSITIVE_INFINITY;
 
   return Math.max(4_000, Math.min(budget, physical));
 }
@@ -164,7 +172,12 @@ export function loadRagConfig(settings: RagSettings = {}): RagConfig {
   const fast = env('LLM_MODEL_FAST') ?? env('OPENAI_MODEL') ?? FALLBACK_MODEL;
   const heavy = env('LLM_MODEL_HEAVY') ?? fast;
   const models = settings.models ?? {};
-  const contextTokens = pick(settings.contextTokens, intEnv('RAG_CONTEXT_TOKENS', 32_000));
+  /**
+   * Пока бюджет не нужен: по умолчанию окно не ограничивает материал, и
+   * сильная модель получает файлы целиком. Ограничение — явное решение:
+   * `RAG_CONTEXT_TOKENS` или `rag.contextTokens` в конфиге проекта.
+   */
+  const contextTokens = pick(settings.contextTokens, intEnv('RAG_CONTEXT_TOKENS', 0));
 
   return {
     apiKey: env('OPEN_AI_API_KEY') ?? env('OPENAI_API_KEY') ?? '',
@@ -190,7 +203,8 @@ export function loadRagConfig(settings: RagSettings = {}): RagConfig {
      * здесь стоял литерал, и на слабой модели переполнение было неизбежным.
      */
     contextCharBudget:
-      pick(settings.contextCharBudget, intEnv('RAG_CONTEXT_CHARS', 0)) || budgetFor(contextTokens),
+      pick(settings.contextCharBudget, intEnv('RAG_CONTEXT_CHARS', 0)) ||
+      (contextTokens > 0 ? budgetFor(contextTokens) : Number.POSITIVE_INFINITY),
     historyTurns: intEnv('RAG_HISTORY_TURNS', 4),
     maxUnitChars: intEnv('RAG_MAX_UNIT_CHARS', 48_000),
     fastContextChars: pick(settings.fastContextChars, intEnv('RAG_FAST_CONTEXT_CHARS', 28_000)),
