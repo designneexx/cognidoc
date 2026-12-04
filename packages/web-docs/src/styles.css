@@ -724,6 +724,70 @@ pre {
   margin-top: 0.5em;
 }
 
+.entity-tooltip {
+  position: relative;
+  display: inline-block;
+}
+
+.entity-tooltip__trigger {
+  border-bottom: 1px dotted var(--muted);
+  cursor: help;
+}
+
+.entity-tooltip:focus-visible .entity-tooltip__trigger {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.entity-tooltip__content {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 20;
+  display: block;
+  width: min(720px, calc(100vw - 48px));
+  max-height: min(460px, 70vh);
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
+  font-family: Inter, ui-sans-serif, sans-serif;
+  font-size: 12px;
+  font-weight: 400;
+  cursor: auto;
+}
+
+.entity-tooltip__title,
+.entity-tooltip__status {
+  display: block;
+  margin-bottom: 7px;
+  color: var(--muted);
+}
+
+.entity-tooltip__code {
+  max-width: 100%;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--code-bg);
+  color: var(--text);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.entity-tooltip__code code {
+  padding: 0;
+  background: none;
+  font: inherit;
+}
+
 /* ───────────────────────────────────────────────────────── спроси вики ── */
 
 .sidebar__entry--ask {
@@ -2139,4 +2203,64 @@ pre {
 .custom-select__control option {
   background: var(--surface);
   color: var(--text);
+}
+
+.entity-tooltip {
+  position: relative;
+  display: inline-block;
+  cursor: help;
+}
+
+.entity-tooltip__trigger {
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 4px;
+}
+
+.entity-tooltip__panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 20;
+  display: block;
+  width: min(680px, 80vw);
+  max-height: min(420px, 65vh);
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 28%);
+  cursor: auto;
+  font-size: 12px;
+  text-align: left;
+}
+
+.entity-tooltip__title {
+  display: block;
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+}
+
+.entity-tooltip__panel pre {
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--code-bg);
+  white-space: pre;
+}
+
+.entity-tooltip__panel code {
+  padding: 0;
+  background: transparent;
+  font-size: 11px;
+}
+
+.entity-tooltip__status {
+  display: block;
+  color: var(--muted);
 }

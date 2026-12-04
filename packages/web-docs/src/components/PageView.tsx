@@ -14,6 +14,7 @@ import {
   type DocPage,
 } from '../docs/doc';
 import { MarkdownView } from './MarkdownView';
+import { EntityTooltip } from './EntityTooltip';
 
 /**
  * Единственный шаблон страницы.
@@ -93,7 +94,7 @@ function Node({ node }: { node: DocNode }) {
   return (
     <div className="node" id={nodeAnchor(node.name)}>
       <h3 className="node__name">
-        {nodeTitle(node)}
+        <EntityTooltip node={node}>{nodeTitle(node)}</EntityTooltip>
         <span className="node__kind">{node.kind}</span>
         <span className="node__lines">
           {sourceUrl(node.relPath, node.fromLine) ? (

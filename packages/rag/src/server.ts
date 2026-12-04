@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Instructions } from '@cognidoc/apply';
 import type { RagSettings } from '@cognidoc/contracts';
 import express from 'express';
@@ -120,6 +122,75 @@ export async function startServer(
       const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
       log.error(`документация не выдана: ${message}`);
       response.status(503).json({ error: `База недоступна: ${message}` });
+    }
+  });
+
+  app.get('/api/entity-source', async (request, response) => {
+    const relPath = request.query.path;
+    const name = request.query.name;
+    const fromLine = Number(request.query.fromLine);
+
+    if (
+      typeof relPath !== 'string' ||
+      typeof name !== 'string' ||
+      !Number.isInteger(fromLine) ||
+      fromLine < 1
+    ) {
+      response.status(400).json({ error: 'Некорректный путь, имя или номер строки сущности' });
+      return;
+    }
+
+    try {
+      const stored = await wiki.documentation();
+      if (!stored) {
+        response.status(404).json({ error: 'Документация ещё не опубликована в базе' });
+        return;
+      }
+
+      const documentation = JSON.parse(stored.content) as {
+        pages?: Record<
+          string,
+          {
+            nodes?: Array<{
+              name?: string;
+              relPath?: string;
+              fromLine?: number;
+              toLine?: number;
+            }>;
+          }
+        >;
+      };
+      const node = Object.values(documentation.pages ?? {})
+        .flatMap((page) => page.nodes ?? [])
+        .find(
+          (item) =>
+            item.name === name && item.relPath === relPath && item.fromLine === fromLine,
+        );
+
+      if (!node || !node.toLine || node.toLine < node.fromLine!) {
+        response.status(404).json({ error: 'Сущность не найдена в документации' });
+        return;
+      }
+
+      const root = resolve(projectDir);
+      const filePath = resolve(root, node.relPath!);
+      const pathFromRoot = relative(root, filePath);
+      if (
+        pathFromRoot === '..' ||
+        pathFromRoot.startsWith(`..${sep}`) ||
+        isAbsolute(pathFromRoot)
+      ) {
+        response.status(400).json({ error: 'Путь сущности выходит за пределы проекта' });
+        return;
+      }
+
+      const source = await readFile(filePath, 'utf8');
+      const code = source.split(/\r?\n/).slice(node.fromLine! - 1, node.toLine).join('\n');
+      response.json({ code });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
+      log.error(`код сущности не выдан: ${message}`);
+      response.status(503).json({ error: 'Не удалось получить исходный код сущности' });
     }
   });
 
