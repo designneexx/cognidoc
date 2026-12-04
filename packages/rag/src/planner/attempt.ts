@@ -53,6 +53,15 @@ export type Attempt = {
    * мало: сломанное место обычно ближе к концу, где лежит правка.
    */
   raw?: string;
+  /**
+   * Ответ оборван, даже если починка сделала его разбираемым.
+   *
+   * `jsonrepair` закрывает недостающие скобки и кавычки, и разбор «удаётся»
+   * на обрезанном тексте: последняя запись файла — обрывок. Признак ставится
+   * по исходной структуре, поэтому по нему операции из ответа не принимаются
+   * как готовые.
+   */
+  truncated?: boolean;
 };
 
 export type AttemptParams = {
@@ -135,6 +144,7 @@ export async function attempt(params: AttemptParams): Promise<Attempt> {
     ...(parsed.issue ? { parseIssue: parsed.issue } : {}),
     ...(parsed.repaired.length > 0 ? { repaired: parsed.repaired } : {}),
     ...(keepRaw ? { raw: result.text } : {}),
+    ...(parsed.truncated || result.stop === 'length' ? { truncated: true } : {}),
   };
 }
 
@@ -153,6 +163,7 @@ function parseLenientOrEmpty(raw: string): ReturnType<typeof parseInstructionsLe
   problem?: string;
   issue?: ParseIssue;
   repaired: string[];
+  truncated: boolean;
 } {
   const lenient = parseLenientJson(raw);
 
@@ -162,12 +173,14 @@ function parseLenientOrEmpty(raw: string): ReturnType<typeof parseInstructionsLe
       problem: `${lenient.problem}: ${raw.trim().length} знаков`,
       issue: { kind: lenient.kind, detail: lenient.problem, excerpt: lenient.excerpt },
       repaired: [],
+      truncated: lenient.kind === 'truncated',
     };
   }
 
   return {
     ...parseInstructionsLenient(lenient.value),
     repaired: lenient.repaired,
+    truncated: lenient.truncated,
   };
 }
 

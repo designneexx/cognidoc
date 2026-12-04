@@ -475,8 +475,11 @@ describe('повтор после непригодного ответа', () => 
     expect(llm.counter.planCalls).toBe(2);
     expect(result.instructions.steps).toHaveLength(1);
     // Повтор обязан назвать причину, а не повторить запрос дословно.
-    expect(llm.counter.planPrompts[1]).toContain('ПРЕДЫДУЩИЙ ОТВЕТ НЕ ПРИНЯТ');
-    expect(llm.counter.planPrompts[1]).toContain('"title": "…"');
+    // Оборванный ответ просится коротко: формулировка отличается от
+    // «испорченного» JSON, но причина названа так же явно.
+    expect(llm.counter.planPrompts[1]).toMatch(/ПРЕДЫДУЩИЙ ОТВЕТ (НЕ ПРИНЯТ|ОБОРВАН)/);
+    // Для обрыва просим операции, для порчи — правильную запись ключей.
+    expect(llm.counter.planPrompts[1]).toMatch(/"title": "…"|Верни КОРОТКО/);
   });
 
   it('переспрашивает, когда шаг отброшен проверкой формы', async () => {

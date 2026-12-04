@@ -208,6 +208,16 @@ export async function startServer(
    */
   const builds = new Map<string, Instructions>();
 
+  app.get('/api/builds', (request, response) => {
+    response.json({
+      plans: [...builds].map(([id, instructions]) => ({
+        id,
+        url: `${request.protocol}://${request.get('host')}/build/${id}`,
+        summary: instructions.summary,
+      })),
+    });
+  });
+
   /**
    * План правки потоком.
    *

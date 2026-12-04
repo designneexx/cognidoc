@@ -599,11 +599,25 @@ function plannedCreates(operations: Operation[], scope: PlanScope): string[] {
  */
 function absorb(draft: Draft, result: Attempt, scope: PlanScope, notes: string[] = []): void {
   /**
+   * Хвост оборванного ответа не принимается.
+   *
+   * `jsonrepair` закрывает структуру, и последняя операция разбирается —
+   * но её `content` может быть обрывком файла. Именно так запись на 11-й
+   * строке попала на диск. Отбрасываем последнюю операцию и просим файл
+   * заново отдельным вызовом; всё, что было до неё, полноценно.
+   */
+  const cut = isTruncated(result);
+  const rawOps = result.instructions.operations;
+  const { operations, notes: cutNotes } = cut
+    ? dropCutTail(rawOps)
+    : { operations: rawOps, notes: [] as string[] };
+
+  /**
    * Создаваемые файлы регистрируются до шагов: шаг и операция одной правки
    * приходят вместе, и шаг нового файла не должен отбрасываться только
    * потому, что операция разобрана ниже.
    */
-  for (const path of plannedCreates(result.instructions.operations, scope)) {
+  for (const path of plannedCreates(operations, scope)) {
     scope.known.add(path);
     scope.allowed.add(path);
     // Новый файл модель создаёт сама: полный текст ей известен по построению.
@@ -633,7 +647,7 @@ function absorb(draft: Draft, result: Attempt, scope: PlanScope, notes: string[]
     if (!duplicate) draft.steps.push(item);
   }
 
-  const checkedOps = realOperations(result.instructions.operations, scope);
+  const checkedOps = realOperations(operations, scope);
 
   for (const operation of checkedOps.operations) {
     const duplicate = draft.operations.some((existing) => {
@@ -652,7 +666,7 @@ function absorb(draft: Draft, result: Attempt, scope: PlanScope, notes: string[]
     if (!duplicate) draft.operations.push(operation);
   }
 
-  draft.notes.push(...checkedOps.problems);
+  draft.notes.push(...checkedOps.problems, ...cutNotes);
   draft.dropped.push(...result.dropped);
   draft.notes.push(...notes);
 
@@ -758,7 +772,34 @@ function repairPrompt(content: string, reason: string, compact = false): string 
 
 /** Ответ не поместился: повтор просим короче, а не тем же объёмом. */
 function isTruncated(result: Attempt): boolean {
-  return result.stop === 'length' || result.parseIssue?.kind === 'truncated';
+  return (
+    result.truncated === true || result.stop === 'length' || result.parseIssue?.kind === 'truncated'
+  );
+}
+
+/**
+ * Отбросить хвост оборванного ответа.
+ *
+ * Починка JSON закрывает структуру, поэтому последняя операция выглядит
+ * целой, хотя её содержимое может быть обрезано на середине строки. Раньше
+ * это приводило к записи файла из 11 строк. Первые операции ответа полны:
+ * обрыв всегда в конце.
+ */
+function dropCutTail(operations: Operation[]): {
+  operations: Operation[];
+  notes: string[];
+} {
+  if (operations.length === 0) {
+    return { operations, notes: ['ответ оборван по длине — операции не приняты'] };
+  }
+
+  const last = operations[operations.length - 1]!;
+  const where = last.op === 'install' ? last.packages.join(', ') : last.path;
+
+  return {
+    operations: operations.slice(0, -1),
+    notes: [`${where}: ответ оборван — последняя операция отброшена, файл будет запрошен заново`],
+  };
 }
 
 /**
@@ -873,10 +914,10 @@ async function retryPerFile(
   draft: Draft,
   files: { path: string; text: string }[],
   missing: string[],
-  stop: string,
+  cut: boolean,
   scope: PlanScope,
 ): Promise<void> {
-  if (stop !== 'length' || files.length === 0) return;
+  if (!cut || files.length === 0) return;
 
   const left = filesUncovered(draft, files);
   if (left.length === 0) return;
@@ -898,8 +939,61 @@ async function retryPerFile(
       draft,
       result,
       scope,
-      result.stop === 'length' ? [`${file.path}: ответ снова оборван по пределу вывода`] : [],
+      isTruncated(result) ? [`${file.path}: ответ снова оборван по пределу вывода`] : [],
     );
+  }
+}
+
+/**
+ * Добрать файлы, которые план назвал шагом, но не записал.
+ *
+ * Большая задача «создай пакет» требует нескольких крупных `write` в одном
+ * ответе: выход модели кончается раньше, чем очередь доходит до последних
+ * файлов. Пропуск виден по шагам — они пришли, а операций для них нет.
+ * Каждый такой файл просится отдельным вызовом: ответ короткий, и обрыв
+ * больше не режет соседей.
+ *
+ * Это не догадка: кандидат — путь, который модель сама назвала местом правки
+ * и который разрешён как новый файл. Чужие пути сюда не попадают.
+ */
+const MAX_CREATE_CALLS = 8;
+
+async function fillMissingCreates(
+  params: PlanParams,
+  draft: Draft,
+  scope: PlanScope,
+  missing: string[],
+  base: string,
+): Promise<void> {
+  const corpus = new Set(params.source.pages.map((page) => normalisePath(page.path)));
+  const written = new Set(
+    draft.operations.flatMap((operation) => (operation.op === 'install' ? [] : [operation.path])),
+  );
+  const named = [
+    ...draft.steps.map((step) => step.file),
+    ...[...scope.content].filter(([, content]) => content === 'new').map(([path]) => path),
+  ];
+  const targets = [...new Set(named)].filter(
+    (path) => scope.allowed.has(path) && !corpus.has(path) && !written.has(path),
+  );
+
+  for (const path of targets.slice(0, MAX_CREATE_CALLS)) {
+    params.emit?.({ type: 'stage', stage: 'write', note: `Создаю файл ${path}` });
+
+    const content = requestText(
+      params,
+      missing,
+      [
+        base,
+        '',
+        `СОЗДАЙ ТОЛЬКО ОДИН ФАЙЛ: ${path}.`,
+        `Верни {"operations":[{"op":"write","path":"${path}","content":"ПОЛНОЕ содержимое файла"}]}`,
+        'и больше ничего: не повторяй операции для других файлов.',
+      ].join('\n'),
+      scope,
+    );
+    const result = await callPlan(params, draft, content, scope);
+    absorb(draft, result, scope);
   }
 }
 
@@ -1140,6 +1234,12 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
   const loaded = await loadSelectedSources(params.projectDir, params.source, selection);
   const material = renderMaterial(loaded.source, selection, budgetOf(params), params.config);
 
+  /**
+   * Материал дополняется повторами и не заменяется: файл, показанный целиком,
+   * остаётся целым, а найденное повторным отбором добавляется к нему.
+   */
+  let currentMaterial = material;
+
   const missing = [...selection.missing, ...loaded.missing, ...material.missing];
   if (selection.edit.length === 0 && selection.create.length === 0) {
     missing.push('по оглавлению не нашлось файла, который нужно менять');
@@ -1298,25 +1398,25 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
       missing,
     });
 
-    const retryMaterial = mergeMaterial(material, additionalMaterial);
-    const retryContent = requestText(params, missing, materialText(retryMaterial), scope);
+    currentMaterial = mergeMaterial(material, additionalMaterial);
+    const retryContent = requestText(params, missing, materialText(currentMaterial), scope);
     const retry = await callPlan(params, draft, retryContent, scope);
     // Сводка первого плана не перетирается жалобой повтора на «нехватку».
     if (!draft.summary.trim() && retry.instructions.summary.trim()) {
       draft.summary = retry.instructions.summary;
     }
     absorb(draft, retry, scope);
-    await retryPerFile(params, draft, additionalMaterial.files, missing, retry.stop, scope);
+    await retryPerFile(params, draft, additionalMaterial.files, missing, isTruncated(retry), scope);
 
     for (const chunk of additionalMaterial.chunked) {
-      await planChunked(params, draft, chunk, missing, scope, materialText(retryMaterial));
+      await planChunked(params, draft, chunk, missing, scope, materialText(currentMaterial));
     }
   }
 
-  await retryPerFile(params, draft, material.files, missing, first.stop, scope);
+  await retryPerFile(params, draft, material.files, missing, isTruncated(first), scope);
 
   for (const chunk of material.chunked) {
-    await planChunked(params, draft, chunk, missing, scope, materialText(material));
+    await planChunked(params, draft, chunk, missing, scope, materialText(currentMaterial));
   }
 
   /**
@@ -1330,6 +1430,15 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
   if (draft.steps.length === 0 && draft.operations.length === 0) {
     await repairEmptyPlan(params, draft, scope, missing, content);
   }
+
+  /**
+   * Файлы, названные шагами, но не записанные, просятся отдельно.
+   *
+   * Ответ на задачу «создай пакет» не помещается в один выход модели: конец
+   * обрывается на последних файлах. Добор идёт после плана, поэтому весь
+   * контекст уже собран, а каждый вызов возвращает один файл.
+   */
+  await fillMissingCreates(params, draft, scope, missing, materialText(currentMaterial));
 
   /**
    * «Исходник не предоставлен» о файле, который передан целиком, — не мнение,

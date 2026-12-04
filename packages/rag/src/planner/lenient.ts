@@ -15,7 +15,18 @@
 import { repairOrUndefined } from '../json';
 
 export type LenientJson =
-  | { value: unknown; repaired: string[] }
+  | {
+      value: unknown;
+      repaired: string[];
+      /**
+       * Ответ был оборван, но починка закрыла структуру.
+       *
+       * `jsonrepair` умеет дописывать недостающие скобки и кавычки: разбор
+       * «удаётся», хотя последняя строка — обрывок. Без этого признака
+       * недописанный `content` записи выглядел готовым файлом и применялся.
+       */
+      truncated: boolean;
+    }
   | { problem: string; kind: 'empty' | 'syntax' | 'truncated'; excerpt: string };
 
 const FENCES = /```[a-zA-Z]*\n?/g;
@@ -261,18 +272,20 @@ export function parseLenientJson(raw: string): LenientJson {
     return { problem: 'модель вернула пустой ответ', kind: 'empty', excerpt: '' };
   }
 
+  /** Структура закрыта до починки: иначе ответ оборван, а не испорчен. */
+  const closed = balanced(text);
   const slice = objectSlice(text);
 
   if (!slice) {
     return {
       problem: 'в ответе нет JSON-объекта',
-      kind: balanced(text) ? 'syntax' : 'truncated',
+      kind: closed ? 'syntax' : 'truncated',
       excerpt: excerptOf(raw),
     };
   }
 
   try {
-    return { value: JSON.parse(slice), repaired: [] };
+    return { value: JSON.parse(slice), repaired: [], truncated: !closed };
   } catch {
     // Первая поломка пунктуации — повод починить, а не отказываться.
   }
@@ -293,6 +306,7 @@ export function parseLenientJson(raw: string): LenientJson {
       return {
         value: JSON.parse(repaired),
         repaired: changedParts(slice, repaired, keys.fixed),
+        truncated: !closed,
       };
     } catch {
       // Починка вернула текст, который всё равно не разбирается — исход прежний.
@@ -300,10 +314,10 @@ export function parseLenientJson(raw: string): LenientJson {
   }
 
   return {
-    problem: balanced(text)
+    problem: closed
       ? 'JSON повреждён: скобки сходятся, но структура не разбирается'
       : 'ответ оборван: структура не закрыта',
-    kind: balanced(text) ? 'syntax' : 'truncated',
+    kind: closed ? 'syntax' : 'truncated',
     excerpt: excerptOf(raw),
   };
 }

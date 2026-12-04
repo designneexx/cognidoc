@@ -510,4 +510,140 @@ describe('сквозная согласованность статусов', () 
 
     expect(result.missing.join('\n')).toContain('исходник передан полностью');
   });
+
+  it('обрезанный хвост ответа не применяется как готовая запись', async () => {
+    write('src/a.ts', 'const a = 1;\n');
+    write('src/new.ts', 'const n = 1;\n');
+
+    /**
+     * Ответ оборван посреди content второй записи. `jsonrepair` закроет
+     * кавычки и скобки, и запись выглядела бы целой — на диск лёг бы обрывок.
+     */
+    const truncated =
+      '{"version":1,"summary":"правка","steps":[' +
+      '{"order":1,"title":"шаг","file":"src/a.ts","entity":"","place":"","action":"a","code":""}],' +
+      '"operations":[' +
+      '{"op":"patch","path":"src/a.ts","find":"const a = 1;","replace":"const a = 2;"},' +
+      '{"op":"write","path":"src/new.ts","content":"const n = 2;\\nconst cut';
+
+    // Первый ответ — оборванный; все последующие — пустой валидный план.
+    let calls = 0;
+    const llm: Llm = {
+      async complete(p: CompleteParams): Promise<string> {
+        void p;
+
+        return JSON.stringify({
+          edit: ['src/a.ts'],
+          read: [],
+          create: ['src/new.ts'],
+          missing: [],
+        });
+      },
+      async completeFull(p: CompleteParams): Promise<CompleteResult> {
+        return { text: await this.complete(p), stop: 'stop' };
+      },
+      async stream(_p: CompleteParams, onDelta: (text: string) => void): Promise<CompleteResult> {
+        calls += 1;
+        const text =
+          calls === 1 ? truncated : '{"version":1,"summary":"s","steps":[],"operations":[]}';
+        onDelta(text);
+
+        return { text, stop: calls === 1 ? 'length' : 'stop' };
+      },
+    };
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('src/a.ts')]),
+      inventory: '- src/a.ts',
+      projectDir: dir,
+      llm,
+      config: config(),
+    });
+
+    expect(result.missing.join('\n')).toContain('ответ оборван');
+    expect(result.diffs.some((diff) => diff.path === 'src/new.ts')).toBe(false);
+  });
+
+  it('добирает файл, который назван шагом, но не записан', async () => {
+    write('src/a.ts', 'const a = 1;\n');
+
+    const created = 'packages/new/src/extension.ts';
+
+    const first = JSON.stringify({
+      version: 1,
+      summary: 'создаю пакет',
+      steps: [
+        {
+          order: 1,
+          title: 'правка',
+          file: 'src/a.ts',
+          entity: '',
+          place: '',
+          action: 'a',
+          code: '',
+        },
+        {
+          order: 2,
+          title: 'создать точку входа',
+          file: created,
+          entity: '',
+          place: 'новый файл',
+          action: 'создать файл',
+          code: '',
+        },
+      ],
+      operations: [
+        { op: 'patch', path: 'src/a.ts', find: 'const a = 1;', replace: 'const a = 2;' },
+      ],
+    });
+
+    const second = JSON.stringify({
+      version: 1,
+      summary: 'создаю пакет',
+      steps: [],
+      operations: [{ op: 'write', path: created, content: 'export const activate = () => {};\n' }],
+    });
+
+    let calls = 0;
+    const llm: Llm = {
+      async complete(p: CompleteParams): Promise<string> {
+        void p;
+
+        return JSON.stringify({
+          edit: ['src/a.ts'],
+          read: [],
+          create: [created],
+          missing: [],
+        });
+      },
+      async completeFull(p: CompleteParams): Promise<CompleteResult> {
+        return { text: await this.complete(p), stop: 'stop' };
+      },
+      async stream(p: CompleteParams, onDelta: (text: string) => void): Promise<CompleteResult> {
+        void p;
+        calls += 1;
+        const text = calls === 1 ? first : second;
+        onDelta(text);
+
+        return { text, stop: 'stop' };
+      },
+    };
+
+    const result = await buildPlan({
+      task: 'создай пакет',
+      source: sourceOf([page('src/a.ts')]),
+      inventory: '- src/a.ts',
+      projectDir: dir,
+      llm,
+      config: config(),
+    });
+
+    // Шаг был, операции не было — добор отдельным вызовом её составил.
+    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(result.instructions.operations).toContainEqual(
+      expect.objectContaining({ op: 'write', path: created }),
+    );
+    expect(result.diffs.find((diff) => diff.path === created)).toMatchObject({ added: true });
+  });
 });
