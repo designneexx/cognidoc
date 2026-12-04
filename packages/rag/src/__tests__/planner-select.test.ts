@@ -170,6 +170,34 @@ describe('выбор файлов с явным путём', () => {
 
     expect(result.edit).toEqual([APP]);
   });
+
+  it('подсказывает модели область правки, когда путь назван в задаче', async () => {
+    const prompts: string[] = [];
+
+    await selectFiles({
+      task: 'в packages/web-docs/src/App.tsx сделай заголовок радужным',
+      source: sourceOf(PAGES),
+      llm: {
+        async complete(p: CompleteParams): Promise<string> {
+          prompts.push(p.messages.map((message) => message.content).join('\n'));
+
+          return EMPTY;
+        },
+        async completeFull(p: CompleteParams): Promise<CompleteResult> {
+          return { text: await this.complete(p), stop: 'stop' };
+        },
+        async stream(p: CompleteParams): Promise<CompleteResult> {
+          return { text: await this.complete(p), stop: 'stop' };
+        },
+      },
+      config: config(),
+    });
+
+    // Область — подсказка, а не запрет: модель видит, откуда она, и должна
+    // обосновать файл из чужого пакета, а не перечислять похожее по описанию.
+    expect(prompts[0]).toContain('ОБЛАСТЬ ПРАВКИ');
+    expect(prompts[0]).toContain('packages/web-docs');
+  });
 });
 
 describe('обычный запрос без явного пути', () => {
@@ -185,7 +213,23 @@ describe('обычный запрос без явного пути', () => {
     expect(result.read).toEqual([APP]);
   });
 
-  it('сохраняет лексический запасной вариант', async () => {
+  it('сохраняет лексический запасной вариант при сильном совпадении', async () => {
+    // «styles» есть в пути и названии файла — это уверенное совпадение,
+    // ради которого запасной вариант и существует.
+    const result = await selectFiles({
+      task: 'styles',
+      source: sourceOf(PAGES),
+      llm: selector(() => EMPTY),
+      config: config(),
+    });
+
+    expect(result.edit).toContain(STYLES);
+    expect(result.missing.join(' ')).toContain('по словам задачи');
+  });
+
+  it('не подставляет файлы по одному слабому совпадению в описании', async () => {
+    // Слово есть только в тексте-описании (вес 1). Это не основание выбирать
+    // файл: так в план попадали части с похожим назначением из чужих пакетов.
     const result = await selectFiles({
       task: 'приложение',
       source: sourceOf(PAGES),
@@ -193,8 +237,32 @@ describe('обычный запрос без явного пути', () => {
       config: config(),
     });
 
-    expect(result.edit.length).toBeGreaterThan(0);
-    expect(result.edit.every((path) => PAGES.some((item) => item.path === path))).toBe(true);
+    expect(result.edit).toEqual([]);
+    expect(result.missing.join(' ')).toContain('не удалось определить');
+  });
+
+  it('не подставляет файлы, если модель сказала, чего ей не хватает', async () => {
+    const result = await selectFiles({
+      task: 'styles',
+      source: sourceOf(PAGES),
+      llm: selector(() => JSON.stringify({ edit: [], read: [], missing: ['не вижу, где менять'] })),
+      config: config(),
+    });
+
+    expect(result.edit).toEqual([]);
+    expect(result.missing.join(' ')).toContain('не вижу, где менять');
+  });
+
+  it('ограничивает запасной вариант: не больше четырёх файлов', async () => {
+    const many = Array.from({ length: 10 }, (_, index) => page(`packages/a/src/part${index}.ts`));
+    const result = await selectFiles({
+      task: 'packages/a/src/part',
+      source: sourceOf(many),
+      llm: selector(() => JSON.stringify({ edit: [], read: [], missing: [] })),
+      config: { ...config(), planPages: 12 } as RagConfig,
+    });
+
+    expect(result.edit.length).toBeLessThanOrEqual(4);
   });
 });
 

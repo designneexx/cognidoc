@@ -52,16 +52,21 @@ function config(overrides: Partial<RagConfig> = {}): RagConfig {
 
 type Reply = { text: string; stop?: CompleteResult['stop'] };
 
-type Counter = { planCalls: number; planPrompts: string[] };
+type Counter = {
+  planCalls: number;
+  planPrompts: string[];
+  selectCalls: number;
+  selectPrompts: string[];
+};
 
 /** Заглушка: отбор и Планировщик отвечают по сценарию, вызовы считаются. */
 function stubLlm(params: {
-  select?: () => string;
+  select?: (call: number) => string;
   plan: (call: number) => Reply;
 }): Llm & { counter: Counter } {
   // Счётчик живёт отдельным объектом: геттер через Object.assign копирует
   // значение один раз, и `planCalls` навсегда остался бы нулём.
-  const counter: Counter = { planCalls: 0, planPrompts: [] };
+  const counter: Counter = { planCalls: 0, planPrompts: [], selectCalls: 0, selectPrompts: [] };
 
   const answer = (text: string, stop: CompleteResult['stop'] = 'stop'): CompleteResult => ({
     text,
@@ -70,9 +75,12 @@ function stubLlm(params: {
 
   const llm: Llm = {
     async complete(p: CompleteParams): Promise<string> {
-      void p;
+      counter.selectCalls += 1;
+      counter.selectPrompts.push(p.messages.map((message) => message.content).join('\n'));
 
-      return params.select?.() ?? JSON.stringify({ edit: [], read: [], missing: [] });
+      return (
+        params.select?.(counter.selectCalls) ?? JSON.stringify({ edit: [], read: [], missing: [] })
+      );
     },
     async completeFull(p: CompleteParams): Promise<CompleteResult> {
       return answer(await llm.complete(p));
@@ -919,5 +927,199 @@ describe('создание нового файла', () => {
 
     expect(result.instructions.operations).toEqual([]);
     expect(result.missing.join('\n')).toContain('абсолютный путь');
+  });
+});
+
+describe('цели правки и файлы для чтения', () => {
+  /**
+   * Свой проект с настоящими файлами: проверка правки участком читает текст
+   * с диска, и на несуществующем файле отказ придёт по другой причине —
+   * тогда тест перестал бы отличать ограничение целей от отсутствия файла.
+   */
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cognidoc-scope-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function project(files: Record<string, string>): void {
+    for (const [path, content] of Object.entries(files)) {
+      const full = join(dir, path);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content, 'utf8');
+    }
+  }
+
+  function planWith(params: {
+    stepFile: string;
+    operation: Record<string, unknown>;
+    summary?: string;
+  }): string {
+    return JSON.stringify({
+      version: 1,
+      summary: params.summary ?? 'правка',
+      steps: [
+        {
+          order: 1,
+          title: 'шаг',
+          file: params.stepFile,
+          entity: '',
+          place: '',
+          action: 'правка',
+          code: '',
+        },
+      ],
+      operations: [params.operation],
+    });
+  }
+
+  it('правка файла, показанного только для чтения, отбрасывается', async () => {
+    project({ 'a.ts': 'const a = 1;\n', 'b.ts': 'const b = 1;\n' });
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: ['b.ts'], missing: [] }),
+      plan: () =>
+        ({
+          text: planWith({
+            stepFile: 'a.ts',
+            operation: { op: 'patch', path: 'b.ts', find: 'const b = 1;', replace: 'const b = 2;' },
+          }),
+        }) as Reply,
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts'), page('b.ts')]),
+      inventory: '- a.ts\n- b.ts',
+      projectDir: dir,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toEqual([]);
+    expect(result.missing.join('\n')).toContain('только для чтения');
+  });
+
+  it('операция над существующим, но невыбранным файлом отбрасывается', async () => {
+    project({ 'a.ts': 'const a = 1;\n', 'c.ts': 'const c = 1;\n' });
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: () =>
+        ({
+          text: planWith({
+            stepFile: 'a.ts',
+            operation: { op: 'patch', path: 'c.ts', find: 'const c = 1;', replace: 'const c = 2;' },
+          }),
+        }) as Reply,
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts'), page('c.ts')]),
+      inventory: '- a.ts\n- c.ts',
+      projectDir: dir,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toEqual([]);
+    expect(result.missing.join('\n')).toContain('не входит в цели правки');
+  });
+
+  it('write в существующий невыбранный файл отбрасывается: перезапись уничтожила бы его', async () => {
+    project({ 'a.ts': 'const a = 1;\n', 'c.ts': 'const c = 1;\n' });
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: () =>
+        ({
+          text: planWith({
+            stepFile: 'a.ts',
+            operation: { op: 'write', path: 'c.ts', content: 'const c = 2;\n' },
+          }),
+        }) as Reply,
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts'), page('c.ts')]),
+      inventory: '- a.ts\n- c.ts',
+      projectDir: dir,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toEqual([]);
+    expect(result.missing.join('\n')).toContain('не входит в цели правки');
+  });
+
+  it('межпакетная правка работает, когда файл выбран целью', async () => {
+    const app = 'packages/web-docs/src/App.tsx';
+    const llmFile = 'packages/rag/src/llm.ts';
+
+    project({ [app]: 'export const App = null;\n', [llmFile]: 'export const model = 1;\n' });
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [app, llmFile], read: [], missing: [] }),
+      plan: () =>
+        ({
+          text: planWith({
+            stepFile: llmFile,
+            operation: {
+              op: 'patch',
+              path: llmFile,
+              find: 'export const model = 1;',
+              replace: 'export const model = 2;',
+            },
+          }),
+        }) as Reply,
+    });
+
+    const result = await buildPlan({
+      task: `поправь модель в ${llmFile}`,
+      source: sourceOf([page(app), page(llmFile)]),
+      inventory: `- ${app}\n- ${llmFile}`,
+      projectDir: dir,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toHaveLength(1);
+    expect(result.diffs[0]?.after).toContain('export const model = 2;');
+  });
+
+  it('повторный отбор расширяет цели, и правка найденного файла проходит', async () => {
+    project({ 'a.ts': 'const a = 1;\n', 'c.ts': 'const c = 1;\n' });
+
+    const llm = stubLlm({
+      select: (call) =>
+        call === 1
+          ? JSON.stringify({ edit: ['a.ts'], read: [], missing: ['нужен c.ts'] })
+          : JSON.stringify({ edit: ['c.ts'], read: [], missing: [] }),
+      plan: () =>
+        ({
+          text: planWith({
+            stepFile: 'c.ts',
+            operation: { op: 'patch', path: 'c.ts', find: 'const c = 1;', replace: 'const c = 2;' },
+          }),
+        }) as Reply,
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts'), page('c.ts')]),
+      inventory: '- a.ts\n- c.ts',
+      projectDir: dir,
+      llm,
+      config: config(),
+    });
+
+    expect(result.instructions.operations).toHaveLength(1);
+    expect(result.diffs[0]?.after).toContain('const c = 2;');
   });
 });

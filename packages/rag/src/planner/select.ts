@@ -1,5 +1,5 @@
-import { z } from 'zod';
 import { resolveInside } from '@cognidoc/apply';
+import { z } from 'zod';
 import type { RagConfig } from '../config';
 import type { CorpusSource } from '../corpus/load';
 import type { CorpusPage } from '../corpus/types';
@@ -77,6 +77,38 @@ const MAX_MISSING = 8;
 
 /** Новых файлов за один план: столько же, сколько разрешает схема отбора. */
 const MAX_CREATE = 8;
+
+/**
+ * Порог лексического запасного варианта.
+ *
+ * Совпадение только в описании (вес 1) — слишком слабое основание менять файл:
+ * слово из задачи встречается в назначении почти у любой части, и запасной
+ * вариант тянул в план случайные файлы из чужих пакетов. Порог 3 оставляет
+ * совпадения в пути, названии, возможностях и узлах — то есть там, где файл
+ * действительно про это.
+ */
+const MIN_FALLBACK_SCORE = 3;
+
+/**
+ * Сколько файлов даёт запасной вариант.
+ *
+ * Прежде он отдавал столько, сколько помещается в план (`planPages`, то есть
+ * двенадцать), и при неудаче модели править предлагалось сразу дюжине частей.
+ * Запасной вариант — это догадка, а не отбор: четыре кандидата достаточно,
+ * чтобы работа началась, и мало, чтобы превратить промах в беспорядок.
+ */
+const MAX_FALLBACK = 4;
+
+/** Крупные корни, у которых пакет — второй сегмент, а не первый. */
+const NESTED_ROOTS = new Set(['packages', 'apps', 'plugins', 'services']);
+
+/** Корень пакета: `packages/web-docs/src/a.ts` → `packages/web-docs`. */
+function packageRootOf(path: string): string {
+  const parts = path.split('/');
+  const first = parts[0] ?? '';
+
+  return NESTED_ROOTS.has(first) ? parts.slice(0, 2).join('/') : first;
+}
 
 /**
  * Путь в тексте задачи.
@@ -247,6 +279,43 @@ export function explicitPaths(
 }
 
 /**
+ * Подсказка об области правки.
+ *
+ * Задача, назвавшая файл, задаёт и область: правка компонента во фронтенде
+ * почти никогда не требует файлов из `rag` или `core`. Это подсказка, а не
+ * запрет: межпакетная правка остаётся возможной, но модель должна сказать,
+ * зачем ей файл из другого пакета, а не перечислять всё похожее по описанию.
+ */
+function scopeHint(edit: string[], create: string[]): string {
+  const roots = [
+    ...new Set([...edit, ...create].map(packageRootOf).filter((root) => root.length > 0)),
+  ];
+
+  if (roots.length === 0) return '';
+
+  return [
+    `ОБЛАСТЬ ПРАВКИ: задача уже называет файлы в ${roots.join(', ')}.`,
+    'Меняй файлы из этой области. Файл из другого пакета добавляй, только если',
+    'правка там действительно обязательна (общий тип, вызывающий код, конфиг);',
+    'похожее назначение — не причина.',
+  ].join('\n');
+}
+
+/**
+ * Запасной вариант по словам задачи.
+ *
+ * Отдаёт только уверенные совпадения и немного: это догадка на случай, когда
+ * модель промолчала, а не второй отбор. Пустой результат — законный исход,
+ * по нему вызывающий сообщает о нехватке данных.
+ */
+export function lexicalFallback(task: string, pages: CorpusPage[], config: RagConfig): string[] {
+  return lexicalScores(task, pages)
+    .filter((item) => item.page.kind === 'page' && item.score >= MIN_FALLBACK_SCORE)
+    .slice(0, Math.min(config.planPages, MAX_FALLBACK))
+    .map((item) => item.page.path);
+}
+
+/**
  * Смесь выбора модели и лексики.
  *
  * Лексика добавляется, а не заменяет: модель видит назначение и лучше
@@ -266,22 +335,23 @@ export async function selectFiles(params: {
 }): Promise<FileSelection> {
   // До модели: отказ вызова не должен стирать выбор, сделанный в задаче.
   const explicit = explicitPaths(params.task, params.source.pages);
+  const hint = scopeHint(explicit.edit, explicit.create);
 
   const messages = [
     { role: 'system' as const, content: SYSTEM },
     {
       role: 'user' as const,
-      content: [`ЗАДАЧА: ${params.task}`, '', 'ОГЛАВЛЕНИЕ:', renderCatalog(params.source)].join(
-        '\n',
-      ),
+      content: [
+        `ЗАДАЧА: ${params.task}`,
+        '',
+        ...(hint.length > 0 ? [hint, ''] : []),
+        'ОГЛАВЛЕНИЕ:',
+        renderCatalog(params.source),
+      ].join('\n'),
     },
   ];
 
   const byPath = new Map(params.source.pages.map((page) => [page.path, page]));
-  const lexical = lexicalScores(params.task, params.source.pages)
-    .filter((item) => item.page.kind === 'page')
-    .slice(0, params.config.planPages)
-    .map((item) => item.page.path);
 
   let chosen: FileSelection;
 
@@ -355,13 +425,36 @@ export async function selectFiles(params: {
     .slice(0, MAX_CREATE);
 
   /**
-   * Запасной вариант — только когда выбирать нечего. Если явный путь найден,
-   * лексика его не заменяет и не разбавляет: задача называет конкретный файл.
+   * Запасной вариант — только когда выбирать нечего и модель не отказалась.
+   *
+   * Если модель прямо сказала, чего ей не хватает, лексика не заменяет ответ:
+   * «не вижу, где это менять» — это сигнал уточнить задачу, а не разрешение
+   * править первые попавшиеся файлы по совпадению слов. Так же не подставляется
+   * ничего, когда задача уже назвала путь: человек сделал выбор сам.
    */
+  const missing: string[] = [...chosen.missing, ...explicit.missing];
+  const fallback =
+    edit.length === 0 && create.length === 0 && explicit.edit.length === 0
+      ? chosen.missing.length > 0
+        ? []
+        : lexicalFallback(params.task, params.source.pages, params.config)
+      : [];
+
+  if (fallback.length > 0) {
+    missing.push(
+      `файлы выбраны по словам задачи, а не моделью: ${fallback.join(', ')}. ` +
+        'Если это не те файлы, назовите путь в задаче',
+    );
+  } else if (edit.length === 0 && create.length === 0) {
+    missing.push(
+      'не удалось определить, какой файл менять: назовите его в задаче или уточните, что именно нужно изменить',
+    );
+  }
+
   return {
-    edit: edit.length > 0 || create.length > 0 ? edit : lexical.slice(0, params.config.planPages),
+    edit: edit.length > 0 || create.length > 0 ? edit : fallback,
     create,
     read,
-    missing: [...chosen.missing, ...explicit.missing].slice(0, MAX_MISSING),
+    missing: missing.slice(0, MAX_MISSING),
   };
 }

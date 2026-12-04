@@ -208,7 +208,13 @@ export function renderMaterial(
 
   for (const page of read) {
     context.push(
-      `### ${page.path}\nНазначение: ${page.summary}\n\n${(page.raw ?? '').slice(0, Math.floor(readShare))}`,
+      [
+        `### ${page.path}`,
+        'ТОЛЬКО ЧТЕНИЕ: правки сюда не применяются — это контекст, а не цель.',
+        `Назначение: ${page.summary}`,
+        '',
+        (page.raw ?? '').slice(0, Math.floor(readShare)),
+      ].join('\n'),
     );
   }
 
