@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { buildCategoryGraph, type CategoryGraph, type GraphNode } from '../docs/categoryGraph';
 import { DOC, findCategory, nodeAnchor, nodeTitle, routeOf } from '../docs/doc';
 import { CategoryGraphView } from './CategoryGraphView';
+import { CategoryGraph3D } from './CategoryGraph3D';
 import { MarkdownView } from './MarkdownView';
 
 /**
@@ -208,6 +209,7 @@ export function CategoryView() {
         <CategoryGraphView key={category.name} graph={graph} />
       </section>
 
+      <CategoryGraph3D graph={graph} />
       <Entities graph={graph} />
       <Sources parts={category.parts} />
     </article>
