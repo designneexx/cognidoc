@@ -5,6 +5,7 @@ import { DOC, findCategory, nodeAnchor, nodeTitle, routeOf } from '../docs/doc';
 import { CategoryGraphView } from './CategoryGraphView';
 import { CategoryGraph3D } from './CategoryGraph3D';
 import { MarkdownView } from './MarkdownView';
+import { RecentEntities } from './RecentEntities';
 
 /**
  * Страница возможности: описание, граф и сущности.
@@ -160,6 +161,7 @@ export function CategoryView() {
 
   return (
     <article className="page">
+      <RecentEntities />
       <header className="page__head">
         <h1>{category.name}</h1>
         <p className="page__facts">

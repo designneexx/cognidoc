@@ -15,6 +15,7 @@ import {
 } from '../docs/doc';
 import { MarkdownView } from './MarkdownView';
 import { EntityTooltip } from './EntityTooltip';
+import { rememberRecentEntity } from '../docs/recentEntities';
 
 /**
  * Единственный шаблон страницы.
@@ -164,12 +165,43 @@ function useScrollToNode(relPath: string, hash: string): void {
   }, [relPath, hash]);
 }
 
+function useTrackViewedNodes(page: DocPage | undefined): void {
+  useEffect(() => {
+    if (!page || typeof IntersectionObserver === 'undefined') return;
+
+    const nodesById = new Map(page.nodes.map((node) => [nodeAnchor(node.name), node]));
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+
+        const node = nodesById.get((entry.target as HTMLElement).id);
+        if (!node) continue;
+
+        rememberRecentEntity({
+          relPath: page.relPath,
+          name: node.name,
+          owner: node.owner,
+          title: nodeTitle(node),
+        });
+      }
+    });
+
+    for (const id of nodesById.keys()) {
+      const element = document.getElementById(id);
+      if (element) observer.observe(element);
+    }
+
+    return () => observer.disconnect();
+  }, [page]);
+}
+
 export function PageView() {
   const relPath = decodeURIComponent(useParams().relPath ?? '');
   const { hash } = useLocation();
   const page = findPage(relPath);
 
   useScrollToNode(relPath, hash);
+  useTrackViewedNodes(page);
 
   if (!page) {
     return (
