@@ -52,6 +52,7 @@ export type PlanEmitter = (event: PlanEvent) => void;
 /** Что сервис отдаёт в конце: план целиком, уже разложенный для показа. */
 export type PlanPayload = {
   summary: string;
+  report: string;
   steps: PlanStep[];
   operations: { op: string; target: string; reason: string }[];
   diffs: FileDiff[];

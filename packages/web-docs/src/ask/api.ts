@@ -94,6 +94,7 @@ export type PlanResult = {
   id: string;
   url: string;
   summary: string;
+  report: string;
   steps: PlanStep[];
   operations: PlanOperation[];
   diffs: FileDiff[];

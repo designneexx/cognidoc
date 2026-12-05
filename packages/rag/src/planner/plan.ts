@@ -30,7 +30,7 @@ import {
   type Material,
 } from './render';
 import { selectFiles, type FileSelection } from './select';
-import { PLAN_SYSTEM } from './system';
+import { PLAN_SYSTEM, REPORT_SYSTEM } from './system';
 
 /**
  * Планировщик правок.
@@ -64,6 +64,8 @@ import { PLAN_SYSTEM } from './system';
 
 export type PlanBuildResult = {
   instructions: Instructions;
+  /** Markdown-отчёт о плане, исходниках и выполненных проверках. */
+  report: string;
   /**
    * Изменения по файлам: только правленые участки, как в обзоре merge request.
    *
@@ -202,6 +204,41 @@ function fallbackSummary(missing: string[]): string {
   return missing.length > 0
     ? `Правку не удалось спланировать: ${missing.join('; ')}.`
     : 'Правку не удалось спланировать: модель не назвала, что менять.';
+}
+
+function fallbackReport(
+  instructions: Instructions,
+  diffs: FileDiff[],
+  missing: string[],
+  files: FileReport[],
+): string {
+  const paths = [...new Set(diffs.map((diff) => diff.path))];
+  const steps = instructions.steps.map(
+    (step) => `- ${step.file} — ${step.entity || step.title}: ${step.action}`,
+  );
+
+  return [
+    '# Отчёт о работе Планировщика правок',
+    '',
+    '## Итог',
+    instructions.summary,
+    '',
+    '## Изменения и доступный сценарий',
+    'Сформирован план предлагаемых изменений. Планировщик не применяет его к проекту.',
+    ...(steps.length > 0 ? steps : ['Пошаговые изменения не сформированы.']),
+    '',
+    '## Изменённые файлы по diff',
+    ...(paths.length > 0 ? paths.map((path) => `- ${path}`) : ['Diff по файлам отсутствует.']),
+    '',
+    '## Состояние исходников и ограничения',
+    ...(files.length > 0
+      ? files.map((file) => `- ${file.path}: ${file.status}, содержимое — ${file.content}.`)
+      : ['Сведения о прочитанных исходниках не переданы.']),
+    ...(missing.length > 0 ? ['', 'Нехватка или ограничения:', ...missing.map((item) => `- ${item}`)] : []),
+    '',
+    '## Проверка',
+    'Планировщик проверяет допустимость операций и соответствие patch текущему тексту файла. Выполнение тестов и автоматическое применение плана при составлении отчёта не выполнялись.',
+  ].join('\n');
 }
 
 /** Запрос: задача, перечень проекта, цели правки, нехватка и материал. */
@@ -1229,6 +1266,90 @@ async function loadSelectedSources(
   return { source: { ...source, pages }, missing, unread };
 }
 
+async function buildReport(
+  params: PlanParams,
+  facts: {
+    task: string;
+    source: string;
+    instructions: Instructions;
+    diffs: FileDiff[];
+    files: FileReport[];
+    missing: string[];
+    checks: string[];
+  },
+): Promise<string> {
+  const budget = budgetOf(params);
+  const source = facts.source.slice(0, Math.floor(budget * 0.25));
+  const details = JSON.stringify({
+    task: facts.task,
+    summary: facts.instructions.summary,
+    steps: facts.instructions.steps,
+    operations: facts.instructions.operations,
+    diffs: facts.diffs.map(({ path, before, after, added }) => ({
+      path,
+      added,
+      before: before.slice(0, 2_000),
+      after: after.slice(0, 3_000),
+    })),
+    files: facts.files,
+    missing: facts.missing,
+    checks: facts.checks,
+    testsRun: false,
+  }).slice(0, Math.floor(budget * 0.65));
+  const content = [
+    'ФАКТЫ О ПЛАНЕ И ПРОВЕРКАХ:',
+    details,
+    '',
+    'МАТЕРИАЛ ИЗ ИСХОДНИКОВ (может быть ограничен бюджетом):',
+    source,
+    source.length < facts.source.length ? '[материал исходников сокращён; не делай выводов о невидимой части]' : '',
+  ].filter(Boolean).join('\n');
+
+  try {
+    const result = await params.llm.stream(
+      {
+        model: params.config.answerModel,
+        json: false,
+        maxTokens: maxTokensOf(params.config, content),
+        messages: [
+          { role: 'system', content: REPORT_SYSTEM },
+          { role: 'user', content },
+        ],
+      },
+      () => undefined,
+    );
+    const report = result.text.trim();
+    if (report) return report;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return [
+      '## Статус отчёта',
+      `Полный отчёт автоматически сформировать не удалось: ${reason}`,
+      '',
+      '## Подтверждённые сведения',
+      facts.instructions.summary,
+      ...facts.instructions.steps.map((step) => `- ${step.file}: ${step.action}`),
+      '',
+      '## Проверки и ограничения',
+      ...facts.checks.map((check) => `- ${check}`),
+      '- Тесты при формировании плана не запускались; изменения предложены к применению, но этим вызовом не внесены в исходники.',
+    ].join('\n');
+  }
+
+  return [
+    '## Статус отчёта',
+    'Модель не вернула текст отчёта.',
+    '',
+    '## Подтверждённые сведения',
+    facts.instructions.summary,
+    ...facts.instructions.steps.map((step) => `- ${step.file}: ${step.action}`),
+    '',
+    '## Проверки и ограничения',
+    ...facts.checks.map((check) => `- ${check}`),
+    '- Тесты при формировании плана не запускались; изменения предложены к применению, но этим вызовом не внесены в исходники.',
+  ].join('\n');
+}
+
 export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
   const selection = await chooseFiles(params);
   const loaded = await loadSelectedSources(params.projectDir, params.source, selection);
@@ -1514,15 +1635,28 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
 
   params.emit?.({ type: 'stage', stage: 'diff', note: 'Считаю изменения по файлам' });
 
+  const diffs = diffsOf(params.projectDir, finalInstructions.operations);
+  const finalMissing = [
+    ...missing,
+    ...verified.problems,
+    ...whyNoOperations(draft, material, first.stop),
+    ...draft.dropped.map((item) => `${item.where}: ${item.reason}`),
+  ];
+  const report = await buildReport(params, {
+    task: params.task,
+    source: materialText(currentMaterial),
+    instructions: finalInstructions,
+    diffs,
+    files: [...reports.values()],
+    missing: finalMissing,
+    checks: verified.problems,
+  });
+
   return {
     instructions: finalInstructions,
-    diffs: diffsOf(params.projectDir, finalInstructions.operations),
-    missing: [
-      ...missing,
-      ...verified.problems,
-      ...whyNoOperations(draft, material, first.stop),
-      ...draft.dropped.map((item) => `${item.where}: ${item.reason}`),
-    ],
+    diffs,
+    report,
+    missing: finalMissing,
     truncated: material.chunked.map((item) => item.path),
     files: [...reports.values()],
   };

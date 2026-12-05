@@ -37,6 +37,7 @@ const BODY_LIMIT = '1mb';
  */
 export type PlanResponse = {
   summary: string;
+  report: string;
   steps: InstructionStep[];
   operations: { op: string; target: string; reason: string }[];
   diffs: FileDiff[];
@@ -51,6 +52,7 @@ function toPlanResponse(result: PlanBuildResult): PlanResponse {
 
   return {
     summary: instructions.summary,
+    report: result.report,
     steps: instructions.steps,
     operations: instructions.operations.map((item) => ({
       op: item.op,

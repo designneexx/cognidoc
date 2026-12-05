@@ -301,6 +301,13 @@ export function PlanView({ plan }: { plan: PlanResult }) {
         </p>
       ) : null}
 
+      {plan.report ? (
+        <section className="plan__report">
+          <h3>Отчёт о работе</h3>
+          <MarkdownView markdown={plan.report} />
+        </section>
+      ) : null}
+
       {plan.files && plan.files.length > 0 ? <PlanFiles files={plan.files} /> : null}
 
       <h3>Что менять</h3>
