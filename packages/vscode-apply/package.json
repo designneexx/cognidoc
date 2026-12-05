@@ -1,6 +1,5 @@
 {
-  "name": "cognidoc-vscode-apply",
-  "publisher": "cognidoc",
+  "name": "@cognidoc/vscode-apply",
   "version": "0.1.0",
   "private": true,
   "description": "Просмотр и применение планов Cognidoc в Visual Studio Code",
