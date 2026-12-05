@@ -27,16 +27,42 @@ export type NodeUsage = {
   text: string;
 };
 
-/** Файлы, которым разрешено ссылаться на узел: зависимые плюс его собственный. */
+/**
+ * Файлы, которым разрешено ссылаться на узел: сам файл и все достижимые
+ * зависимые.
+ *
+ * Обход обратных рёбер обязателен: использование может идти не напрямую,
+ * а через barrel-файл или другой промежуточный модуль — потребитель зависит
+ * от реэкспорта, а не от файла объявления. Прежде брались только
+ * непосредственные зависимые, и такая связь отбрасывалась: у узла оставались
+ * пустыми и `dependencies`, и `dependents`.
+ *
+ * `visited` защищает от циклов: в графе они есть, и без него обход не
+ * закончился бы.
+ */
 function allowedFiles(relPath: string, being: Being, graph: DependencyGraph): Set<string> {
   const file = being.files.find((item) => item.relPath === relPath);
   if (!file) return new Set([relPath]);
 
-  const dependents = [...(graph.dependents.get(file.id) ?? [])]
-    .map((id) => being.files.find((item) => item.id === id)?.relPath)
-    .filter((path): path is string => path !== undefined);
+  const byId = new Map(being.files.map((item) => [item.id, item]));
+  const allowed = new Set<string>([relPath]);
+  const visited = new Set<string>([file.id]);
+  const queue = [file.id];
 
-  return new Set([relPath, ...dependents]);
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+
+    for (const dependent of graph.dependents.get(id) ?? []) {
+      if (visited.has(dependent)) continue;
+
+      visited.add(dependent);
+      const path = byId.get(dependent)?.relPath;
+      if (path) allowed.add(path);
+      queue.push(dependent);
+    }
+  }
+
+  return allowed;
 }
 
 /** Строка внутри самого объявления — не использование, а оно само. */
@@ -50,8 +76,20 @@ export function usagesOf(
   being: Being,
   graph: DependencyGraph,
   limit: number,
+  /**
+   * Кэш разрешённых файлов по пути.
+   *
+   * Связи ищутся для каждой сущности, а файлов на порядок меньше. Без кэша
+   * обход зависимых повторялся бы тысячи раз за фазу.
+   */
+  cache?: Map<string, Set<string>>,
 ): NodeUsage[] {
-  const allowed = allowedFiles(node.relPath, being, graph);
+  let allowed = cache?.get(node.relPath);
+
+  if (!allowed) {
+    allowed = allowedFiles(node.relPath, being, graph);
+    cache?.set(node.relPath, allowed);
+  }
 
   return (index.usages.get(node.name) ?? [])
     .filter((usage) => allowed.has(usage.relPath))
@@ -64,6 +102,16 @@ export function reachOf(usages: NodeUsage[]): number {
   return new Set(usages.map((usage) => usage.relPath)).size;
 }
 
+/** Одна и та же сущность: файл, имя и диапазон совпадают. */
+function isSameEntity(left: EntityNode, right: EntityNode): boolean {
+  return (
+    left.relPath === right.relPath &&
+    left.name === right.name &&
+    left.fromLine === right.fromLine &&
+    left.toLine === right.toLine
+  );
+}
+
 export function dependenciesOf(
   node: EntityNode,
   entities: EntityNode[],
@@ -72,19 +120,13 @@ export function dependenciesOf(
   graph: DependencyGraph,
 ): { entity: EntityNode; usages: NodeUsage[] }[] {
   const result: { entity: EntityNode; usages: NodeUsage[] }[] = [];
+  const cache = new Map<string, Set<string>>();
 
   for (const entity of entities) {
     // Сущность не считаем зависимостью самой себя.
-    if (
-      entity.relPath === node.relPath &&
-      entity.name === node.name &&
-      entity.fromLine === node.fromLine &&
-      entity.toLine === node.toLine
-    ) {
-      continue;
-    }
+    if (isSameEntity(entity, node)) continue;
 
-    const usages = usagesOf(entity, index, being, graph, Number.MAX_SAFE_INTEGER).filter(
+    const usages = usagesOf(entity, index, being, graph, Number.MAX_SAFE_INTEGER, cache).filter(
       (usage) =>
         usage.relPath === node.relPath && usage.line >= node.fromLine && usage.line <= node.toLine,
     );
@@ -105,12 +147,28 @@ export function dependentsOf(
   graph: DependencyGraph,
 ): { entity: EntityNode; usages: NodeUsage[] }[] {
   const result: { entity: EntityNode; usages: NodeUsage[] }[] = [];
+  const cache = new Map<string, Set<string>>();
+
+  /**
+   * Упоминания цели ищутся один раз на весь обход: зависимые кандидаты
+   * проверяются по одному и тому же набору. Прежде `dependenciesOf`
+   * вызывался на каждого кандидата и заново обходил граф — на крупном
+   * проекте это тысячи лишних проходов.
+   */
+  const usages = usagesOf(node, index, being, graph, Number.MAX_SAFE_INTEGER, cache);
 
   for (const candidate of entities) {
-    const [dependency] = dependenciesOf(candidate, [node], index, being, graph);
+    if (isSameEntity(candidate, node)) continue;
 
-    if (dependency) {
-      result.push({ entity: candidate, usages: dependency.usages });
+    const own = usages.filter(
+      (usage) =>
+        usage.relPath === candidate.relPath &&
+        usage.line >= candidate.fromLine &&
+        usage.line <= candidate.toLine,
+    );
+
+    if (own.length > 0) {
+      result.push({ entity: candidate, usages: own });
     }
   }
 

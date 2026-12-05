@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CachedResponse, ResponseCache } from '@cognidoc/contracts';
 
@@ -40,7 +40,14 @@ export function createFsCache(rootDir: string, enabled: boolean): ResponseCache 
 
       try {
         const file = join(dir, `${entry.key}.json`);
-        writeFileSync(file, JSON.stringify(entry, null, 2), 'utf-8');
+        /**
+         * Запись через временный файл: обрыв посреди `writeFileSync` оставил
+         * бы обрезанный JSON, и ответ пришлось бы получать заново. Переименование
+         * атомарно — читатель видит либо старую, либо новую запись.
+         */
+        const temp = `${file}.${process.pid}.tmp`;
+        writeFileSync(temp, JSON.stringify(entry, null, 2), 'utf-8');
+        renameSync(temp, file);
       } catch {
         // Кэш не критичен: не записался — просто заплатим за вызов.
       }

@@ -69,6 +69,8 @@ describe('неполный разбор', () => {
   it('не считает макрос C++ доказанной зависимостью', () => {
     const parsed = parse('#include <vector>\n#define X 1\nclass A {};', '.cpp');
 
-    expect(parsed.imports).toEqual([{ specifier: 'vector', form: 'include' }]);
+    // Угловые скобки — системный заголовок: форма include сохранена,
+    // `local: false` отличает его от кавычек.
+    expect(parsed.imports).toEqual([{ specifier: 'vector', form: 'include', local: false }]);
   });
 });

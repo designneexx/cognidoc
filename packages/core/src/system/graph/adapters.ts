@@ -322,8 +322,17 @@ function kindOf(item: SyntaxImport): ImportKind {
     case 'using':
       // Пространство имён не адресует файл: это внешняя ссылка по определению.
       return 'external';
-    case 'use':
     case 'include':
+      /**
+       * `#include "core.hpp"` — заголовок проекта, `#include <vector>` —
+       * системный. Прежде оба считались внешними, и локальная связь между
+       * переводом и его заголовком терялась на резолвинге.
+       */
+      if (item.local === true) return 'internal';
+      if (item.local === false) return 'external';
+
+      return classify(item.specifier);
+    case 'use':
     case 'dynamic':
     case 'static':
     case 'reexport':
@@ -374,8 +383,12 @@ function fromLegacy(file: FileNode, content: string): ImportExtraction {
  * Дерево идёт первым: если для расширения есть грамматика, регулярные
  * выражения не участвуют вовсе. Это не оптимизация — регулярка на строке
  * `const doc = "import x from './fake'"` даёт ребро, которого нет в коде.
- * Текстовый путь остаётся для языков без грамматики и на случай, когда
- * грамматика не загрузилась.
+ *
+ * Если индекс передан, его статус — окончательный. Прежде `unsupported`
+ * молча уходил в регулярный запасной путь и возвращался как `ok`: «грамматика
+ * не загрузилась» выглядело успешно разобранным файлом без импортов. Теперь
+ * не разобранный файл говорит об этом сам, а запасной путь остаётся только
+ * для языков, у которых грамматики нет вовсе.
  */
 export function extractImportsDetailed(
   file: FileNode,
@@ -383,11 +396,7 @@ export function extractImportsDetailed(
   index?: SyntaxIndex,
 ): ImportExtraction {
   if (!languageForExt(file.ext)) return fromLegacy(file, content);
-
-  if (index) {
-    const parsed = index.get(file, content);
-    if (parsed.status !== 'unsupported') return fromParsed(parsed);
-  }
+  if (index) return fromParsed(index.get(file, content));
 
   return fromLegacy(file, content);
 }

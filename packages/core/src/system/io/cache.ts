@@ -49,9 +49,20 @@ export class Cache {
     return stored as T;
   }
 
-  set<T>(key: string, role: string, value: T): void {
+  /**
+   * Записать ответ. Ожидание важно: порт может быть асинхронным (база,
+   * внешний кэш), и без `await` запись терялась при первом же обрыве —
+   * ровно тогда, когда кэш и нужен. Сбой записи прогон не роняет: это
+   * один лишний вызов модели, а не потеря результата.
+   */
+  async set<T>(key: string, role: string, value: T): Promise<void> {
     this.memory.set(key, value);
-    this.port.set({ key, role, createdAt: new Date().toISOString(), value });
+
+    try {
+      await this.port.set({ key, role, createdAt: new Date().toISOString(), value });
+    } catch {
+      // Кэш не критичен: не записался — просто заплатим за вызов.
+    }
   }
 }
 

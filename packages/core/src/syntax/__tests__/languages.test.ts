@@ -112,6 +112,7 @@ const CASES: Case[] = [
     ext: '.cpp',
     content: [
       '#include <vector>',
+      '#include "core.hpp"',
       'class Svc {',
       ' public:',
       '  void run();',
@@ -120,7 +121,7 @@ const CASES: Case[] = [
       'void Svc::run() {}',
     ].join('\n'),
     expectDecls: ['класс:-.Svc', 'метод:Svc.run', 'поле:Svc.count', 'метод:Svc.run'],
-    expectImports: ['include:vector'],
+    expectImports: ['include:vector', 'include:core.hpp'],
   },
   {
     ext: '.rs',
@@ -219,5 +220,20 @@ describe('извлечение объявлений по языкам', () => {
 
     expect(parsed.decls).toEqual([]);
     expect(parsed.imports).toEqual([{ specifier: './events', form: 'reexport' }]);
+  });
+
+  it('отличает локальный заголовок C++ от системного', () => {
+    const parsed = parseContent({
+      relPath: 'main.cpp',
+      ext: '.cpp',
+      content: ['#include "core.hpp"', '#include <vector>'].join('\n'),
+    });
+
+    // Кавычки — заголовок проекта, угловые скобки — системный: от этого
+    // зависит, станет ли include ребром графа.
+    expect(parsed.imports).toEqual([
+      { specifier: 'core.hpp', form: 'include', local: true },
+      { specifier: 'vector', form: 'include', local: false },
+    ]);
   });
 });

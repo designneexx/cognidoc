@@ -52,7 +52,7 @@ const RESOLVE_EXTENSIONS = [
 const INDEX_NAMES = ['index', 'mod', '__init__', 'main'];
 
 /** Корни, от которых часто пишут «абсолютные» внутренние импорты. */
-const SOURCE_ROOTS = ['', 'src/', 'lib/', 'app/', 'source/', 'internal/', 'pkg/'];
+const SOURCE_ROOTS = ['', 'src/', 'lib/', 'app/', 'source/', 'internal/', 'pkg/', 'include/'];
 
 function normalize(path: string): string {
   const parts: string[] = [];
@@ -279,8 +279,22 @@ function resolveOne(
   }
 
   // 3. Не относительный и не пакет: возможно, это внутренний путь от корня исходников.
-  //    Точки и обратные слэши приводим к слэшам — так java/c#/python
-  //    попадают в ту же схему, что и остальные.
+  //    Сначала спецификатор пробуется как файл — вместе с точкой в расширении.
+  //    `core.hpp` из `#include "core.hpp"` — имя файла, а не `core/hpp`; прежде
+  //    точка в расширении превращалась в разделитель, и локальный заголовок
+  //    не находился ни по одному корню.
+  const literal = raw.specifier.replace(/\\/g, '/').replace(/^\/+/, '');
+
+  for (const root of SOURCE_ROOTS) {
+    for (const candidate of candidatesFor(normalize(root + literal))) {
+      const hit = index.byPath.get(candidate);
+      if (hit && hit.id !== from.id) return { fileIds: [hit.id], external: false };
+    }
+  }
+
+  // 3b. Точечная запись: `com.acme.Engine` — это путь, а не имя файла.
+  //     Точки и обратные слэши приводим к слэшам — так java/c#/python
+  //     попадают в ту же схему, что и остальные.
   const asPath = raw.specifier.replace(/[.\\]/g, '/').replace(/^\/+/, '');
 
   for (const root of SOURCE_ROOTS) {
@@ -308,6 +322,14 @@ function resolveOne(
     }
   }
 
+  /**
+   * Внутренняя цель, которой нет в проекте, — не внешняя зависимость.
+   *
+   * `#include "missing.hpp"` — это сломанная связь внутри проекта, а не
+   * системная библиотека; статус unresolved говорит об этом прямо.
+   */
+  if (raw.kind === 'internal') return { fileIds: [], external: false };
+
   return { fileIds: [], external: true };
 }
 
@@ -324,6 +346,8 @@ export type GraphBuildResult = {
     parsePartial: number;
     /** Файлы, которые не удалось разобрать: их зависимости неизвестны. */
     parseFailed: number;
+    /** Файлы, разбор которых не поддержан: грамматика не загрузилась или файл велик. */
+    parseUnsupported: number;
   };
 };
 
@@ -402,6 +426,7 @@ export function buildDependencyGraph(
   let packageEdges = 0;
   let parsePartial = 0;
   let parseFailed = 0;
+  let parseUnsupported = 0;
 
   for (const file of being.files) {
     dependencies.set(file.id, new Set());
@@ -425,6 +450,7 @@ export function buildDependencyGraph(
 
     if (extracted.status === 'partial') parsePartial++;
     if (extracted.status === 'failed') parseFailed++;
+    if (extracted.status === 'unsupported') parseUnsupported++;
     if (extracted.status === 'failed') continue;
 
     const imports = extracted.imports;
@@ -506,6 +532,7 @@ export function buildDependencyGraph(
       packageEdges,
       parsePartial,
       parseFailed,
+      parseUnsupported,
     },
   };
 }

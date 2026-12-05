@@ -1,4 +1,4 @@
-import type { AuthorRole, Config } from '../config';
+import { modelFor, type AuthorRole, type Config } from '../config';
 import type { CompletionResult, Provider } from '../llm/provider';
 import type { Budget } from '../system/io/budget';
 import { Cache, RunArtifacts } from '../system/io/cache';
@@ -70,9 +70,16 @@ export async function consult<In, Out>(
   const label = spec.describe?.(input);
   const who = label ? `${spec.role} · ${label}` : spec.role;
 
-  // Ключ считаем по готовому промпту: он полностью определяет запрос,
-  // поэтому совпадение ключа гарантирует совпадение смысла.
-  const cacheKey = Cache.key(spec.role, spec.promptVersion, { system, user });
+  /**
+   * Ключ считаем по готовому промпту и модели.
+   *
+   * Модель входит в ключ обязательно: после перехода со слабой модели на
+   * сильную старые ответы иначе считались бы годными, и прогон молча
+   * продолжал бы опираться на прежнее качество. Смена модели — смена ответа,
+   * а не только способа его получить.
+   */
+  const model = modelFor(ctx.config, spec.role);
+  const cacheKey = Cache.key(spec.role, spec.promptVersion, { model, system, user });
   const cached = await ctx.cache.get<Out>(cacheKey);
   if (cached !== undefined) {
     ctx.budget.recordCacheHit();
@@ -120,7 +127,7 @@ export async function consult<In, Out>(
     }
 
     const value = (spec.finalize?.(result.value, input) ?? result.value) as Out;
-    ctx.cache.set(cacheKey, spec.role, value);
+    await ctx.cache.set(cacheKey, spec.role, value);
     return value;
   }
 

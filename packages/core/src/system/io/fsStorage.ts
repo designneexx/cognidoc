@@ -3,6 +3,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -40,7 +41,13 @@ export function createFsStorage(rootDir: string): StorageProvider {
       const path = pathFor(snapshot.kind, snapshot.id);
       const replaced = existsSync(path);
 
-      writeFileSync(path, JSON.stringify(snapshot, null, 2), 'utf-8');
+      /**
+       * Атомарная замена: снимок — это состояние прогона, и обрезанный JSON
+       * после обрыва хуже отсутствующего файла — его нельзя даже прочитать.
+       */
+      const temp = `${path}.${process.pid}.tmp`;
+      writeFileSync(temp, JSON.stringify(snapshot, null, 2), 'utf-8');
+      renameSync(temp, path);
 
       return { id: snapshot.id, replaced };
     },
@@ -92,6 +99,7 @@ export function createFsStorage(rootDir: string): StorageProvider {
 
             // Убираем payload для list
             const { payload, ...meta } = snapshot;
+            void payload;
             snapshots.push(meta);
           } catch {
             // Битый файл — пропускаем
@@ -218,6 +226,7 @@ export function createInMemoryStorage(): StorageProvider & { snapshots: Map<stri
         if (!statuses.includes(snapshot.status)) continue;
 
         const { payload, ...meta } = snapshot;
+        void payload;
         result.push(meta);
       }
 

@@ -11,20 +11,24 @@ import type { SyntaxImport } from '../types';
  * `"core.hpp"`), а форма `include` говорит потребителю, что цель не доказана.
  */
 
-function includeSpecifier(node: SyntaxNode): string {
+function includeSpecifier(node: SyntaxNode): { specifier: string; local: boolean } | undefined {
   const target = node.namedChildren.find(
     (child) => child.type === 'string_literal' || child.type === 'system_lib_string',
   );
-  if (!target) return '';
+  if (!target) return undefined;
 
-  return target.text.replace(/^["<]/, '').replace(/[">]$/, '').trim();
+  const specifier = target.text.replace(/^["<]/, '').replace(/[">]$/, '').trim();
+  if (!specifier) return undefined;
+
+  // Кавычки — заголовок проекта, угловые скобки — системный.
+  return { specifier, local: target.type === 'string_literal' };
 }
 
 export function cppImports(node: SyntaxNode): SyntaxImport[] {
   if (node.type !== 'preproc_include') return [];
-  const specifier = includeSpecifier(node);
+  const found = includeSpecifier(node);
 
-  return specifier ? [{ specifier, form: 'include' }] : [];
+  return found ? [{ specifier: found.specifier, form: 'include', local: found.local }] : [];
 }
 
 /** Имя объявителя: `void run(int)` → `run`, в том числе через указатель. */

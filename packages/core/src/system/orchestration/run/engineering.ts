@@ -34,10 +34,20 @@ export async function analyseLayers(
     });
   }
 
-  info(`разобрано ${representations.size} из ${structure.topology.components.length} компонент`);
+  /**
+   * Сводка фазы: успехи против **читаемых** компонент, а не против всех.
+   *
+   * Прежде здесь стояло «365 из 366 компонент» — в знаменателе были и бинарные
+   * файлы, и это читалось как зависший счётчик. На деле счётчик фазы дошёл
+   * до конца, а одна компонента не разобралась; так и написано.
+   */
+  const failed = readableCount - representations.size;
+  info(
+    `разобрано ${representations.size} из ${readableCount} читаемых компонент` +
+      (failed > 0 ? `; не удалось: ${failed}` : ''),
+  );
   run.artifacts.write('03-representations', [...representations.values()]);
   await saveRepresentationsSnapshot(run, structure, representations);
-
 
   if (representations.size === 0) {
     throw new Error('Ни одна компонента не разобрана — дальнейшие фазы бессмысленны.');
@@ -66,7 +76,7 @@ async function analyseLayer(
   if (failed > 0) {
     warn(
       `слой ${layer.layerIndex}: не разобрано компонент — ${failed}. ` +
-      `Эти файлы попадут в раздел «Файлы вне разбора» справочника.`,
+        `Эти файлы попадут в раздел «Файлы вне разбора» справочника.`,
     );
   }
 }
@@ -148,14 +158,30 @@ export async function refineWithSearch(
 ): Promise<void> {
   const search = run.ports.search;
   const limit = run.config.engineerIterationLimit;
-  if (!search || limit <= 1) return;
 
+  /**
+   * Уточнение идёт между фазами 3 и 4 и до сих пор не печатало ничего, кроме
+   * `step` под `-v`. На тёплом кэше вызовы мгновенные, но консоль молчит —
+   * и прогон выглядит зависшим сразу после сводки о компонентах. Печатаем
+   * начало и каждую итерацию обычным `info`.
+   */
+  if (limit <= 1) return;
+
+  const waiting = [...representations.values()].filter((item) => item.openQuestions.length > 0);
+
+  if (waiting.length === 0) return;
+  if (!search) {
+    info(`уточнение через поиск недоступно: ${waiting.length} компонент с открытыми вопросами`);
+    return;
+  }
+
+  info(`уточнение через поиск: ${waiting.length} компонент с открытыми вопросами`);
 
   for (let iteration = 1; iteration < limit; iteration += 1) {
     const pending = [...representations.values()].filter((item) => item.openQuestions.length > 0);
     if (pending.length === 0) return;
 
-    step(`Итерация ${iteration + 1}: уточнение ${pending.length} компонент с открытыми вопросами`);
+    info(`Итерация ${iteration + 1}: уточнение ${pending.length} компонент с открытыми вопросами`);
     const deps = analysisDeps(run, structure, representations);
     const refined = await refineRound(run, { structure, deps, search }, pending);
 
@@ -196,7 +222,7 @@ async function refineOne(
   } catch (error) {
     warn(
       `Не удалось уточнить ${representation.relPaths.join(', ')}: ` +
-      `${error instanceof Error ? error.message : String(error)}`,
+        `${error instanceof Error ? error.message : String(error)}`,
     );
     return false;
   }

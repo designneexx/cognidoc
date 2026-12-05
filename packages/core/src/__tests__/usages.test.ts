@@ -45,6 +45,22 @@ const CONSUMER_DEPENDENTS = [
 // Ничего не импортирует, но содержит то же имя: ловушка для текстового поиска.
 const STRANGER = ['export function other() {', '  return "loadThing";', '}', ''].join('\n');
 
+/**
+ * Реэкспорт через barrel: объявление достижимо не напрямую, а через модуль.
+ * Такой потребитель законно использует сущность, но в `graph.dependents`
+ * файла объявления его нет — он зависит от barrel, а не от `declared.ts`.
+ */
+const BARREL = ["export { loadThing } from './declared';", ''].join('\n');
+
+const INDIRECT_CONSUMER = [
+  "import { loadThing } from './barrel';",
+  '',
+  'export function runIndirectThing() {',
+  '  return loadThing();',
+  '}',
+  '',
+].join('\n');
+
 function node(): EntityNode {
   return {
     name: 'loadThing',
@@ -73,6 +89,8 @@ describe('usagesOf', () => {
       'src/stranger.ts': STRANGER,
       'src/consumer-dep.ts': CONSUMER_DEP,
       'src/consumer-dependents.ts': CONSUMER_DEPENDENTS,
+      'src/barrel.ts': BARREL,
+      'src/indirect-consumer.ts': INDIRECT_CONSUMER,
     });
 
     being = scanBeing(project.rootDir, { hardFileCharLimit: 400_000 });
@@ -149,6 +167,48 @@ describe('usagesOf', () => {
     );
 
     expect(inside).toEqual([]);
+  });
+
+  it('находит использование через barrel-файл', () => {
+    const dependency = node();
+    const consumer: EntityNode = {
+      ...node(),
+      name: 'runIndirectThing',
+      relPath: 'src/indirect-consumer.ts',
+      fromLine: 3,
+      toLine: 5,
+      declaration: 'function runIndirectThing() { return loadThing(); }',
+    };
+
+    const result = dependentsOf(dependency, [consumer], index, being, graph);
+
+    expect(result).toHaveLength(1);
+    expect(result[0]?.usages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ relPath: 'src/indirect-consumer.ts', line: 4 }),
+      ]),
+    );
+  });
+
+  it('находит зависимость внутри сущности через barrel-файл', () => {
+    const dependency = node();
+    const consumer: EntityNode = {
+      ...node(),
+      name: 'runIndirectThing',
+      relPath: 'src/indirect-consumer.ts',
+      fromLine: 3,
+      toLine: 5,
+    };
+
+    const result = dependenciesOf(consumer, [consumer, dependency], index, being, graph);
+
+    expect(result).toHaveLength(1);
+    expect(result[0]?.entity.name).toBe('loadThing');
+    expect(result[0]?.usages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ relPath: 'src/indirect-consumer.ts', line: 4 }),
+      ]),
+    );
   });
 
   it('соблюдает ограничение на число мест', () => {

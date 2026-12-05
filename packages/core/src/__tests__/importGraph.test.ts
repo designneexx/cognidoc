@@ -1,7 +1,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import { createSyntaxIndex, type SyntaxIndex } from '../syntax/index';
 import { FileStore } from '../system/being/fileStore';
 import { scanBeing } from '../system/being/fsScanner';
-import { extractImports } from '../system/graph/adapters';
+import { extractImports, extractImportsDetailed } from '../system/graph/adapters';
 import { buildDependencyGraph } from '../system/graph/importGraph';
 import type { Being, DependencyGraph, FileNode } from '../types';
 import { makeProject } from './fixture';
@@ -265,5 +266,144 @@ describe('extractImports', () => {
   it('не считает импортом текст внутри строки', () => {
     const found = extractImports(node('a.ts', '.ts'), `const s = "import x from './fake'";`);
     expect(found).toEqual([]);
+  });
+});
+
+/**
+ * Импорты после миграции на дерево.
+ *
+ * Проверка идёт через настоящий `buildDependencyGraph` с индексом разбора:
+ * ошибка была не в извлечении, а на резолвинге — точка в расширении C++
+ * превращалась в разделитель пути, и локальный заголовок уходил во внешние.
+ */
+function buildWithSyntax(files: Record<string, string>): ReturnType<typeof build> & {
+  stats: ReturnType<typeof buildDependencyGraph>['stats'];
+} {
+  const project = makeProject(files);
+  cleanup = project.cleanup;
+
+  const being = scanBeing(project.rootDir, { hardFileCharLimit: 400_000 });
+  const store = new FileStore(24_000, 12_000);
+  const { graph, stats } = buildDependencyGraph(being, store, createSyntaxIndex());
+  const byId = new Map(being.files.map((file) => [file.id, file]));
+  const byPath = new Map(being.files.map((file) => [file.relPath, file]));
+
+  return {
+    being,
+    graph,
+    stats,
+    pathOf: (id) => byId.get(id)?.relPath ?? id,
+    depsOf: (relPath) => {
+      const node = byPath.get(relPath) as FileNode | undefined;
+      if (!node) throw new Error(`нет файла ${relPath}`);
+      return [...(graph.dependencies.get(node.id) ?? [])]
+        .map((id) => byId.get(id)?.relPath ?? id)
+        .sort();
+    },
+  };
+}
+
+describe('buildDependencyGraph — импорты tree-sitter', () => {
+  it('C++: локальный заголовок в кавычках даёт resolved-связь', () => {
+    const { depsOf } = buildWithSyntax({
+      'src/main.cpp': '#include "core.hpp"\nint main() { return 0; }\n',
+      'src/core.hpp': '#pragma once\nint core();\n',
+    });
+
+    expect(depsOf('src/main.cpp')).toEqual(['src/core.hpp']);
+  });
+
+  it('C++: системный заголовок остаётся внешним', () => {
+    const { being, graph } = buildWithSyntax({
+      'src/main.cpp': '#include <vector>\nint main() { return 0; }\n',
+    });
+    const main = being.files.find((file) => file.relPath === 'src/main.cpp')!;
+    const edge = graph.edges.find((item) => item.from === main.id);
+
+    expect(edge).toMatchObject({ status: 'external', specifier: 'vector', to: '__external__' });
+  });
+
+  it('C++: отсутствующий локальный заголовок — unresolved, а не external', () => {
+    const { being, graph } = buildWithSyntax({
+      'src/main.cpp': '#include "missing.hpp"\nint main() { return 0; }\n',
+    });
+    const main = being.files.find((file) => file.relPath === 'src/main.cpp')!;
+    const edge = graph.edges.find((item) => item.from === main.id);
+
+    expect(edge).toMatchObject({ status: 'unresolved', specifier: 'missing.hpp' });
+  });
+
+  it('C#: using, совпавший с путём, даёт resolved-связь', () => {
+    const { depsOf } = buildWithSyntax({
+      'src/App/Program.cs': 'using App.Core;\nclass Program {}\n',
+      'src/App/Core.cs': 'namespace App.Core;\nclass Core {}\n',
+    });
+
+    expect(depsOf('src/App/Program.cs')).toEqual(['src/App/Core.cs']);
+  });
+
+  it('C#: системное пространство имён остаётся внешним', () => {
+    const { being, graph } = buildWithSyntax({
+      'src/Program.cs': 'using System.Linq;\nclass Program {}\n',
+    });
+    const program = being.files.find((file) => file.relPath === 'src/Program.cs')!;
+    const edge = graph.edges.find((item) => item.from === program.id);
+
+    expect(edge).toMatchObject({ status: 'external', specifier: 'System.Linq' });
+  });
+});
+
+describe('статус разбора не маскируется под файл без импортов', () => {
+  const file: FileNode = {
+    id: 'a.ts',
+    relPath: 'a.ts',
+    absPath: 'a.ts',
+    name: 'a.ts',
+    ext: '.ts',
+    sizeBytes: 0,
+    isBinary: false,
+  };
+
+  function stub(status: 'failed' | 'unsupported' | 'partial'): SyntaxIndex {
+    return {
+      get: () => ({ relPath: 'a.ts', ext: '.ts', status, decls: [], imports: [], errors: [] }),
+      stats: () => ({ parsed: 1, failed: 0, partial: 0, unsupported: 0 }),
+    } as unknown as SyntaxIndex;
+  }
+
+  it('ошибка разбора остаётся ошибкой, а не пустым списком', () => {
+    expect(extractImportsDetailed(file, 'x', stub('failed'))).toMatchObject({
+      imports: [],
+      status: 'failed',
+    });
+  });
+
+  it('неподдержанный разбор не подменяется регулярным путём', () => {
+    // Прежде `unsupported` уходил в legacy-адаптер и возвращался как `ok`:
+    // «грамматика не загрузилась» выглядело успешно разобранным файлом.
+    expect(extractImportsDetailed(file, 'x', stub('unsupported'))).toMatchObject({
+      imports: [],
+      status: 'unsupported',
+    });
+  });
+
+  it('файл без импортов разобран успешно — это другой статус', () => {
+    expect(extractImportsDetailed(file, 'const a = 1;', createSyntaxIndex())).toMatchObject({
+      imports: [],
+      status: 'ok',
+    });
+  });
+
+  it('неподдержанные файлы считаются отдельно в статистике графа', () => {
+    const project = makeProject({ 'a.ts': 'const a = 1;' });
+    cleanup = project.cleanup;
+
+    const being = scanBeing(project.rootDir, { hardFileCharLimit: 400_000 });
+    const store = new FileStore(24_000, 12_000);
+    const { graph, stats } = buildDependencyGraph(being, store, stub('unsupported'));
+
+    expect(stats.parseUnsupported).toBeGreaterThan(0);
+    expect(stats.parseFailed).toBe(0);
+    expect(graph.edges).toEqual([]);
   });
 });
