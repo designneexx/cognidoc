@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { AskWiki } from './components/AskWiki';
 import { CategoryView } from './components/CategoryView';
+import { DisplaySettings } from './components/DisplaySettings';
 import { Overview } from './components/Overview';
 import { PageView } from './components/PageView';
 import { Sidebar } from './components/Sidebar';
@@ -54,6 +55,7 @@ function Layout() {
             ))}
           </select>
         </label>
+        <DisplaySettings />
       </header>
       <Sidebar />
       <main className="content">

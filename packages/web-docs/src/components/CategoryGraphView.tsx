@@ -3,6 +3,7 @@ import {
   Background,
   Controls,
   Handle,
+  MiniMap,
   Position,
   ReactFlow,
   type Edge,
@@ -309,6 +310,17 @@ export function CategoryGraphView({ graph }: { graph: CategoryGraph }) {
         >
           <Background gap={18} size={1} />
           <Controls showInteractive={false} />
+          <MiniMap
+            className="graph__minimap"
+            nodeColor={(node) => {
+              const data = node.data as { tint?: string; kind?: string };
+
+              return data.tint ?? (data.kind === 'category' ? 'var(--muted)' : 'var(--accent)');
+            }}
+            maskColor="color-mix(in srgb, var(--bg) 68%, transparent)"
+            pannable
+            zoomable
+          />
         </ReactFlow>
       </div>
 
