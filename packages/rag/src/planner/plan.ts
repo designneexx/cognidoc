@@ -206,40 +206,40 @@ function fallbackSummary(missing: string[]): string {
     : 'Правку не удалось спланировать: модель не назвала, что менять.';
 }
 
-function fallbackReport(
-  instructions: Instructions,
-  diffs: FileDiff[],
-  missing: string[],
-  files: FileReport[],
-): string {
-  const paths = [...new Set(diffs.map((diff) => diff.path))];
-  const steps = instructions.steps.map(
-    (step) => `- ${step.file} — ${step.entity || step.title}: ${step.action}`,
-  );
+// function fallbackReport(
+//   instructions: Instructions,
+//   diffs: FileDiff[],
+//   missing: string[],
+//   files: FileReport[],
+// ): string {
+//   const paths = [...new Set(diffs.map((diff) => diff.path))];
+//   const steps = instructions.steps.map(
+//     (step) => `- ${step.file} — ${step.entity || step.title}: ${step.action}`,
+//   );
 
-  return [
-    '# Отчёт о работе Планировщика правок',
-    '',
-    '## Итог',
-    instructions.summary,
-    '',
-    '## Изменения и доступный сценарий',
-    'Сформирован план предлагаемых изменений. Планировщик не применяет его к проекту.',
-    ...(steps.length > 0 ? steps : ['Пошаговые изменения не сформированы.']),
-    '',
-    '## Изменённые файлы по diff',
-    ...(paths.length > 0 ? paths.map((path) => `- ${path}`) : ['Diff по файлам отсутствует.']),
-    '',
-    '## Состояние исходников и ограничения',
-    ...(files.length > 0
-      ? files.map((file) => `- ${file.path}: ${file.status}, содержимое — ${file.content}.`)
-      : ['Сведения о прочитанных исходниках не переданы.']),
-    ...(missing.length > 0 ? ['', 'Нехватка или ограничения:', ...missing.map((item) => `- ${item}`)] : []),
-    '',
-    '## Проверка',
-    'Планировщик проверяет допустимость операций и соответствие patch текущему тексту файла. Выполнение тестов и автоматическое применение плана при составлении отчёта не выполнялись.',
-  ].join('\n');
-}
+//   return [
+//     '# Отчёт о работе Планировщика правок',
+//     '',
+//     '## Итог',
+//     instructions.summary,
+//     '',
+//     '## Изменения и доступный сценарий',
+//     'Сформирован план предлагаемых изменений. Планировщик не применяет его к проекту.',
+//     ...(steps.length > 0 ? steps : ['Пошаговые изменения не сформированы.']),
+//     '',
+//     '## Изменённые файлы по diff',
+//     ...(paths.length > 0 ? paths.map((path) => `- ${path}`) : ['Diff по файлам отсутствует.']),
+//     '',
+//     '## Состояние исходников и ограничения',
+//     ...(files.length > 0
+//       ? files.map((file) => `- ${file.path}: ${file.status}, содержимое — ${file.content}.`)
+//       : ['Сведения о прочитанных исходниках не переданы.']),
+//     ...(missing.length > 0 ? ['', 'Нехватка или ограничения:', ...missing.map((item) => `- ${item}`)] : []),
+//     '',
+//     '## Проверка',
+//     'Планировщик проверяет допустимость операций и соответствие patch текущему тексту файла. Выполнение тестов и автоматическое применение плана при составлении отчёта не выполнялись.',
+//   ].join('\n');
+// }
 
 /** Запрос: задача, перечень проекта, цели правки, нехватка и материал. */
 function requestText(

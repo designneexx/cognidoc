@@ -22,7 +22,7 @@ export default defineConfig({
 
   core: {
     /** Сколько запросов к модели идёт одновременно. */
-    concurrency: 4,
+    concurrency: 50,
     /** Файл крупнее — режется на куски по `chunkChars`. */
     maxFileChars: 24_000,
     chunkChars: 12_000,

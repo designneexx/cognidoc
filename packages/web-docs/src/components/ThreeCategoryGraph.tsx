@@ -7,6 +7,8 @@ import { DOC } from '../docs/doc';
 type Graph3DNode = {
   id: string;
   label: string;
+  detail?: string;
+  description?: string;
   kind: GraphNode['kind'];
   category?: string;
   relPath?: string;
@@ -47,11 +49,6 @@ type ForceGraphApi = {
   enableNodeDrag(value: boolean): ForceGraphApi;
   _destructor(): void;
 };
-
-function scoreColor(score: number): string {
-  const hue = 0.34 * (1 - Math.max(0, Math.min(1, score)));
-  return `hsl(${Math.round(hue * 360)} 76% 48%)`;
-}
 
 export function getRiskColor(risk: number): string {
   // Ограничиваем значение в диапазоне [0, 1]
@@ -134,6 +131,8 @@ function makeGraphData(graph: CategoryGraph): GraphData {
       risk,
       color: getRiskColor(risk),
       size,
+      detail: node.detail,
+      description: node.description
     } satisfies Graph3DNode;
   });
 
@@ -159,8 +158,6 @@ export function ThreeCategoryGraph({
   const data = useMemo(() => makeGraphData(graph), [graph]);
   onNodeClickRef.current = onNodeClick;
 
-  console.log('????');
-
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return undefined;
@@ -175,7 +172,7 @@ export function ThreeCategoryGraph({
       .nodeId('id')
       .nodeLabel(
         (node) =>
-          `${node.label}\n${node.kind} · ${node.lines} строк · ${node.dependencies} зависимостей · риск ${Math.round(node.risk * 100)}%`,
+          `<h3><strong>${node.name}</strong></h3> ${node.detail || node.description || node.label}\n${node.kind} · ${node.lines} строк · ${node.dependencies} зависимостей · риск ${Math.round(node.risk * 100)}%`,
       )
       .nodeVal((node) => node.size)
       .nodeColor((node) => node.color)

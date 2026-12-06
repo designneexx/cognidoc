@@ -323,7 +323,13 @@ export function contextsOf(
       const node = byKey.get(nodeKey(skeletonOf(entity)));
       if (!node) continue;
 
-      result.set(entity.key, {
+      /**
+       * Ключ — `nodeKey`, а не `entity.key` (`имя@строка`): по нему контекст
+       * ищет `applyRelations` после того, как узлы пересобраны из ответа.
+       * Разные схемы адресации давали промах на каждом узле, и связи
+       * оставались в промпте, но не попадали в документацию.
+       */
+      result.set(nodeKey(node), {
         key: nodeKey(node),
         usages: usagesOf(node, input.index, input.being, input.graph, input.usageLimit),
         dependencies: relationOf(node, all, input, 'dependencies'),
@@ -435,7 +441,8 @@ export async function runAnatomist(
           declaration: entity.declaration,
         })),
         contexts: entities.flatMap((entity) => {
-          const context = input.contexts.get(entity.key);
+          // Тот же ключ, что в `contextsOf`: иначе контекст не найдётся.
+          const context = input.contexts.get(nodeKey(entity));
 
           return context ? [context] : [];
         }),

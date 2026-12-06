@@ -277,4 +277,66 @@ describe('промпт объединённого автора', () => {
     expect(prompt).toContain('МЕСТО В ПОРЯДКЕ ИЗУЧЕНИЯ: после конфигурации');
     expect(prompt).toContain('function run() {}');
   });
+
+  it('передаёт роль соседа отдельно от краткого описания и вместе с dependents/usages', () => {
+    const prompt = anatomyRolesSpec.buildPrompt({
+      relPaths: ['src/a.ts'],
+      purpose: 'часть системы',
+      source: '=== src/a.ts ===\n1  function run() { helper(); }',
+      entities: [
+        {
+          key: 'run@1',
+          name: 'run',
+          kind: 'функция',
+          fromLine: 1,
+          toLine: 1,
+          declaration: 'function run',
+        },
+      ],
+      contexts: [
+        {
+          key: 'src/a.ts#run:1-1',
+          usages: [{ relPath: 'src/b.ts', line: 4, text: 'run();' }],
+          dependencies: [
+            {
+              name: 'helper',
+              relPath: 'src/c.ts',
+              fromLine: 2,
+              toLine: 5,
+              declaration: 'function helper',
+              usages: [{ relPath: 'src/a.ts', line: 1, text: 'helper();' }],
+              description: 'возвращает готовое значение',
+              detail: 'её зовут при каждой загрузке',
+            },
+          ],
+          dependents: [
+            {
+              name: 'main',
+              relPath: 'src/d.ts',
+              fromLine: 1,
+              toLine: 9,
+              declaration: 'function main',
+              usages: [],
+            },
+          ],
+        },
+      ],
+      dependencies: [],
+      dependents: [],
+      connections: [],
+      presupposes: [],
+      placement: '',
+      capabilities: [],
+    });
+
+    // Роль зависимости видна как отдельный факт, а не вместо краткого описания.
+    expect(prompt).toContain('возвращает готовое значение');
+    expect(prompt).toContain('Роль в системе: её зовут при каждой загрузке');
+    expect(prompt).toContain('ОТ НЕЁ ЗАВИСЯТ СУЩНОСТЕЙ:');
+    expect(prompt).toContain('Имя сущности: main');
+    expect(prompt).toContain('src/a.ts:1 — helper();');
+    expect(prompt.indexOf('возвращает готовое значение')).toBeLessThan(
+      prompt.indexOf('Роль в системе: её зовут'),
+    );
+  });
 });

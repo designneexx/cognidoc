@@ -11,10 +11,10 @@ import type {
   FileRepresentation,
 } from '../../types';
 import type { SymbolIndex } from '../being/symbolIndex';
-import { acceptCapabilities, nodeKey } from '../emit/capabilities';
+import { acceptCapabilities } from '../emit/capabilities';
 import { dependenciesOf, dependentsOf, usagesOf } from '../graph/usages';
 import { itemDone, itemFailed, itemStarted } from '../io/logger';
-import { roleMatches, type AnatomyRolesContext } from './anatomy';
+import { roleMatches } from './anatomy';
 import { runPool } from './scheduler';
 
 /**
@@ -169,61 +169,6 @@ function directRelationsOf(
 
     seen.add(key);
     result.push(relation);
-  }
-
-  return result;
-}
-
-/**
- * Контекст сущностей для объединённого вызова.
- *
- * Считается до обращения к модели: объединённый автор получает связи вместе
- * с сущностями, а не досчитывает их сам. Побочный результат — те же данные
- * остаются в узлах для следующих фаз, как и прежде.
- */
-export function attachContext(
-  representations: Map<string, FileRepresentation>,
-  input: RolesInput,
-): Map<FileRepresentation, AnatomyRolesContext[]> {
-  const targets = [...representations.values()].filter(
-    (representation) => (representation.nodes ?? []).length > 0,
-  );
-  const allEntities = targets.flatMap((representation) => representation.nodes ?? []);
-  const result = new Map<FileRepresentation, AnatomyRolesContext[]>();
-
-  for (const representation of targets) {
-    const nodes = representation.nodes ?? [];
-    const contexts: AnatomyRolesContext[] = [];
-
-    for (const node of nodes) {
-      const relation = (direction: 'dependencies' | 'dependents') =>
-        directRelationsOf(node, allEntities, input, direction).map(({ entity, usages }) => ({
-          name: entity.name,
-          relPath: entity.relPath,
-          fromLine: entity.fromLine,
-          toLine: entity.toLine,
-          description: allEntities.find(
-            (item) =>
-              item.name === entity.name &&
-              item.fromLine === entity.fromLine &&
-              item.toLine === entity.toLine,
-          )?.description,
-          usages,
-          declaration: entity.declaration,
-          selfDescriptveness: entity.selfDescriptveness,
-        }));
-
-      node.dependencies = relation('dependencies');
-      node.dependents = relation('dependents');
-      contexts.push({
-        key: nodeKey(node),
-        usages: usagesOf(node, input.index, input.being, input.graph, input.usageLimit),
-        dependencies: node.dependencies,
-        dependents: node.dependents,
-      });
-    }
-
-    result.set(representation, contexts);
   }
 
   return result;

@@ -4,9 +4,25 @@ import type {
   EpistemicVerdict,
   FileRepresentation,
 } from '../../../types';
+import { nodeKey } from '../../emit/capabilities';
 import { info, phase } from '../../io/logger';
-import { contextsOf, discover, runAnatomist, type Discovered, type RolesPayload } from '../anatomy';
+import {
+  contextsOf,
+  discover,
+  runAnatomist,
+  type AnatomyRolesContext,
+  type Discovered,
+  type RolesPayload,
+} from '../anatomy';
 import { runEpistemologist } from '../epistemology';
+import {
+  layerIndexOf,
+  orderByLayers,
+  remember,
+  runInLayers,
+  withKnown,
+  type RelationFacts,
+} from '../layers';
 import { applyRoles } from '../roles';
 import { runVocabulary } from '../vocabulary';
 import type { RunContext } from './context';
@@ -129,47 +145,24 @@ async function assignRoles(
     usageLimit: run.config.inquiryUsageLimit,
   });
 
-  const representations = new Map(
-    discovered.map((item) => [item.representation.relPaths.join(','), item.representation]),
-  );
-
-  const anatomy = await runAnatomist(run.author, {
+  const representations = representationsOf(discovered);
+  const totals = await assignByLayers(
+    run,
+    structure,
     representations,
-    being: run.being,
-    store: run.store,
-    graph: structure.graph,
-    fileById: structure.fileById,
-    syntax: run.syntax,
     discovered,
-    presupposesOf: (representation) => {
-      const verdict = enrichment.verdicts.get(representation.componentId);
-
-      return {
-        presupposes: verdict?.presupposes ?? [],
-        placement: verdict?.reason ?? '',
-      };
-    },
-    capabilities: enrichment.vocabulary.map((capability) => ({
-      name: capability.name,
-      rationale: capability.rationale,
-    })),
     contexts,
-  });
-
-  const roles = applyPayload(discovered, anatomy.roles, enrichment.vocabulary);
-  const assigned = [...representations.values()]
-    .flatMap((item) => item.nodes ?? [])
-    .filter((node) => (node.capabilities ?? []).length > 0).length;
-
-  info(
-    `сущностей принято: ${anatomy.accepted}, отброшено проверкой: ${anatomy.rejected}` +
-      (anatomy.rejected > 0 ? ' — ссылки на строки не подтвердились' : ''),
-  );
-  info(
-    `описано ролей: ${roles.described}, из них с метками: ${roles.tagged}, ` +
-      `с возможностью: ${assigned}`,
+    enrichment,
   );
 
+  /**
+   * Контексты уже содержат `dependencies`/`dependents`, но до сих пор уходили
+   * только в промпт. Без этой записи узлы оставались с пустыми массивами,
+   * и документация публиковала пустые связи, хотя разбор их нашёл.
+   */
+  applyRelations(discovered, contexts);
+
+  logRoles(representations, totals);
   run.artifacts.write(
     '05-anatomy',
     [...representations.values()].map((item) => ({
@@ -178,6 +171,125 @@ async function assignRoles(
     })),
   );
   writeRoles(run, representations);
+}
+
+/** Итоги фазы: за серию слоёв их накапливается столько же, сколько за один прогон. */
+type Totals = { accepted: number; rejected: number; described: number; tagged: number };
+
+function representationsOf(discovered: Discovered[]): Representations {
+  return new Map(
+    discovered.map((item) => [item.representation.relPaths.join(','), item.representation]),
+  );
+}
+
+/**
+ * Слои топологии по очереди: зависимости объясняются раньше зависящих.
+ *
+ * Внутри слоя работы идут параллельно, но их результат становится виден
+ * только после завершения всего слоя. Иначе `detail` одного узла опирался бы
+ * на недоделанную работу соседа, зависящего от него самого.
+ */
+async function assignByLayers(
+  run: RunContext,
+  structure: ProjectStructure,
+  representations: Representations,
+  discovered: Discovered[],
+  contexts: Map<string, AnatomyRolesContext>,
+  enrichment: Enrichment,
+): Promise<Totals> {
+  const layerOf = layerIndexOf(structure.topology);
+  const layers = orderByLayers(discovered, (item) => layerOf.get(item.representation.componentId));
+  const known = new Map<string, RelationFacts>();
+  const totals: Totals = { accepted: 0, rejected: 0, described: 0, tagged: 0 };
+
+  await runInLayers(layers, (layer) =>
+    assignLayer(run, structure, representations, layer, enrichment, contexts, known, totals),
+  );
+
+  return totals;
+}
+
+/** Один слой: вызов автора, применение ролей и пополнение книги знаний. */
+async function assignLayer(
+  run: RunContext,
+  structure: ProjectStructure,
+  representations: Representations,
+  layer: Discovered[],
+  enrichment: Enrichment,
+  contexts: Map<string, AnatomyRolesContext>,
+  known: Map<string, RelationFacts>,
+  totals: Totals,
+): Promise<void> {
+  const anatomy = await runAnatomist(run.author, {
+    // Весь список: по нему Анатом берёт назначение соседей по графу,
+    // а не только тех, кто попал в текущий слой.
+    representations,
+    being: run.being,
+    store: run.store,
+    graph: structure.graph,
+    fileById: structure.fileById,
+    syntax: run.syntax,
+    discovered: layer,
+    presupposesOf: (representation) => {
+      const verdict = enrichment.verdicts.get(representation.componentId);
+
+      return { presupposes: verdict?.presupposes ?? [], placement: verdict?.reason ?? '' };
+    },
+    capabilities: enrichment.vocabulary.map((capability) => ({
+      name: capability.name,
+      rationale: capability.rationale,
+    })),
+    contexts: withKnown(contexts, known),
+  });
+
+  const applied = applyPayload(layer, anatomy.roles, enrichment.vocabulary);
+
+  totals.accepted += anatomy.accepted;
+  totals.rejected += anatomy.rejected;
+  totals.described += applied.described;
+  totals.tagged += applied.tagged;
+
+  // Только после слоя: соседи по слою не видят ролей друг друга.
+  remember(
+    layer.flatMap((item) => item.representation.nodes ?? []),
+    known,
+  );
+}
+
+function logRoles(representations: Representations, totals: Totals): void {
+  const assigned = [...representations.values()]
+    .flatMap((item) => item.nodes ?? [])
+    .filter((node) => (node.capabilities ?? []).length > 0).length;
+
+  info(
+    `сущностей принято: ${totals.accepted}, отброшено проверкой: ${totals.rejected}` +
+      (totals.rejected > 0 ? ' — ссылки на строки не подтвердились' : ''),
+  );
+  info(
+    `описано ролей: ${totals.described}, из них с метками: ${totals.tagged}, ` +
+      `с возможностью: ${assigned}`,
+  );
+}
+
+/**
+ * Переносит найденные связи из контекстов в сами узлы.
+ *
+ * Ключ — `nodeKey` (путь, имя, строки), а не только имя: в цикле из нескольких
+ * файлов `run` может стоять дважды, и связь по имени прилипла бы не к тому.
+ */
+export function applyRelations(
+  discovered: Discovered[],
+  contexts: Map<string, AnatomyRolesContext>,
+): void {
+  for (const item of discovered) {
+    for (const node of item.representation.nodes ?? []) {
+      const context = contexts.get(nodeKey(node));
+      if (!context) continue;
+
+      node.dependencies = context.dependencies;
+      node.dependents = context.dependents;
+    }
+  }
 }
 
 /** Ролевая часть применяется к тому же ответу: повторного вызова нет. */

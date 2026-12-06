@@ -40,6 +40,12 @@ export type Usage = { relPath: string; line: number; text: string };
 /** Связь сущности с соседями: то, по чему видно её роль, а не назначение. */
 export type RelatedEntity = EntityRelation & {
   description?: string;
+  /**
+   * Роль соседа, если его слой уже разобран. Идёт отдельно от краткого
+   * описания: автор должен опираться на роль зависимости, а не пересказывать
+   * её поведение заново.
+   */
+  detail?: string;
   selfDescriptveness?: number;
 };
 
@@ -97,9 +103,10 @@ const SYSTEM = [
   '- selfDescriptveness: 0 — без контекста не понять, 1 — всё ясно из описания.',
   '',
   'ВТОРАЯ — nodes: чем сущность является для системы.',
-  '- detail: как ею пользуются другие части, какие у неё ограничения и что',
-  '  сломается, если поведение изменить; связи dependencies/dependents — материал',
-  '  для этого, но объясняй роль связи только там, где она понятна из контекста;',
+  '- detail: роль в проекте, а не пересказ description: на что опираются другие',
+  '  части через dependents и места использования; если у зависимости уже показана',
+  '  «Роль в системе», продолжай от неё, а не повторяй её; где связей не хватает —',
+  '  ограничения и что сломается, если поведение изменить;',
   '- tags: короткие метки назначения («кэширование», «разбор аргументов»),',
   '  нижний регистр, два-четыре; тег реализации («асинхронная функция») не годится;',
   '- capabilities: имена ТОЛЬКО из присланного перечня, дословно, одно-три.',
@@ -125,7 +132,7 @@ const NODE_SHAPE = S.object({
   name: S.string('имя сущности дословно как во входных данных, с владельцем: Bench.run'),
   detail: S.string(
     [
-      'как ею пользуются другие части системы и как именно;',
+      'роль в проекте: на что опираются dependents и места использования;',
       'детали реализации: поля объекта, аргументы и результат функции;',
       'ограничения и риски: что сломается, если её поведение изменить.',
     ].join('\n'),
@@ -139,7 +146,7 @@ const NODE_SHAPE = S.object({
 
 export const anatomyRolesSpec: AuthorSpec<AnatomyRolesInput, AnatomyRolesOutput> = {
   role: AuthorRole.AnatomyRoles,
-  promptVersion: 'anatomy-roles.v1',
+  promptVersion: 'anatomy-roles.v2',
   system: SYSTEM,
   shape: S.object({
     descriptions: S.optional(
@@ -243,6 +250,8 @@ function pushRelated(parts: string[], title: string, relations: RelatedEntity[])
     parts.push(`Имя сущности: ${relation.name}`);
     parts.push(`Ссылка: ${relation.relPath}:${relation.fromLine}-${relation.toLine}`);
     if (relation.description) parts.push(relation.description);
+    // Роль соседа — отдельным фактом: она не заменяет краткое описание.
+    if (relation.detail) parts.push(`Роль в системе: ${relation.detail}`);
 
     for (const usage of relation.usages) {
       parts.push(`- ${usage.relPath}:${usage.line} — ${usage.text.trim()}`);
