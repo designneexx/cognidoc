@@ -1,5 +1,6 @@
 import { execSync } from 'child_process';
 import * as esbuild from 'esbuild';
+import { cjsInterop } from '../../scripts/esbuild-cjs-interop.mjs';
 
 const options = {
   entryPoints: ['src/index.ts'],
@@ -16,6 +17,7 @@ const options = {
    * как их и ставит npm.
    */
   external: ['tree-sitter', 'tree-sitter-*', 'web-tree-sitter'],
+  ...cjsInterop,
   plugins: [
     {
       name: 'TypeScriptDeclarationsPlugin',

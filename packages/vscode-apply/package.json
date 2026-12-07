@@ -69,7 +69,9 @@
     "tsc": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.json && node esbuild.config.mjs",
     "lint:check": "eslint src",
-    "lint:write": "eslint src --fix"
+    "lint:write": "eslint src --fix",
+    "yalc:publish": "yalc publish",
+    "yalc:push": "yalc push"
   },
   "dependencies": {
     "@cognidoc/apply": "^0.1.0"

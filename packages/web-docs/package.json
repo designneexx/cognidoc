@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "lint:check": "eslint src",
     "lint:write": "eslint src --fix",
-    "tsc": "tsc"
+    "tsc": "tsc",
+    "yalc:publish": "yalc publish",
+    "yalc:push": "yalc push"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.3",

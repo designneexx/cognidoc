@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -9,7 +10,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
  * что stdout чист, инструменты видны и ответы приходят.
  */
 
-const root = resolve(import.meta.dirname, '..', '..');
+const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
 /**
  * Запуск через tsx, а не через `node --experimental-strip-types`.

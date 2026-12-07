@@ -7,7 +7,9 @@
     "build": "node esbuild.config.mjs",
     "dev": "npm run build -- --watch",
     "pack": "npm pack",
-    "tsc": "tsc"
+    "tsc": "tsc",
+    "yalc:publish": "yalc publish",
+    "yalc:push": "yalc push"
   },
   "keywords": [
     "cli",
@@ -29,7 +31,7 @@
     ".": "./dist/index.js"
   },
   "bin": {
-    "auto-js-doc-gen": "dist/index.js"
+    "cognidoc-gen": "dist/index.js"
   },
   "license": "ISC",
   "description": "Позволяет автоматически генерировать документацию JSDoc к вашему коду на typescript",

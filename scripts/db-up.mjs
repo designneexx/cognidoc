@@ -17,6 +17,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 const IMAGE = 'pgvector/pgvector:pg18';
@@ -29,7 +30,7 @@ const DATABASE = 'postgres';
 /** Порт наружу: 5433, чтобы не спорить с локальным PostgreSQL. */
 const PORT = process.env.COGNIDOC_DB_PORT?.trim() || '5433';
 
-const ROOT = join(import.meta.dirname, '..');
+const ROOT = join(fileURLToPath(new URL('..', import.meta.url)));
 
 /**
  * Адрес базы из `.env`, если он там уже есть.
@@ -54,7 +55,13 @@ function existingUrl() {
 function credentials() {
   const url = existingUrl();
   if (!url) {
-    return { user: USER, password: DEFAULT_PASSWORD, database: DATABASE, port: PORT, url: undefined };
+    return {
+      user: USER,
+      password: DEFAULT_PASSWORD,
+      database: DATABASE,
+      port: PORT,
+      url: undefined,
+    };
   }
 
   const parsed = new URL(url);
@@ -88,7 +95,14 @@ function assertDocker() {
 
 /** Состояние контейнера: нет / остановлен / работает. */
 function containerState() {
-  const found = run('docker', ['ps', '-a', '--filter', `name=^${CONTAINER}$`, '--format', '{{.State}}']);
+  const found = run('docker', [
+    'ps',
+    '-a',
+    '--filter',
+    `name=^${CONTAINER}$`,
+    '--format',
+    '{{.State}}',
+  ]);
 
   return found === '' ? 'missing' : found;
 }
@@ -124,14 +138,24 @@ function createContainer() {
 function waitReady(attempts = 30) {
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      run('docker', ['exec', CONTAINER, 'pg_isready', '-U', CREDENTIALS.user, '-d', CREDENTIALS.database]);
+      run('docker', [
+        'exec',
+        CONTAINER,
+        'pg_isready',
+        '-U',
+        CREDENTIALS.user,
+        '-d',
+        CREDENTIALS.database,
+      ]);
       return;
     } catch {
       execFileSync(process.execPath, ['-e', 'setTimeout(() => {}, 1000)']);
     }
   }
 
-  throw new Error(`контейнер ${CONTAINER} не стал готовым за ${attempts} секунд — смотрите docker logs`);
+  throw new Error(
+    `контейнер ${CONTAINER} не стал готовым за ${attempts} секунд — смотрите docker logs`,
+  );
 }
 
 function ensureVectorExtension() {

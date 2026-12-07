@@ -16,9 +16,9 @@
 
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = join(import.meta.dirname, '..');
+const ROOT = join(fileURLToPath(new URL('..', import.meta.url)));
 
 /** `.env` читается вручную: у скрипта нет сборки, а `dotenv` не обязателен. */
 function loadEnv() {
@@ -74,9 +74,7 @@ async function loadRag() {
   try {
     readFileSync(entry);
   } catch {
-    throw new Error(
-      'Пакет rag не собран. Выполните: npm run build --workspace @cognidoc/rag',
-    );
+    throw new Error('Пакет rag не собран. Выполните: npm run build --workspace @cognidoc/rag');
   }
 
   return import(pathToFileURL(entry).href);
@@ -157,10 +155,7 @@ async function main() {
 async function forceSync(index, input) {
   const { projectId } = index.config;
 
-  await index.pool.query(
-    'DELETE FROM cognidoc_index_state WHERE project_id = $1',
-    [projectId],
-  );
+  await index.pool.query('DELETE FROM cognidoc_index_state WHERE project_id = $1', [projectId]);
   console.log('· указатель поколения сброшен (--force)');
 
   return index.sync(input);

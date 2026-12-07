@@ -15,7 +15,8 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "import": "./dist/index.js",
+      "require": "./dist/index.js"
     }
   },
   "files": [
@@ -23,10 +24,12 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node esbuild.config.mjs",
     "prepack": "npm run build",
     "lint:check": "eslint src",
     "lint:write": "eslint src --fix",
-    "tsc": "tsc"
+    "tsc": "tsc",
+    "yalc:publish": "yalc publish",
+    "yalc:push": "yalc push"
   }
 }

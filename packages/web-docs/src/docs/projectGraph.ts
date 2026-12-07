@@ -122,7 +122,7 @@ export function buildProjectGraph(
   doc: Documentation,
   options: { level?: ProjectGraphLevel; packagePath?: string; relPath?: string } = {},
 ): ProjectGraph {
-  const level = options.level ?? 'packages';
+  const level: ProjectGraphLevel = options.level ?? 'packages';
   const pages = Object.values(doc.pages).sort((a, b) => a.relPath.localeCompare(b.relPath));
   const roots = packageRoots(doc.pages);
   const pagesByPackage = new Map<string, DocPage[]>();
@@ -150,7 +150,7 @@ export function buildProjectGraph(
     const packagePages = pagesByPackage.get(root) ?? [];
     const id = packageId(root);
     const isExpanded = level !== 'packages' && root === visiblePackage;
-    if (!isExpanded || level === 'packages') {
+    if (!isExpanded || (level as ProjectGraphLevel) === 'packages') {
       const lineCount = packagePages.reduce((sum, page) => sum + linesOf(page), 0);
       const dependencies = packagePages.reduce((sum, page) => sum + (page.dependsOn?.length ?? 0), 0);
       addNode({

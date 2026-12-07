@@ -1,6 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'pathe';
+import { join } from 'pathe';
 import type pg from 'pg';
 
 /**
@@ -13,7 +12,7 @@ import type pg from 'pg';
  * полусостояния.
  */
 
-const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'migrations');
+const MIGRATIONS_DIR = join(__dirname, 'migrations');
 
 export type MigrationResult = { applied: string[]; skipped: string[] };
 

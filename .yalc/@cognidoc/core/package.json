@@ -11,7 +11,9 @@
     "pregenerate:jsdoc": "npm run build",
     "generate:jsdoc": "npx --no -- philosophy-doc-gen generate --dir C:\\Users\\designexx\\Desktop\\js-doc-generator",
     "dry": "npm run build && node dist/main.js generate --dir . --dry",
-    "tsc": "tsc"
+    "tsc": "tsc",
+    "yalc:publish": "yalc publish",
+    "yalc:push": "yalc push"
   },
   "private": false,
   "publishConfig": {
@@ -30,9 +32,21 @@
   ],
   "dependencies": {
     "@cognidoc/contracts": "^0.1.0",
+    "jsonrepair": "^3.15.0",
     "openai": "^7.4.0",
+    "tree-sitter": "^0.25.1",
+    "tree-sitter-c-sharp": "^0.24.0",
+    "tree-sitter-cpp": "^0.23.4",
+    "tree-sitter-go": "^0.25.0",
+    "tree-sitter-java": "^0.23.5",
+    "tree-sitter-javascript": "^0.25.0",
+    "tree-sitter-php": "^0.24.2",
+    "tree-sitter-python": "^0.25.0",
+    "tree-sitter-ruby": "^0.23.1",
+    "tree-sitter-rust": "^0.24.0",
+    "tree-sitter-typescript": "^0.23.2",
     "uuid": "^14.0.1",
     "winston": "^3.17.0"
   },
-  "yalcSig": "7e0b85496c39ab51f12512113c49dad3"
+  "yalcSig": "0ed52fed9ecbb15e2f3f7f4e639c9ae2"
 }

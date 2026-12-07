@@ -5,7 +5,11 @@
   "private": false,
   "description": "Конфигурация проекта для cognidoc: поиск, загрузка и валидация cognidoc.config.*",
   "exports": {
-    ".": "./dist/index.js"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.cjs",
+      "require": "./dist/index.cjs"
+    }
   },
   "types": "./dist/index.d.ts",
   "files": [
@@ -16,10 +20,12 @@
     "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && node ../../scripts/fix-esm-imports.mjs dist",
+    "build": "node esbuild.config.mjs",
     "lint:check": "eslint src",
     "lint:write": "eslint src --fix",
-    "tsc": "tsc"
+    "tsc": "tsc",
+    "yalc:publish": "yalc publish",
+    "yalc:push": "yalc push"
   },
   "dependencies": {
     "@cognidoc/contracts": "^0.1.0",

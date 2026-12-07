@@ -2,7 +2,7 @@
   "version": "v1",
   "packages": {
     "@cognidoc/core": {
-      "signature": "7e0b85496c39ab51f12512113c49dad3",
+      "signature": "0ed52fed9ecbb15e2f3f7f4e639c9ae2",
       "pure": true
     }
   }

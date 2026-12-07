@@ -2,7 +2,7 @@ import ForceGraph3D from '3d-force-graph';
 import * as THREE from 'three';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { DOC, nodeAnchor, routeOf, type DocNode, type DocPage } from '../docs/doc';
+import { DOC, nodeAnchor, routeOf, type DocPage } from '../docs/doc';
 
 type NodeKind = 'project' | 'package' | 'file' | 'entity';
 type ProjectNode = {
@@ -69,17 +69,13 @@ function getPackages(pages: DocPage[]): PackageGroup[] {
   const boundaries = nested.length > 0 ? nested : [''];
 
   return boundaries.map((dir) => {
-    const manifest = pages.find((page) => page.relPath === (dir ? `${dir}/package.json` : 'package.json'));
-    const label = dir || DOC?.project || 'Проект';
+    const label = dir ? dir.slice(dir.lastIndexOf('/') + 1) : DOC?.project || 'Проект';
     return {
       id: `package:${dir || '.'}`,
       dir,
       label,
       pages: pages.filter((page) => inside(page.relPath, dir)),
     };
-  }).map((group) => {
-    const manifest = pages.find((page) => page.relPath === (group.dir ? `${group.dir}/package.json` : 'package.json'));
-    return { ...group, label: manifest?.name || group.label };
   });
 }
 
@@ -155,7 +151,6 @@ function buildVisibleGraph(activeId: string, packages: PackageGroup[], pages: Do
     }
   }
 
-  const activePageCount = activePackage?.pages.length ?? pages.length;
   const root = makeNode({
     id: activeId,
     label: isProject ? DOC?.project ?? 'Проект' : activePackage?.label ?? activePage?.relPath ?? activeId,

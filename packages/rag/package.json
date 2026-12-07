@@ -1,25 +1,34 @@
 {
   "name": "@cognidoc/rag",
   "version": "0.1.0",
-  "type": "module",
   "description": "«Спроси Вики»: ответы на вопросы о проекте по представлению, которое сгенерировал @cognidoc/core",
-  "private": true,
+  "private": false,
   "exports": {
-    ".": "./dist/index.js",
-    "./index-store": "./dist/index-store/index.js"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.cjs",
+      "import": "./dist/index.cjs"
+    },
+    "./index-store": {
+      "types": "./dist/index-store/index.d.ts",
+      "require": "./dist/index-store/index.cjs",
+      "import": "./dist/index-store/index.cjs"
+    }
   },
   "types": "./dist/index.d.ts",
   "bin": {
-    "cognidoc-rag": "./src/bin.ts"
+    "cognidoc-rag": "./dist/bin.cjs"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json && node ../../scripts/fix-esm-imports.mjs dist && node -e \"require('node:fs').cpSync('src/index-store/migrations','dist/index-store/migrations',{recursive:true})\"",
+    "build": "node esbuild.config.mjs",
     "serve": "tsx src/bin.ts serve",
     "ask": "tsx src/bin.ts ask",
     "index": "tsx src/bin.ts index",
     "lint:check": "eslint src",
     "lint:write": "eslint src --fix",
-    "tsc": "tsc"
+    "tsc": "tsc",
+    "yalc:publish": "yalc publish",
+    "yalc:push": "yalc push"
   },
   "dependencies": {
     "@cognidoc/apply": "^0.1.0",

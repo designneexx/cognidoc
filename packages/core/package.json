@@ -11,7 +11,9 @@
     "pregenerate:jsdoc": "npm run build",
     "generate:jsdoc": "npx --no -- philosophy-doc-gen generate --dir C:\\Users\\designexx\\Desktop\\js-doc-generator",
     "dry": "npm run build && node dist/main.js generate --dir . --dry",
-    "tsc": "tsc"
+    "tsc": "tsc",
+    "yalc:publish": "yalc publish",
+    "yalc:push": "yalc push"
   },
   "private": false,
   "publishConfig": {

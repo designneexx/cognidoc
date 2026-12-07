@@ -1,4 +1,5 @@
 import * as esbuild from 'esbuild';
+import { cjsInterop } from '../../scripts/esbuild-cjs-interop.mjs';
 
 const options = {
   entryPoints: ['src/index.ts'],
@@ -6,6 +7,8 @@ const options = {
   platform: 'node',
   outdir: 'dist',
   tsconfig: 'tsconfig.json',
+  format: 'cjs',
+  ...cjsInterop,
   external: [
     'esbuild',
     '@cognidoc/core',
