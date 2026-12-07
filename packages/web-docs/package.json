@@ -20,6 +20,7 @@
     "@xyflow/react": "^12.12.1",
     "3d-force-graph": "^1.77.0",
     "diff": "^9.0.0",
+    "lucide-static": "^1.88.0",
     "pathe": "^2.0.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
