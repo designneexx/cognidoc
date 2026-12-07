@@ -67,12 +67,14 @@ async function main(params: ParsedArgs): Promise<void> {
    * в аргументах важнее конфига — он пришёл от того, кто вызвал `run`.
    */
   const configuredLlm = provider ? undefined : settings?.llm;
+  const configuredCustom = provider ? undefined : settings?.customLlm;
   const runPorts: CorePorts = {
     ...ports,
     ...(files ? { files } : {}),
     ...(configuredLlm ? { llm: configuredLlm } : {}),
+    ...(configuredCustom ? { customLlm: configuredCustom } : {}),
   };
-  if (configuredLlm) {
+  if (configuredLlm || configuredCustom) {
     // Кэш не различает провайдеров: чужой ответ нельзя выдать за свой.
     config.useCache = false;
   }
@@ -121,11 +123,16 @@ export async function run(params: ParsedArgs): Promise<void> {
 }
 
 export { AuthorRole, ConfigOverrides, loadConfig } from './config';
+export { ContextWindowExceededError } from './llm/contextWindow';
 export type { CompletionRequest, CompletionResult, Provider } from './llm/provider';
 export type { Shape } from './system/io/json';
 export type {
   CorePorts,
   CoreSettings,
+  CustomLlmMessage,
+  CustomLlmProvider,
+  CustomLlmRequest,
+  CustomLlmResponse,
   FileSource,
   LlmProvider,
   LlmRequest,

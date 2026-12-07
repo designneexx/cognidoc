@@ -107,10 +107,8 @@ export type PlanParams = {
 function budgetOf(params: PlanParams): number {
   // Через предел окна модели: настроенный бюджет может быть больше окна,
   // и планировщик отправлял материал, который провайдер отвергал целиком.
-  return Math.max(
-    8_000,
-    contextCharsOf(params.config) - params.inventory.length - PLAN_SYSTEM.length,
-  );
+  // Нижнего порога в 8 000 нет: на маленьком окне он сам нарушал предел.
+  return Math.max(0, contextCharsOf(params.config) - params.inventory.length - PLAN_SYSTEM.length);
 }
 
 /**
@@ -122,8 +120,9 @@ function budgetOf(params: PlanParams): number {
  * ограничения контекста (окно 32k, материал ~24k токенов) запрос стал
  * заведомо невозможным — 11 800 токенов ответа поверх 24 000 входа.
  *
- * Нижняя граница в 700 токенов оставлена: ответ короче всё равно бесполезен,
- * а честный отказ на входе лучше обрезки на середине JSON.
+ * Нижний порог в 700 токенов убран: на маленьком окне он сам выводил вызов
+ * за предел. Ноль означает «ответу места не осталось» — вызывающий получит
+ * честный отказ до отправки, а не обрезку на середине JSON.
  */
 export function maxTokensOf(config: RagConfig, content: string): number {
   const wanted = Math.floor(config.outputCharBudget / 2.2);
@@ -132,7 +131,7 @@ export function maxTokensOf(config: RagConfig, content: string): number {
   const room =
     config.contextTokens > 0 ? config.contextTokens - inputTokens : Number.POSITIVE_INFINITY;
 
-  return Math.max(700, Math.min(wanted, room));
+  return Math.max(0, Math.min(wanted, room));
 }
 
 async function chooseFiles(params: PlanParams): Promise<FileSelection> {
@@ -1302,8 +1301,12 @@ async function buildReport(
     '',
     'МАТЕРИАЛ ИЗ ИСХОДНИКОВ (может быть ограничен бюджетом):',
     source,
-    source.length < facts.source.length ? '[материал исходников сокращён; не делай выводов о невидимой части]' : '',
-  ].filter(Boolean).join('\n');
+    source.length < facts.source.length
+      ? '[материал исходников сокращён; не делай выводов о невидимой части]'
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   try {
     const result = await params.llm.stream(

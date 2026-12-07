@@ -143,7 +143,7 @@ function config(overrides: Partial<RagConfig> = {}): RagConfig {
   return {
     routerModel: 'router',
     answerModel: 'answer',
-    contextTokens: 2_000,
+    contextTokens: 32_000,
     contextCharBudget: 1_000_000,
     outputCharBudget: 26_000,
     planPages: 12,
@@ -217,7 +217,8 @@ describe('сквозная согласованность статусов', () 
 
   it('полный, сокращённый, недоступный и новый файл различаются в событиях и итоге', async () => {
     write('src/a.ts', 'const a = 1;\n');
-    write('src/ctx.ts', `${'const c = 1;\n'.repeat(1_000)}`);
+    // Файл для чтения заведомо больше окна: он обязан прийти сокращённым.
+    write('src/ctx.ts', `${'const c = 1;\n'.repeat(10_000)}`);
 
     const llm = stubLlm({
       select: JSON.stringify({
@@ -382,7 +383,9 @@ describe('сквозная согласованность статусов', () 
       inventory: '- src/a.ts\n- src/b.ts',
       projectDir: dir,
       llm,
-      config: config(),
+      // Окно меньше файла контекста, но достаточно для цели: b.ts обязан
+      // прийти фрагментом, иначе полная запись была бы разрешена.
+      config: config({ contextTokens: 8_192 }),
     });
 
     // Шаг по контекстному файлу не потерян: он объясняет, зачем файл нужен.

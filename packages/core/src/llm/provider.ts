@@ -1,8 +1,9 @@
-import type { LlmProvider } from '@cognidoc/contracts';
+import type { CustomLlmProvider, CustomLlmResponse, LlmProvider } from '@cognidoc/contracts';
 import { AuthorRole, modelFor, tierFor, type Config } from '../config';
 import { Budget, estimateTokens } from '../system/io/budget';
 import { stubFromShape, type Shape } from '../system/io/json';
 import { step } from '../system/io/logger';
+import { assertFitsWindow } from './contextWindow';
 import { createOpenAiProvider } from './openaiProvider';
 
 /**
@@ -42,12 +43,24 @@ export interface Provider {
   complete(request: CompletionRequest): Promise<CompletionResult>;
 }
 
-export function createProvider(config: Config, budget: Budget, external?: LlmProvider): Provider {
+export function createProvider(
+  config: Config,
+  budget: Budget,
+  external?: LlmProvider,
+  custom?: CustomLlmProvider,
+): Provider {
   if (config.provider) {
     const provider = config.provider;
     return {
       async complete(request) {
         budget.assertAvailable();
+        assertFitsWindow({
+          contextTokens: config.contextTokens,
+          system: request.system,
+          user: request.user,
+          label: describe(request),
+          model: modelFor(config, request.role),
+        });
         const result = await provider.complete(request);
         budget.record({
           promptTokens: result.usage?.promptTokens ?? estimateTokens(request.system + request.user),
@@ -65,6 +78,13 @@ export function createProvider(config: Config, budget: Budget, external?: LlmPro
     return {
       async complete(request): Promise<CompletionResult> {
         budget.assertAvailable();
+        assertFitsWindow({
+          contextTokens: config.contextTokens,
+          system: request.system,
+          user: request.user,
+          label: describe(request),
+          model: modelFor(config, request.role),
+        });
         const wantsJson = request.shape.kind !== 'string';
 
         const response = await external.complete({
@@ -97,6 +117,8 @@ export function createProvider(config: Config, budget: Budget, external?: LlmPro
     };
   }
 
+  if (custom) return createCustomProvider(config, budget, custom);
+
   if (!config.apiKey) {
     throw new Error(
       'Не задан ключ. Пропишите OPEN_AI_API_KEY в .env или запустите с флагом --dry.',
@@ -116,6 +138,7 @@ export function createProvider(config: Config, budget: Budget, external?: LlmPro
         apiKey: config.apiKey,
         baseURL: config.baseURL,
         model,
+        contextTokens: config.contextTokens,
         requestTimeoutMs: config.requestTimeoutMs,
         maxRetries: config.maxRetries,
       },
@@ -153,6 +176,70 @@ export function createProvider(config: Config, budget: Budget, external?: LlmPro
 /** Роль и то, над чем она работала: без этого сообщение не привязано ни к чему. */
 function describe(request: CompletionRequest): string {
   return request.label ? `${request.role} · ${request.label}` : request.role;
+}
+
+/**
+ * Единый пользовательский провайдер под внутренний `Provider`.
+ *
+ * Провайдер получает и сообщения, и готовый `text`: простому callback хватает
+ * второго, а тому, кто различает системную установку и вопрос, нужен первый.
+ * Модель и тир подставляет ядро — оно решает, кто отвечает, а не пользователь.
+ */
+function createCustomProvider(config: Config, budget: Budget, custom: CustomLlmProvider): Provider {
+  return {
+    async complete(request): Promise<CompletionResult> {
+      budget.assertAvailable();
+      const model = modelFor(config, request.role);
+
+      assertFitsWindow({
+        contextTokens: config.contextTokens,
+        system: request.system,
+        user: request.user,
+        label: describe(request),
+        model,
+      });
+
+      const response = await custom.complete({
+        text: [request.system, request.user].filter(Boolean).join('\n\n'),
+        messages: [
+          { role: 'system', content: request.system },
+          { role: 'user', content: request.user },
+        ],
+        model,
+        json: request.shape.kind !== 'string',
+        module: 'core',
+        ...(request.label === undefined ? {} : { label: request.label }),
+        role: request.role,
+        tier: tierFor(request.role),
+      });
+
+      return customResult(budget, request, response, model);
+    },
+  };
+}
+
+/** Учёт расхода и проверка ответа: общие для любого пользовательского пути. */
+function customResult(
+  budget: Budget,
+  request: CompletionRequest,
+  response: CustomLlmResponse,
+  model: string,
+): CompletionResult {
+  budget.record({
+    promptTokens: response.usage?.promptTokens ?? estimateTokens(request.system + request.user),
+    completionTokens: response.usage?.completionTokens ?? estimateTokens(response.text),
+  });
+
+  if (!response.text || !response.text.trim()) {
+    throw new Error(`${request.role}: модель вернула пустой ответ`);
+  }
+
+  return {
+    text: response.text,
+    finishReason: response.finishReason ?? 'stop',
+    model: response.model ?? model,
+    usage: response.usage,
+  };
 }
 
 /**

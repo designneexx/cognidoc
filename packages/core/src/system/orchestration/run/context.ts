@@ -66,7 +66,9 @@ export async function openRun(
   ports: CorePorts,
 ): Promise<RunContext> {
   const budget = new Budget(config.tokenBudget);
-  const provider = config.dryRun ? createDryProvider() : createProvider(config, budget, ports.llm);
+  const provider = config.dryRun
+    ? createDryProvider()
+    : createProvider(config, budget, ports.llm, ports.customLlm);
   configureProgress(PHASE_WEIGHTS);
 
   phase(0, 'Бытие: файловая структура');

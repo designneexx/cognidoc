@@ -94,6 +94,16 @@ export type Config = {
   /** Собственный провайдер вместо OpenAI. */
   provider?: Provider;
 
+  /**
+   * Окно контекста выбранной модели в токенах. Ноль — без ограничения.
+   *
+   * Ограничение действует на каждый запрос отдельно: вход вместе с резервом
+   * на ответ обязан укладываться в окно. `maxFileChars` и `chunkChars` не
+   * заменяют его — они режут материал, но системная установка и склейка чанков
+   * тоже занимают место.
+   */
+  contextTokens: number;
+
   /** Максимум одновременных запросов к LLM. */
   concurrency: number;
   /** Таймаут одного запроса, мс. */
@@ -171,6 +181,7 @@ export function loadConfig(overrides: ConfigOverrides = {}, settings: CoreSettin
       'https://api.openai.com/v1',
     models: { fast, heavy },
 
+    contextTokens: pick(settings.contextTokens, intEnv('COGNIDOC_CONTEXT_TOKENS', 0)),
     concurrency: pick(settings.concurrency, intEnv('COGNIDOC_CONCURRENCY', 4)),
     requestTimeoutMs: pick(settings.requestTimeoutMs, intEnv('COGNIDOC_TIMEOUT_MS', 120_000)),
     maxRetries: pick(settings.maxRetries, intEnv('COGNIDOC_MAX_RETRIES', 3)),

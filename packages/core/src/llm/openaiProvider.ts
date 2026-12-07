@@ -3,11 +3,14 @@ import OpenAI from 'openai';
 import type { Budget } from '../system/io/budget';
 import { estimateTokens } from '../system/io/budget';
 import { warn } from '../system/io/logger';
+import { assertFitsWindow } from './contextWindow';
 
 type ProviderConfig = {
   apiKey: string;
   baseURL: string;
   model: string;
+  /** Окно модели в токенах. Ноль — без ограничения. */
+  contextTokens: number;
   requestTimeoutMs: number;
   maxRetries: number;
 };
@@ -89,6 +92,19 @@ export function createOpenAiProvider(config: ProviderConfig, budget: Budget): Ll
 
   async function complete(request: LlmRequest): Promise<LlmResponse> {
     budget.assertAvailable();
+    /**
+     * Проверка стоит непосредственно перед отправкой: бюджет прогона её не
+     * заменяет, а провайдер отказывает на всём запросе сразу, не объясняя,
+     * какая часть не влезла.
+     */
+    assertFitsWindow({
+      contextTokens: config.contextTokens,
+      system: request.system,
+      user: request.user,
+      label: describe(request),
+      model: config.model,
+    });
+
     const wantsJson = request.json;
 
     let lastError: unknown;

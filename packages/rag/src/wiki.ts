@@ -225,7 +225,7 @@ async function suggestionsFor(
 export async function createWiki(projectDir: string, options: WikiOptions = {}): Promise<Wiki> {
   const settings: RagSettings = options.settings ?? {};
   const resolved = options.config ?? loadRagConfig(settings);
-  const llm: Llm = options.llm ?? createLlm(resolved, settings.provider);
+  const llm: Llm = options.llm ?? createLlm(resolved, settings.provider, settings.customLlm);
   const index = await openIndex(projectDir, options.index, settings);
   const semantic = semanticOf(index);
   let knowledge = await loadKnowledge(index, projectDir);

@@ -378,10 +378,12 @@ export async function writeSingle(params: {
 
   params.emit({ type: 'shape', kind: 'single', why: '' });
 
+  // Быстрый бюджет — пожелание, окно модели — предел. Меньшее из двух:
+  // иначе на слабой модели перечень единиц и материал вместе не влезали.
+  // Нижнего порога в 8 000 больше нет: на окне меньше этого он сам нарушал
+  // предел, и запрос отвергался уже на входе.
   const budget = Math.max(
-    8_000,
-    // Быстрый бюджет — пожелание, окно модели — предел. Меньшее из двух:
-    // иначе на слабой модели перечень единиц и материал вместе не влезали.
+    0,
     Math.min(params.config.fastContextChars, contextCharsOf(params.config)) -
       params.inventory.length -
       SYSTEM.length,

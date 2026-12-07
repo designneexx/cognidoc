@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { contextCharsOf, loadRagConfig, type RagConfig } from '../config';
 import { describeFailure, isContextOverflow } from '../llm';
+import { fitToBudget } from '../retrieve/budget';
 
 /**
  * Переполнение окна контекста проверяется по причине, а не по симптому.
@@ -61,7 +62,45 @@ describe('бюджет контекста', () => {
   });
 
   it('не опускается ниже осмысленного минимума', () => {
-    expect(contextCharsOf(config({ contextTokens: 100, contextCharBudget: 100 }))).toBe(4_000);
+    // Прежде нижний порог в 4 000 знаков сам превышал маленькое окно.
+    // Теперь бюджет сжимается до физического предела.
+    expect(contextCharsOf(config({ contextTokens: 100, contextCharBudget: 100 }))).toBe(100);
+  });
+
+  it('маленькие окна считаются без превышения', () => {
+    // Резерв — не больше половины окна, поэтому входу всегда остаётся место.
+    expect(contextCharsOf(config({ contextTokens: 1_000, contextCharBudget: 1_000_000 }))).toBe(
+      1_600,
+    );
+    expect(contextCharsOf(config({ contextTokens: 2_000, contextCharBudget: 1_000_000 }))).toBe(
+      3_200,
+    );
+    expect(contextCharsOf(config({ contextTokens: 4_000, contextCharBudget: 1_000_000 }))).toBe(
+      6_400,
+    );
+  });
+
+  it('окно 8k даёт бюджет меньше 32k', () => {
+    // 8192 - 2048 = 6144 токена входа, 6144 * 3.2 = 19 660.8.
+    expect(contextCharsOf(config({ contextTokens: 8_192, contextCharBudget: 1_000_000 }))).toBe(
+      19_660,
+    );
+  });
+
+  it('окно в один токен не превращается в NaN и не обещает места', () => {
+    expect(contextCharsOf(config({ contextTokens: 1, contextCharBudget: 1_000_000 }))).toBe(0);
+  });
+
+  it('лимит на единицу не обходит общий бюджет', () => {
+    const units = [
+      { path: 'a', text: 'м'.repeat(10_000) },
+      { path: 'b', text: 'м'.repeat(10_000) },
+    ];
+
+    const fitted = fitToBudget(units, 1_000, 48_000);
+    const total = fitted.reduce((sum, unit) => sum + unit.text.length, 0);
+
+    expect(total).toBeLessThanOrEqual(1_000);
   });
 });
 

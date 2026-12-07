@@ -55,7 +55,12 @@ const SYSTEM = [
 
 /** Бюджет материала: каждому разделу достаётся доля, пустых долей нет. */
 function materialBudget(config: RagConfig, count: number): number {
-  return Math.max(MIN_SECTION_SHARE * count, Math.min(MAX_MATERIAL_CHARS, contextCharsOf(config)));
+  const physical = contextCharsOf(config);
+  const wanted = Math.max(MIN_SECTION_SHARE * count, Math.min(MAX_MATERIAL_CHARS, physical));
+
+  // Минимум на раздел не должен обходить окно: иначе на маленькой модели
+  // сводка получала материала больше, чем провайдер готов принять.
+  return Number.isFinite(physical) ? Math.min(wanted, physical) : wanted;
 }
 
 /**

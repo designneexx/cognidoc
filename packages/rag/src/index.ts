@@ -13,6 +13,7 @@ export {
 export { readArtifact, REPRESENTATION_DIR } from './corpus/artifact';
 export type { CorpusPage, CorpusKind, RawDocumentation } from './corpus/types';
 export { loadRagConfig, type RagConfig } from './config';
+export { ContextWindowExceededError } from './context-window';
 export { startServer } from './server';
 export type { ChatMessage } from './llm';
 export {

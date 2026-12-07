@@ -49,6 +49,8 @@ export const coreSettingsSchema = z
       .optional(),
     baseURL: z.string().min(1).optional(),
     llm: llmProviderSchema.optional(),
+    customLlm: llmProviderSchema.optional(),
+    contextTokens: positiveInt.optional(),
     concurrency: positiveInt.optional(),
     tokenBudget: nonNegativeInt.optional(),
     maxFileChars: positiveInt.optional(),
@@ -72,6 +74,7 @@ export const ragSettingsSchema = z
       .optional(),
     baseURL: z.string().min(1).optional(),
     provider: chatProviderSchema.optional(),
+    customLlm: llmProviderSchema.optional(),
     embedding: embeddingProviderSchema.optional(),
     database: z
       .object({

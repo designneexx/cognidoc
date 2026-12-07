@@ -1,4 +1,5 @@
 import type { ResponseCache } from './cache.js';
+import type { CustomLlmProvider } from './custom-llm.js';
 import type { FileSource } from './file-source.js';
 import type { LlmProvider } from './llm.js';
 import type { OutputSink } from './output.js';
@@ -18,6 +19,8 @@ export type CorePorts = {
   files?: FileSource;
   /** Вызовы языковой модели. В режиме dry не используется. */
   llm?: LlmProvider;
+  /** Единый пользовательский провайдер. Уступает дорогу явному `llm`. */
+  customLlm?: CustomLlmProvider;
   /** Куда уходят документация и след прогона. */
   output?: OutputSink;
   /** Где хранятся ответы модели между прогонами. */

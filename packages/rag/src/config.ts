@@ -1,6 +1,7 @@
 import type { RagSettings } from '@cognidoc/contracts';
 import dotenv from 'dotenv';
 import { join } from 'pathe';
+import { reserveFor } from './context-window';
 import { CHARS_PER_TOKEN } from './retrieve/budget';
 import { findProjectRoot } from './root';
 
@@ -137,8 +138,8 @@ const FALLBACK_MODEL = 'gpt-6-luna';
  * промах наружу ломает ответ целиком.
  */
 function budgetFor(contextTokens: number): number {
-  const reserve = Math.max(2_000, Math.floor(contextTokens * 0.25));
-  const inputTokens = Math.max(1_000, contextTokens - reserve);
+  const reserve = reserveFor(contextTokens);
+  const inputTokens = Math.max(0, contextTokens - reserve);
 
   return Math.floor(inputTokens * CHARS_PER_TOKEN);
 }
@@ -151,6 +152,10 @@ function budgetFor(contextTokens: number): number {
  * Этим пользуются все места, где режется материал: прежде каждое считало
  * от `contextCharBudget` напрямую, и одно значение в миллион символов
  * протекало в каждый запрос.
+ *
+ * Нижнего порога в 4 000 знаков здесь больше нет: на окне меньше этого он сам
+ * нарушал предел. Маленькое окно даёт маленький бюджет, а запрос, который
+ * не влезает даже в него, отвергается до отправки — см. `context-window.ts`.
  */
 export function contextCharsOf(config: RagConfig): number {
   const tokens = Number.isFinite(config.contextTokens) ? config.contextTokens : 0;
@@ -164,8 +169,9 @@ export function contextCharsOf(config: RagConfig): number {
     Number.isFinite(config.contextCharBudget) && config.contextCharBudget > 0
       ? config.contextCharBudget
       : Number.POSITIVE_INFINITY;
+  const limit = Math.min(budget, physical);
 
-  return Math.max(4_000, Math.min(budget, physical));
+  return Number.isFinite(limit) ? Math.max(0, limit) : Number.POSITIVE_INFINITY;
 }
 
 export function loadRagConfig(settings: RagSettings = {}): RagConfig {

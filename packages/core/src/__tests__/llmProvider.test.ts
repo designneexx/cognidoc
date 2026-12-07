@@ -1,3 +1,4 @@
+import type { CustomLlmRequest, CustomLlmResponse } from '@cognidoc/contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthorRole, type Config } from '../config';
 import { createProvider } from '../llm/provider';
@@ -95,5 +96,98 @@ describe('LLM-адаптер', () => {
     expect(() => createProvider({ ...config, apiKey: '' }, new Budget(0))).toThrow(
       'OPEN_AI_API_KEY',
     );
+  });
+
+  it('не отправляет запрос сверх окна модели', async () => {
+    const provider = createProvider({ ...config, contextTokens: 1_000 }, new Budget(0));
+
+    await expect(
+      provider.complete({
+        role: AuthorRole.Anatomist,
+        system: '',
+        user: 'м'.repeat(2_000),
+        shape: S.string(),
+      }),
+    ).rejects.toThrow('COGNIDOC_CONTEXT_TOKENS');
+
+    // Провайдер не должен получить даже попытки: ошибка — до HTTP-вызова.
+    expect(created.requests).toHaveLength(0);
+  });
+});
+
+describe('единый пользовательский провайдер', () => {
+  it('получает сообщения, текст, роль и тир', async () => {
+    const calls: CustomLlmRequest[] = [];
+    const custom = {
+      async complete(request: CustomLlmRequest): Promise<CustomLlmResponse> {
+        calls.push(request);
+
+        return {
+          text: 'из колбэка',
+          usage: { promptTokens: 4, completionTokens: 2 },
+        };
+      },
+    };
+
+    const budget = new Budget(0);
+    const provider = createProvider(config, budget, undefined, custom);
+    const result = await provider.complete({
+      role: AuthorRole.Writer,
+      system: 'система',
+      user: 'вопрос',
+      shape: S.string(),
+      label: 'файл',
+    });
+
+    expect(result).toMatchObject({
+      text: 'из колбэка',
+      finishReason: 'stop',
+      model: 'heavy-model',
+    });
+    expect(calls[0]).toMatchObject({
+      module: 'core',
+      role: 'writer',
+      tier: 'heavy',
+      text: 'система\n\nвопрос',
+      json: false,
+      label: 'файл',
+    });
+    expect(calls[0]?.messages).toEqual([
+      { role: 'system', content: 'система' },
+      { role: 'user', content: 'вопрос' },
+    ]);
+    expect(budget.snapshot()).toMatchObject({ promptTokens: 4, completionTokens: 2 });
+  });
+
+  it('считает пустой ответ ошибкой, как встроенный путь', async () => {
+    const custom = {
+      async complete(): Promise<CustomLlmResponse> {
+        return { text: '   ' };
+      },
+    };
+
+    const provider = createProvider(config, new Budget(0), undefined, custom);
+
+    await expect(
+      provider.complete({ role: AuthorRole.Critic, system: 's', user: 'u', shape: S.string() }),
+    ).rejects.toThrow('critic');
+  });
+
+  it('не отправляет запрос сверх окна и в этот путь', async () => {
+    const complete = vi.fn<(request: CustomLlmRequest) => Promise<CustomLlmResponse>>();
+    const provider = createProvider({ ...config, contextTokens: 1_000 }, new Budget(0), undefined, {
+      complete,
+    });
+
+    await expect(
+      provider.complete({
+        role: AuthorRole.Anatomist,
+        system: '',
+        user: 'м'.repeat(2_000),
+        shape: S.string(),
+      }),
+    ).rejects.toThrow('COGNIDOC_CONTEXT_TOKENS');
+
+    expect(complete).not.toHaveBeenCalled();
   });
 });

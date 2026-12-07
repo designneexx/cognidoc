@@ -1,4 +1,5 @@
 import type { ChatProvider } from './chat.js';
+import type { CustomLlmProvider } from './custom-llm.js';
 import type { EmbeddingProvider } from './embedding.js';
 import type { LlmProvider } from './llm.js';
 
@@ -22,6 +23,16 @@ export type CoreSettings = {
   baseURL?: string;
   /** Свой транспорт к модели. Заменяет обращение к OpenAI целиком. */
   llm?: LlmProvider;
+  /**
+   * Единый пользовательский провайдер. По сравнению с `llm` получает ещё
+   * `messages`, `text`, `module` и потолок ответа — то же, что видит Вики.
+   */
+  customLlm?: CustomLlmProvider;
+  /**
+   * Окно контекста выбранной модели в токенах. Ноль — без ограничения.
+   * Вход и резерв на ответ обязаны укладываться в это окно.
+   */
+  contextTokens?: number;
   concurrency?: number;
   /** Потолок токенов на прогон, 0 — без ограничения. */
   tokenBudget?: number;
@@ -40,6 +51,8 @@ export type RagSettings = {
   baseURL?: string;
   /** Свой транспорт диалога. Заменяет OpenAI-клиент Вики целиком. */
   provider?: ChatProvider;
+  /** Единый пользовательский провайдер, общий с ядром. */
+  customLlm?: CustomLlmProvider;
   /** Своя модель эмбеддингов. Заменяет OpenAIEmbedding целиком. */
   embedding?: EmbeddingProvider;
   database?: {

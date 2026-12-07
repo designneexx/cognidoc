@@ -51,10 +51,13 @@ export async function reduceQuestion(params: {
     return { ask: params.question, normalised: false };
   }
 
-  // Порция — не больше безопасного бюджета: прежде она выводилась из
-  // настроенного бюджета напрямую, и миллион символов давал порцию в полмиллиона,
-  // то есть заведомо больше окна любой модели.
-  const size = Math.max(limit, Math.floor(contextCharsOf(params.config) / 2));
+  // Порция — не больше половины безопасного бюджета и никогда больше самого
+  // бюджета: на маленьком окне прежний нижний порог в `deepQuestionChars`
+  // сам выводил запрос за предел.
+  const budget = contextCharsOf(params.config);
+  const size = Number.isFinite(budget)
+    ? Math.max(1, Math.floor((budget - SYSTEM.length) / 2))
+    : Math.max(limit, Math.floor(budget / 2));
   const parts: string[] = [];
 
   for (const chunk of chunksOf(params.question, size)) {

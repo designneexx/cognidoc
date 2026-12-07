@@ -9,6 +9,13 @@ export type {
   ChatRole,
   ChatStopReason,
 } from './chat.js';
+export type {
+  CustomLlmMessage,
+  CustomLlmProvider,
+  CustomLlmRequest,
+  CustomLlmResponse,
+  CustomLlmRole,
+} from './custom-llm.js';
 export type { EmbeddingProvider } from './embedding.js';
 export type { CoreSettings, LoadedConfig, ProjectSettings, RagSettings } from './settings.js';
 export type {

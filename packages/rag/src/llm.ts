@@ -3,9 +3,13 @@ import type {
   ChatProvider,
   ChatRequest,
   ChatStopReason,
+  CustomLlmProvider,
+  CustomLlmRequest,
+  CustomLlmResponse,
 } from '@cognidoc/contracts';
 import OpenAI from 'openai';
 import type { RagConfig } from './config';
+import { assertFitsWindow } from './context-window';
 
 /**
  * Единственная точка выхода наружу. Своего клиента здесь не изобретается:
@@ -125,16 +129,25 @@ const explainingFetch: typeof fetch = async (input, init) => {
  * сообщения и `stop`. Провайдер, не умеющий поток, не отказ: текст придёт
  * одним куском, и разговор останется работоспособным.
  */
-function adapterOf(provider: ChatProvider): Llm {
-  const requestOf = (params: CompleteParams): ChatRequest => ({
-    model: params.model,
-    messages: params.messages.map((message): PortMessage => ({
-      role: message.role,
-      content: message.content,
-    })),
-    ...(params.json === undefined ? {} : { json: params.json }),
-    ...(params.maxTokens === undefined ? {} : { maxTokens: params.maxTokens }),
-  });
+function adapterOf(provider: ChatProvider, config: RagConfig): Llm {
+  const requestOf = (params: CompleteParams): ChatRequest => {
+    assertFitsWindow({
+      contextTokens: config.contextTokens,
+      messages: params.messages,
+      maxTokens: params.maxTokens,
+      label: params.model,
+    });
+
+    return {
+      model: params.model,
+      messages: params.messages.map((message): PortMessage => ({
+        role: message.role,
+        content: message.content,
+      })),
+      ...(params.json === undefined ? {} : { json: params.json }),
+      ...(params.maxTokens === undefined ? {} : { maxTokens: params.maxTokens }),
+    };
+  };
 
   const stopOf = (stop: ChatStopReason | undefined): StopReason => stop ?? 'stop';
 
@@ -165,10 +178,74 @@ function adapterOf(provider: ChatProvider): Llm {
   };
 }
 
-export function createLlm(config: RagConfig, custom?: ChatProvider): Llm {
+/**
+ * Адаптер единого пользовательского провайдера.
+ *
+ * Потока в контракте нет: ответ приходит одним куском. Это не отказ —
+ * разговор остаётся работоспособным, а раздел просто появляется целиком.
+ * Проверка окна стоит здесь же: провайдер может быть чужим, но окно у модели
+ * то же, и запрос сверх него не должен уходить никуда.
+ */
+function adapterOfCustom(config: RagConfig, provider: CustomLlmProvider): Llm {
+  const requestOf = (params: CompleteParams): CustomLlmRequest => {
+    assertFitsWindow({
+      contextTokens: config.contextTokens,
+      messages: params.messages,
+      maxTokens: params.maxTokens,
+      label: params.model,
+    });
+
+    return {
+      text: params.messages.map((message) => message.content).join('\n\n'),
+      messages: params.messages,
+      model: params.model,
+      ...(params.json === undefined ? {} : { json: params.json }),
+      ...(params.maxTokens && params.maxTokens > 0 ? { maxTokens: params.maxTokens } : {}),
+      module: 'rag',
+    };
+  };
+
+  const resultOf = (response: CustomLlmResponse): CompleteResult => ({
+    text: response.text,
+    stop: customStop(response.finishReason),
+  });
+
+  return {
+    async complete(params): Promise<string> {
+      return (await provider.complete(requestOf(params))).text;
+    },
+
+    async completeFull(params): Promise<CompleteResult> {
+      return resultOf(await provider.complete(requestOf(params)));
+    },
+
+    async stream(params, onDelta): Promise<CompleteResult> {
+      const response = await provider.complete(requestOf(params));
+      if (response.text) onDelta(response.text);
+
+      return resultOf(response);
+    },
+  };
+}
+
+function customStop(reason: string | undefined): StopReason {
+  if (reason === 'length') return 'length';
+  if (reason === undefined || reason === 'stop') return 'stop';
+
+  return 'unknown';
+}
+
+export function createLlm(
+  config: RagConfig,
+  custom?: ChatProvider,
+  customLlm?: CustomLlmProvider,
+): Llm {
   // Свой провайдер работает от своего ключа: требовать OPEN_AI_API_KEY от
   // того, кто ходит не в OpenAI, значит заставлять его завести фиктивный ключ.
-  if (custom) return adapterOf(custom);
+  // Старый порт важнее нового: у того, кто уже подключил `provider`, поведение
+  // не должно измениться молча.
+  if (custom) return adapterOf(custom, config);
+  if (customLlm) return adapterOfCustom(config, customLlm);
 
   if (!config.apiKey) {
     throw new Error('Не задан OPEN_AI_API_KEY — «Спроси Вики» без ключа работать не может.');
@@ -202,6 +279,13 @@ export function createLlm(config: RagConfig, custom?: ChatProvider): Llm {
   }
 
   async function call(params: CompleteParams, withJsonMode: boolean): Promise<CompleteResult> {
+    assertFitsWindow({
+      contextTokens: config.contextTokens,
+      messages: params.messages,
+      maxTokens: params.maxTokens,
+      label: params.model,
+    });
+
     const response = await client.chat.completions.create({
       model: params.model,
       messages: params.messages,
@@ -249,6 +333,13 @@ export function createLlm(config: RagConfig, custom?: ChatProvider): Llm {
      * JSON. Каждое следующее повторение слабее предыдущего, назад не идём.
      */
     async stream(params: CompleteParams, onDelta: (text: string) => void): Promise<CompleteResult> {
+      assertFitsWindow({
+        contextTokens: config.contextTokens,
+        messages: params.messages,
+        maxTokens: params.maxTokens,
+        label: params.model,
+      });
+
       const open = (withLimit: boolean, withJsonMode: boolean) =>
         client.chat.completions.create({
           model: params.model,

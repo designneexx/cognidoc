@@ -39,6 +39,7 @@ const CLEAN = {
   OPENAI_BASE_URL: undefined,
   COGNIDOC_CONCURRENCY: undefined,
   COGNIDOC_TOKEN_BUDGET: undefined,
+  COGNIDOC_CONTEXT_TOKENS: undefined,
 };
 
 describe('значения по умолчанию', () => {
@@ -53,6 +54,7 @@ describe('значения по умолчанию', () => {
     expect(config.models.heavy).toBe(config.models.fast);
     expect(config.concurrency).toBe(4);
     expect(config.useCache).toBe(true);
+    expect(config.contextTokens).toBe(0);
   });
 });
 
@@ -99,6 +101,14 @@ describe('настройки из конфига', () => {
 
     expect(config.useCache).toBe(false);
     expect(config.tokenBudget).toBe(500);
+  });
+
+  it('окно контекста берётся из конфига и окружения', () => {
+    const fromConfig = withEnv(CLEAN, () => loadConfig({}, { contextTokens: 8_192 }));
+    expect(fromConfig.contextTokens).toBe(8_192);
+
+    const fromEnv = withEnv({ ...CLEAN, COGNIDOC_CONTEXT_TOKENS: '16000' }, () => loadConfig());
+    expect(fromEnv.contextTokens).toBe(16_000);
   });
 });
 

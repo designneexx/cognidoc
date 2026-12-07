@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { categoryRoute, childrenOf, DOC } from '../docs/doc';
 import { MarkdownView } from './MarkdownView';
+import { ProjectGraph3D } from './ProjectGraph3D';
 
 /**
  * Обзор проекта: единственная страница, целиком написанная моделью.
@@ -31,6 +32,8 @@ export function Overview() {
         <span>{DOC.summary.layers} слоёв</span>
         <span>{DOC.summary.verifiedClaims} проверенных утверждений</span>
       </p>
+
+      <ProjectGraph3D />
 
       <section className="sec">
         <h2>Части системы</h2>

@@ -635,10 +635,9 @@ export async function writeSections(params: {
   const written: WrittenSection[] = [];
   const sources = new Set<string>();
   // Половина безопасного бюджета на раздел: остальное уходит в предыдущие
-  // разделы и в системную установку. Считается через предел окна модели —
-  // настроенное значение может быть больше окна, и тогда раздел получал
-  // материал, который провайдер отвергал целиком.
-  const budget = Math.max(4_000, contextCharsOf(params.config) / 2);
+  // разделы и в системную установку. Нижнего порога в 4 000 нет: на маленьком
+  // окне он сам выводил раздел за предел, и запрос отвергался целиком.
+  const budget = contextCharsOf(params.config) / 2;
 
   for (const [index, section] of params.plan.sections.entries()) {
     if (!params.alive()) break;
