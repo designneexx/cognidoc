@@ -198,11 +198,30 @@ async function refineRound(
   tools: RefinementTools,
   pending: FileRepresentation[],
 ): Promise<number> {
-  let refined = 0;
-  for (const representation of pending) {
-    if (await refineOne(run, tools, representation)) refined += 1;
+  const roundRepresentations = new Map(tools.deps.representations);
+  const results = await runPool(pending, run.config.concurrency, async (representation, index) => {
+    const label = representation.relPaths.join(', ');
+    info(`Уточнение ${index + 1}/${pending.length}: ${label}`);
+    const refined = await refineOne(
+      run,
+      {
+        ...tools,
+        deps: { ...tools.deps, representations: roundRepresentations },
+      },
+      representation,
+    );
+    info(`Уточнение ${index + 1}/${pending.length}: ${refined ? 'готово' : 'пропущено'} — ${label}`);
+    return refined;
+  });
+
+  const refined = successes(results).filter(
+    (representation): representation is FileRepresentation => representation !== undefined,
+  );
+  for (const representation of refined) {
+    tools.deps.representations.set(representation.componentId, representation);
   }
-  return refined;
+
+  return refined.length;
 }
 
 /** Ошибка уточнения одной компоненты не должна ронять весь прогон. */
@@ -210,21 +229,19 @@ async function refineOne(
   run: RunContext,
   tools: RefinementTools,
   representation: FileRepresentation,
-): Promise<boolean> {
+): Promise<FileRepresentation | undefined> {
   try {
     const context = await searchContext(tools.search, representation);
     const component = componentOf(tools.structure, representation);
-    if (!context || !component) return false;
+    if (!context || !component) return undefined;
 
-    const refined = await analyseComponent(run.author, component, tools.deps, context);
-    tools.deps.representations.set(component.id, refined);
-    return true;
+    return await analyseComponent(run.author, component, tools.deps, context);
   } catch (error) {
     warn(
       `Не удалось уточнить ${representation.relPaths.join(', ')}: ` +
         `${error instanceof Error ? error.message : String(error)}`,
     );
-    return false;
+    return undefined;
   }
 }
 

@@ -1,5 +1,9 @@
 import ForceGraph3D from '3d-force-graph';
 import * as THREE from 'three';
+import { marked } from 'marked';
+import packageIcon from 'lucide-static/icons/package.svg?raw';
+import fileIcon from 'lucide-static/icons/file-code.svg?raw';
+import entityIcon from 'lucide-static/icons/code-2.svg?raw';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DOC, nodeAnchor, routeOf, type DocPage } from '../docs/doc';
@@ -9,6 +13,7 @@ type ProjectNode = {
   id: string;
   label: string;
   kind: NodeKind;
+  entityKind?: string;
   relPath?: string;
   name?: string;
   parentId?: string;
@@ -22,6 +27,9 @@ type ProjectNode = {
   x?: number;
   y?: number;
   z?: number;
+  fx?: number;
+  fy?: number;
+  fz?: number;
 };
 type ProjectLink = {
   source: string | ProjectNode;
@@ -39,9 +47,12 @@ type ForceGraphApi = {
   nodeColor(value: (node: ProjectNode) => string): ForceGraphApi;
   nodeThreeObject(value: (node: ProjectNode) => THREE.Object3D): ForceGraphApi;
   linkColor(value: (link: ProjectLink) => string): ForceGraphApi;
+  linkWidth(value: (link: ProjectLink) => number): ForceGraphApi;
   linkOpacity(value: number): ForceGraphApi;
   linkDirectionalArrowLength(value: number): ForceGraphApi;
   linkDirectionalArrowRelPos(value: number): ForceGraphApi;
+  camera(): THREE.Camera;
+  renderer(): THREE.WebGLRenderer;
   onNodeClick(value: (node: ProjectNode) => void): ForceGraphApi;
   backgroundColor(value: string): ForceGraphApi;
   showNavInfo(value: boolean): ForceGraphApi;
@@ -99,6 +110,41 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 }
 
+function entityKindLabel(kind: string): string {
+  const value = kind.toLowerCase();
+  if (/function|method/.test(value)) return 'Функция';
+  if (/constant|\bconst\b/.test(value)) return 'Константа';
+  if (/class/.test(value)) return 'Класс';
+  if (/interface/.test(value)) return 'Интерфейс';
+  if (/type/.test(value)) return 'Тип';
+  if (/enum/.test(value)) return 'Перечисление';
+  if (/variable|\bvar\b/.test(value)) return 'Переменная';
+  return kind ? `${kind[0]!.toUpperCase()}${kind.slice(1)}` : 'Сущность';
+}
+
+function nodeHeading(node: ProjectNode): string {
+  if (node.kind === 'package') return `Пакет: ${node.label}`;
+  if (node.kind === 'file') return `Файл: ${node.label}`;
+  if (node.kind === 'entity') return `${entityKindLabel(node.entityKind ?? '')}: ${node.label}`;
+  return `Проект: ${node.label}`;
+}
+
+function nodeIcon(node: ProjectNode): string {
+  if (node.kind === 'package' || node.kind === 'project') return packageIcon;
+  if (node.kind === 'file') return fileIcon;
+  return entityIcon;
+}
+
+function renderMarkdown(value: string): string {
+  const html = marked.parse(escapeHtml(value), { async: false }) as string;
+  return html
+    .replace(/\bhref="([^"]*)"/gi, (_match: string, href: string) =>
+      `href="${/^(https?:\/\/|mailto:|\/|#|\.\.?\/)/i.test(href) ? href : '#'}"`,
+    )
+    .replace(/<img\b[^>]*>/gi, '');
+}
+
+
 function countLines(page: DocPage): number {
   return Math.max(1, ...page.nodes.map((node) => node.toLine), 1);
 }
@@ -108,11 +154,22 @@ function makeNode(
   maxLines: number,
   maxDependencies: number,
 ): ProjectNode {
-  const code = Math.log1p(input.lines) / Math.log1p(Math.max(1, maxLines));
+  const code = Math.sqrt(input.lines / Math.max(1, maxLines));
   const links = Math.log1p(input.dependencies) / Math.log1p(Math.max(1, maxDependencies));
   const risk = Math.min(1, code * 0.55 + links * 0.3 + Math.min(1, input.incoming / 12) * 0.15);
-  const size = Math.min(11, 2.5 + Math.sqrt(input.lines) * 0.35 + Math.sqrt(input.incoming + input.outgoing) * 0.65);
+  const size = Math.min(11, 2.5 + code * 7 + Math.sqrt(input.incoming + input.outgoing) * 0.5);
   return { ...input, risk, color: riskColor(risk), size };
+}
+
+function sphericalPosition(index: number, total: number, radius: number): { x: number; y: number; z: number } {
+  const y = 1 - ((index + 0.5) / total) * 2;
+  const ringRadius = Math.sqrt(1 - y * y);
+  const angle = index * Math.PI * (3 - Math.sqrt(5));
+  return {
+    x: Math.cos(angle) * ringRadius * radius,
+    y: y * radius,
+    z: Math.sin(angle) * ringRadius * radius,
+  };
 }
 
 function buildVisibleGraph(activeId: string, packages: PackageGroup[], pages: DocPage[]): GraphData {
@@ -122,7 +179,7 @@ function buildVisibleGraph(activeId: string, packages: PackageGroup[], pages: Do
   const isProject = activeId === rootId;
   const packageView = Boolean(activePackage);
   const parent = isProject ? undefined : activePackage?.id ?? `package:${dirname(activePage?.relPath ?? '') || '.'}`;
-  const children: Array<{ id: string; label: string; kind: NodeKind; relPath?: string; name?: string; lines: number; dependencies: number; detail: string; hasChildren: boolean }> = [];
+  const children: Array<{ id: string; label: string; kind: NodeKind; entityKind?: string; relPath?: string; name?: string; lines: number; dependencies: number; detail: string; hasChildren: boolean }> = [];
 
   if (isProject && packages.length > 1) {
     for (const group of packages) {
@@ -141,6 +198,7 @@ function buildVisibleGraph(activeId: string, packages: PackageGroup[], pages: Do
         id: `entity:${entity.relPath}::${entity.name}`,
         label: entity.name,
         kind: 'entity',
+        entityKind: entity.kind,
         relPath: entity.relPath,
         name: entity.name,
         lines: Math.max(1, entity.toLine - entity.fromLine + 1),
@@ -165,19 +223,28 @@ function buildVisibleGraph(activeId: string, packages: PackageGroup[], pages: Do
     detail: isProject ? `${pages.length} файлов · ${packages.length} пакетов` : activePackage ? `${activePackage.pages.length} файлов` : activePage?.purpose ?? '',
   }, Math.max(1, ...pages.map(countLines)), 1);
 
-  const visible = children.map((item, index) => makeNode({
-    ...item,
-    parentId: activeId,
-    incoming: 0,
-    outgoing: item.dependencies,
-    children: item.hasChildren,
-    x: Math.cos((index / Math.max(1, children.length)) * Math.PI * 2) * 90,
-    y: -70,
-    z: Math.sin((index / Math.max(1, children.length)) * Math.PI * 2) * 90,
-  }, Math.max(1, ...children.map((child) => child.lines)), Math.max(1, ...children.map((child) => child.dependencies))));
+  const visible = children.map((item, index) => {
+    const position = sphericalPosition(index, children.length, 180);
+    return makeNode({
+      ...item,
+      parentId: activeId,
+      incoming: 0,
+      outgoing: item.dependencies,
+      children: item.hasChildren,
+      x: position.x,
+      y: position.y,
+      z: position.z,
+      fx: position.x,
+      fy: position.y,
+      fz: position.z,
+    }, Math.max(1, ...children.map((child) => child.lines)), Math.max(1, ...children.map((child) => child.dependencies)));
+  });
   root.x = 0;
-  root.y = 75;
+  root.y = 0;
   root.z = 0;
+  root.fx = 0;
+  root.fy = 0;
+  root.fz = 0;
   const nodes = [root, ...visible];
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const links: ProjectLink[] = visible.map((node) => ({ source: root.id, target: node.id, kind: 'structure' }));
@@ -232,14 +299,35 @@ function buildVisibleGraph(activeId: string, packages: PackageGroup[], pages: Do
 
 export function ProjectGraph3D() {
   const navigate = useNavigate();
+  const sectionRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const clickRef = useRef<(node: ProjectNode) => void>(() => undefined);
   const [history, setHistory] = useState<string[]>(['project']);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const pages = useMemo(() => Object.values(DOC?.pages ?? {}).sort((a, b) => a.relPath.localeCompare(b.relPath)), []);
   const packages = useMemo(() => getPackages(pages), [pages]);
   const activeId = history[history.length - 1] ?? 'project';
+  const isPackageView = packages.some((item) => item.id === activeId);
   const data = useMemo(() => buildVisibleGraph(activeId, packages, pages), [activeId, packages, pages]);
   const canGoBack = history.length > 1;
+
+  useEffect(() => {
+    const syncFullscreen = (): void => {
+      setIsFullscreen(document.fullscreenElement === sectionRef.current);
+    };
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+  }, []);
+
+  const toggleFullscreen = (): void => {
+    const section = sectionRef.current;
+    if (!section) return;
+    if (document.fullscreenElement === section) {
+      void document.exitFullscreen().catch(() => undefined);
+      return;
+    }
+    void section.requestFullscreen().catch(() => undefined);
+  };
 
   clickRef.current = (node) => {
     if (node.children) {
@@ -259,31 +347,130 @@ export function ProjectGraph3D() {
     const styles = getComputedStyle(document.documentElement);
     const colorFor = (property: string, fallback: string): string => styles.getPropertyValue(property).trim() || fallback;
     const instance = new ForceGraph3D(container) as unknown as ForceGraphApi;
+    const nodeIdByObject = new Map<THREE.Object3D, string>();
+    let hoveredNodeId: string | undefined;
+    const nodeColorById = new Map(data.nodes.map((node) => [node.id, node.color]));
+    type LinkHighlight = { value: number; target: number; color: string };
+    const linkHighlightByLink = new Map<ProjectLink, LinkHighlight>(
+      data.links.map((link) => [link, { value: 0, target: 0, color: '' }]),
+    );
+    const linkWidth = (link: ProjectLink): number =>
+      (isPackageView ? linkHighlightByLink.get(link)?.value ?? 0 : 0) * 2.5;
+    const linkColor = (link: ProjectLink): string => {
+      const original = link.kind === 'structure' ? colorFor('--border', '#30363d') : colorFor('--edge-outer', '#a371f7');
+      if (!isPackageView) return original;
+
+      const dimmed = new THREE.Color(original)
+        .lerp(new THREE.Color(colorFor('--bg', '#0d1117')), 0.97);
+      const highlight = linkHighlightByLink.get(link);
+      if (highlight?.value) {
+        dimmed.lerp(new THREE.Color(highlight.color), highlight.value);
+      }
+      return `#${dimmed.getHexString()}`;
+    };
+
+    let animationFrame = 0;
+    let lastFrameTime = 0;
+    const animateHover = (time: number): void => {
+      const delta = Math.min(time - (lastFrameTime || time - 16), 64);
+      lastFrameTime = time;
+      const amount = 1 - Math.exp(-delta / 90);
+      let animating = false;
+
+      for (const [object, id] of nodeIdByObject) {
+        const target = id === hoveredNodeId ? 2.25 : 1;
+        const next = object.scale.x + (target - object.scale.x) * amount;
+        if (Math.abs(target - next) < 0.005) {
+          object.scale.setScalar(target);
+        } else {
+          object.scale.setScalar(next);
+          animating = true;
+        }
+      }
+
+      for (const highlight of linkHighlightByLink.values()) {
+        const next = highlight.value + (highlight.target - highlight.value) * amount;
+        if (Math.abs(highlight.target - next) < 0.005) {
+          highlight.value = highlight.target;
+        } else {
+          highlight.value = next;
+          animating = true;
+        }
+      }
+
+      instance.linkColor(linkColor);
+      instance.linkWidth(linkWidth);
+      if (animating) {
+        animationFrame = requestAnimationFrame(animateHover);
+      } else {
+        animationFrame = 0;
+        lastFrameTime = 0;
+      }
+    };
+    const scheduleHoverAnimation = (): void => {
+      if (animationFrame === 0) animationFrame = requestAnimationFrame(animateHover);
+    };
 
     instance
       .graphData(data)
       .nodeId('id')
-      .nodeLabel((node) => `<strong>${escapeHtml(node.label)}</strong><br>${escapeHtml(node.kind)} · ${node.lines} строк · ${node.dependencies} зависимостей · риск ${Math.round(node.risk * 100)}%<br>${escapeHtml(node.detail)}`)
+      .nodeLabel((node) => `<strong class="scene-tooltip__title"><span class="scene-tooltip__icon">${nodeIcon(node)}</span>${escapeHtml(nodeHeading(node))}</strong><ul><li>${node.lines} строк</li><li>${node.dependencies} зависимостей</li><li>Риск: ${Math.round(node.risk * 100)}%</li></ul>${node.detail ? `<div class="scene-tooltip__description">${renderMarkdown(node.detail)}</div>` : ''}`)
       .nodeVal((node) => node.size)
       .nodeColor((node) => node.color)
       .nodeThreeObject((node) => {
-        const geometry = node.kind === 'project'
-          ? new THREE.DodecahedronGeometry(node.size, 0)
-          : node.kind === 'package'
-            ? new THREE.OctahedronGeometry(node.size, 0)
-            : node.kind === 'file'
-              ? new THREE.BoxGeometry(node.size * 1.35, node.size * 1.35, node.size * 1.35)
-              : new THREE.SphereGeometry(node.size, 16, 12);
-        return new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: node.color, roughness: 0.5, metalness: 0.12 }));
+        const geometry = new THREE.SphereGeometry(node.size, 16, 12);
+        const object = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: node.color, roughness: 0.5, metalness: 0.12 }));
+        nodeIdByObject.set(object, node.id);
+        return object;
       })
-      .linkColor((link) => link.kind === 'structure' ? colorFor('--border', '#30363d') : colorFor('--edge-outer', '#a371f7'))
+      .linkColor(linkColor)
+      .linkWidth(linkWidth)
       .linkOpacity(0.68)
       .linkDirectionalArrowLength(2.5)
       .linkDirectionalArrowRelPos(0.6)
       .onNodeClick((node) => clickRef.current(node))
       .backgroundColor(colorFor('--bg', '#0d1117'))
       .showNavInfo(false)
-      .enableNodeDrag(true);
+      .enableNodeDrag(false);
+
+    const canvas = instance.renderer().domElement;
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    const setHoveredNode = (nextHoveredNodeId: string | undefined): void => {
+      if (nextHoveredNodeId === hoveredNodeId) return;
+      hoveredNodeId = nextHoveredNodeId;
+
+      for (const link of data.links) {
+        const sourceId = typeof link.source === 'string' ? link.source : link.source.id;
+        const targetId = typeof link.target === 'string' ? link.target : link.target.id;
+        const highlight = linkHighlightByLink.get(link);
+        if (!highlight) continue;
+        const related = Boolean(hoveredNodeId && (hoveredNodeId === sourceId || hoveredNodeId === targetId));
+        highlight.target = isPackageView && related ? 1 : 0;
+        if (related && hoveredNodeId) {
+          highlight.color = nodeColorById.get(hoveredNodeId) ?? '#30363d';
+        }
+      }
+
+      canvas.style.cursor = hoveredNodeId ? 'pointer' : '';
+      scheduleHoverAnimation();
+    };
+    const updateHover = (event: PointerEvent): void => {
+      const bounds = canvas.getBoundingClientRect();
+      if (bounds.width === 0 || bounds.height === 0) return;
+      pointer.x = ((event.clientX - bounds.left) / bounds.width) * 2 - 1;
+      pointer.y = -((event.clientY - bounds.top) / bounds.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, instance.camera());
+      const intersection = raycaster.intersectObjects([...nodeIdByObject.keys()], false)[0];
+      setHoveredNode(intersection ? nodeIdByObject.get(intersection.object) : undefined);
+    };
+    const clearHover = (): void => {
+      setHoveredNode(undefined);
+    };
+    if (isPackageView) {
+      canvas.addEventListener('pointermove', updateHover);
+      canvas.addEventListener('pointerleave', clearHover);
+    }
 
     const resize = (): void => {
       const bounds = container.getBoundingClientRect();
@@ -294,20 +481,34 @@ export function ProjectGraph3D() {
     resize();
     return () => {
       observer.disconnect();
+      if (isPackageView) {
+        canvas.removeEventListener('pointermove', updateHover);
+        canvas.removeEventListener('pointerleave', clearHover);
+        canvas.style.cursor = '';
+      }
+      if (animationFrame !== 0) cancelAnimationFrame(animationFrame);
       instance._destructor();
     };
-  }, [data]);
+  }, [data, isPackageView]);
 
   if (!DOC) return null;
 
   return (
-    <section className="sec project3d">
+    <section ref={sectionRef} className="sec project3d">
       <h2>Структура проекта в 3D</h2>
       <p className="cat__hint">Щёлкните пакет, файл или сущность, чтобы раскрыть следующий уровень. Перетаскивайте фон для вращения графа; колесо меняет масштаб. Размер и цвет узла отражают объём кода и число связей.</p>
       <div className="project3d__toolbar">
         <button type="button" onClick={() => setHistory((current) => current.length > 1 ? current.slice(0, -1) : current)} disabled={!canGoBack}>← Назад</button>
         <span>{data.nodes[0]?.label ?? DOC.project}</span>
         <span className="cat__size">{data.nodes.length - 1} узлов на уровне</span>
+        <button
+          type="button"
+          className="project3d__fullscreen"
+          aria-pressed={isFullscreen}
+          onClick={toggleFullscreen}
+        >
+          {isFullscreen ? 'Выйти из полного экрана' : 'На весь экран'}
+        </button>
       </div>
       {pages.length === 0 ? <p className="cat__hint">В документации нет файлов для отображения.</p> : (
         <div ref={containerRef} className="project3d__canvas" role="img" aria-label="Интерактивный трёхмерный граф структуры проекта" />

@@ -2410,6 +2410,175 @@ pre {
   background: var(--surface);
 }
 
+.project3d__canvas {
+  width: 100%;
+  height: clamp(360px, 65vh, 520px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.project3d__canvas .scene-tooltip {
+  max-width: min(440px, calc(100vw - 32px));
+  max-height: min(420px, 70vh);
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font: 13px/1.5 Inter, ui-sans-serif, sans-serif;
+  white-space: normal;
+}
+
+.project3d__canvas .scene-tooltip > strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 14px;
+}
+
+.project3d__canvas--package-view .scene-tooltip {
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: min(420px, 70vh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 26px;
+}
+
+.project3d__canvas--package-view .scene-tooltip > strong {
+  font-size: 28px;
+}
+
+.project3d__canvas .scene-tooltip__icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--accent);
+}
+
+.project3d__canvas .scene-tooltip__icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.project3d__canvas .scene-tooltip ul {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  color: var(--muted);
+}
+
+.project3d__canvas .scene-tooltip p,
+.project3d__canvas .scene-tooltip h2,
+.project3d__canvas .scene-tooltip h3,
+.project3d__canvas .scene-tooltip h4,
+.project3d__canvas .scene-tooltip blockquote,
+.project3d__canvas .scene-tooltip pre {
+  margin: 6px 0;
+}
+
+.project3d__canvas .scene-tooltip h2,
+.project3d__canvas .scene-tooltip h3,
+.project3d__canvas .scene-tooltip h4 {
+  color: var(--text);
+}
+
+.project3d__canvas .scene-tooltip a {
+  color: var(--accent);
+}
+
+.project3d__canvas .scene-tooltip code,
+.project3d__canvas .scene-tooltip pre {
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.project3d__canvas .scene-tooltip code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--code-bg);
+}
+
+.project3d__canvas .scene-tooltip pre {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--code-bg);
+}
+
+.project3d__canvas .scene-tooltip blockquote {
+  padding-left: 9px;
+  border-left: 2px solid var(--accent);
+  color: var(--muted);
+}
+
+.scene-tooltip__description {
+  font-size: 18px;
+  font-family: Inter, ui-sans-serif, sans-serif;
+  line-height: 1.2;
+}
+
+.project3d__toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+}
+
+.project3d__toolbar button {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.project3d__toolbar button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.project3d__fullscreen {
+  margin-left: auto;
+}
+
+.project3d:fullscreen {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  padding: 16px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.project3d:fullscreen h2 {
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.project3d:fullscreen > .cat__hint,
+.project3d:fullscreen .project3d__toolbar {
+  flex: none;
+  margin: 0;
+}
+
+.project3d:fullscreen .project3d__canvas {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
+
 .cat3d__legend {
   display: flex;
   flex-wrap: wrap;
