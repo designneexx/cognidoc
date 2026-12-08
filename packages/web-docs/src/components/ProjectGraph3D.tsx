@@ -307,7 +307,6 @@ export function ProjectGraph3D() {
   const pages = useMemo(() => Object.values(DOC?.pages ?? {}).sort((a, b) => a.relPath.localeCompare(b.relPath)), []);
   const packages = useMemo(() => getPackages(pages), [pages]);
   const activeId = history[history.length - 1] ?? 'project';
-  const isPackageView = packages.some((item) => item.id === activeId);
   const data = useMemo(() => buildVisibleGraph(activeId, packages, pages), [activeId, packages, pages]);
   const canGoBack = history.length > 1;
 
@@ -355,11 +354,9 @@ export function ProjectGraph3D() {
       data.links.map((link) => [link, { value: 0, target: 0, color: '' }]),
     );
     const linkWidth = (link: ProjectLink): number =>
-      (isPackageView ? linkHighlightByLink.get(link)?.value ?? 0 : 0) * 2.5;
+      (linkHighlightByLink.get(link)?.value ?? 0) * 2.5;
     const linkColor = (link: ProjectLink): string => {
       const original = link.kind === 'structure' ? colorFor('--border', '#30363d') : colorFor('--edge-outer', '#a371f7');
-      if (!isPackageView) return original;
-
       const dimmed = new THREE.Color(original)
         .lerp(new THREE.Color(colorFor('--bg', '#0d1117')), 0.97);
       const highlight = linkHighlightByLink.get(link);
@@ -446,7 +443,7 @@ export function ProjectGraph3D() {
         const highlight = linkHighlightByLink.get(link);
         if (!highlight) continue;
         const related = Boolean(hoveredNodeId && (hoveredNodeId === sourceId || hoveredNodeId === targetId));
-        highlight.target = isPackageView && related ? 1 : 0;
+        highlight.target = related ? 1 : 0;
         if (related && hoveredNodeId) {
           highlight.color = nodeColorById.get(hoveredNodeId) ?? '#30363d';
         }
@@ -467,10 +464,8 @@ export function ProjectGraph3D() {
     const clearHover = (): void => {
       setHoveredNode(undefined);
     };
-    if (isPackageView) {
-      canvas.addEventListener('pointermove', updateHover);
-      canvas.addEventListener('pointerleave', clearHover);
-    }
+    canvas.addEventListener('pointermove', updateHover);
+    canvas.addEventListener('pointerleave', clearHover);
 
     const resize = (): void => {
       const bounds = container.getBoundingClientRect();
@@ -481,15 +476,13 @@ export function ProjectGraph3D() {
     resize();
     return () => {
       observer.disconnect();
-      if (isPackageView) {
-        canvas.removeEventListener('pointermove', updateHover);
-        canvas.removeEventListener('pointerleave', clearHover);
-        canvas.style.cursor = '';
-      }
+      canvas.removeEventListener('pointermove', updateHover);
+      canvas.removeEventListener('pointerleave', clearHover);
+      canvas.style.cursor = '';
       if (animationFrame !== 0) cancelAnimationFrame(animationFrame);
       instance._destructor();
     };
-  }, [data, isPackageView]);
+  }, [data]);
 
   if (!DOC) return null;
 
