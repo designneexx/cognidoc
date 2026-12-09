@@ -51,6 +51,9 @@ type ForceGraphApi = {
   linkOpacity(value: number): ForceGraphApi;
   linkDirectionalArrowLength(value: number): ForceGraphApi;
   linkDirectionalArrowRelPos(value: number): ForceGraphApi;
+  zoomToFit(duration?: number, padding?: number, filterFn?: (node: ProjectNode) => boolean): ForceGraphApi;
+  cameraPosition(position: { x: number; y: number; z: number }, lookAt?: { x: number; y: number; z: number }, transitionDuration?: number): ForceGraphApi;
+  controls(): { target: THREE.Vector3 };
   camera(): THREE.Camera;
   renderer(): THREE.WebGLRenderer;
   onNodeClick(value: (node: ProjectNode) => void): ForceGraphApi;
@@ -304,10 +307,57 @@ export function ProjectGraph3D() {
   const clickRef = useRef<(node: ProjectNode) => void>(() => undefined);
   const [history, setHistory] = useState<string[]>(['project']);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedPackage, setSelectedPackage] = useState('');
+  const [selectedFile, setSelectedFile] = useState('');
+  const [selectedEntity, setSelectedEntity] = useState('');
+  const graphRef = useRef<ForceGraphApi | null>(null);
+  const nodeMaterialsRef = useRef<Map<string, THREE.MeshStandardMaterial>>(new Map());
+  const nodeObjectsRef = useRef<Map<string, THREE.Object3D>>(new Map());
+  const matchedNodeIdsRef = useRef<Set<string>>(new Set());
+  const filterActiveRef = useRef(false);
+  const animateNodesRef = useRef<() => void>(() => undefined);
   const pages = useMemo(() => Object.values(DOC?.pages ?? {}).sort((a, b) => a.relPath.localeCompare(b.relPath)), []);
   const packages = useMemo(() => getPackages(pages), [pages]);
   const activeId = history[history.length - 1] ?? 'project';
+  const activePackage = packages.find((item) => item.id === activeId);
+  const activePage = pages.find((item) => `file:${item.relPath}` === activeId);
   const data = useMemo(() => buildVisibleGraph(activeId, packages, pages), [activeId, packages, pages]);
+  const filterActive = Boolean(searchQuery.trim() || selectedPackage || selectedFile || selectedEntity);
+  const matchedNodeIds = useMemo(() => {
+    const query = searchQuery.trim().toLocaleLowerCase();
+    const selectedPackageGroup = packages.find((item) => item.id === selectedPackage);
+    const selectedEntityPage = pages.find((page) => page.nodes.some((node) => `entity:${node.relPath}::${node.name}` === selectedEntity));
+    const selectedEntityNode = selectedEntityPage?.nodes.find((node) => `entity:${node.relPath}::${node.name}` === selectedEntity);
+    const containsPage = (node: ProjectNode, path: string): boolean => {
+      if (node.kind === 'package') return packages.find((item) => item.id === node.id)?.pages.some((page) => page.relPath === path) ?? false;
+      return node.relPath === path;
+    };
+
+    return new Set(data.nodes.slice(1).filter((node) => {
+      if (query && ![node.label, node.name, node.relPath, node.detail, node.entityKind]
+        .some((value) => value?.toLocaleLowerCase().includes(query))) return false;
+      if (selectedPackage && node.id !== selectedPackage
+        && !(selectedPackageGroup && node.relPath && selectedPackageGroup.pages.some((page) => page.relPath === node.relPath))) return false;
+      if (selectedFile && !containsPage(node, selectedFile)) return false;
+      if (selectedEntity && (!selectedEntityPage || !selectedEntityNode
+        || !containsPage(node, selectedEntityPage.relPath)
+        || (node.kind === 'entity' && node.id !== selectedEntity))) return false;
+      return true;
+    }).map((node) => node.id));
+  }, [data, pages, packages, searchQuery, selectedPackage, selectedFile, selectedEntity]);
+
+  useEffect(() => {
+    setSelectedPackage('');
+    setSelectedFile('');
+    setSelectedEntity('');
+  }, [activeId]);
+
+  useEffect(() => {
+    matchedNodeIdsRef.current = matchedNodeIds;
+    filterActiveRef.current = filterActive;
+  }, [matchedNodeIds, filterActive]);
+
   const canGoBack = history.length > 1;
 
   useEffect(() => {
@@ -346,6 +396,8 @@ export function ProjectGraph3D() {
     const styles = getComputedStyle(document.documentElement);
     const colorFor = (property: string, fallback: string): string => styles.getPropertyValue(property).trim() || fallback;
     const instance = new ForceGraph3D(container) as unknown as ForceGraphApi;
+    graphRef.current = instance;
+    nodeMaterialsRef.current.clear();
     const nodeIdByObject = new Map<THREE.Object3D, string>();
     let hoveredNodeId: string | undefined;
     const nodeColorById = new Map(data.nodes.map((node) => [node.id, node.color]));
@@ -375,7 +427,9 @@ export function ProjectGraph3D() {
       let animating = false;
 
       for (const [object, id] of nodeIdByObject) {
-        const target = id === hoveredNodeId ? 2.25 : 1;
+        const target = id === hoveredNodeId
+          ? 2.25
+          : filterActiveRef.current && matchedNodeIdsRef.current.has(id) ? 1.75 : 1;
         const next = object.scale.x + (target - object.scale.x) * amount;
         if (Math.abs(target - next) < 0.005) {
           object.scale.setScalar(target);
@@ -407,6 +461,7 @@ export function ProjectGraph3D() {
     const scheduleHoverAnimation = (): void => {
       if (animationFrame === 0) animationFrame = requestAnimationFrame(animateHover);
     };
+    animateNodesRef.current = scheduleHoverAnimation;
 
     instance
       .graphData(data)
@@ -416,8 +471,11 @@ export function ProjectGraph3D() {
       .nodeColor((node) => node.color)
       .nodeThreeObject((node) => {
         const geometry = new THREE.SphereGeometry(node.size, 16, 12);
-        const object = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: node.color, roughness: 0.5, metalness: 0.12 }));
+        const material = new THREE.MeshStandardMaterial({ color: node.color, roughness: 0.5, metalness: 0.12, transparent: true, opacity: 1 });
+        nodeMaterialsRef.current.set(node.id, material);
+        const object = new THREE.Mesh(geometry, material);
         nodeIdByObject.set(object, node.id);
+        nodeObjectsRef.current.set(node.id, object);
         return object;
       })
       .linkColor(linkColor)
@@ -480,9 +538,56 @@ export function ProjectGraph3D() {
       canvas.removeEventListener('pointerleave', clearHover);
       canvas.style.cursor = '';
       if (animationFrame !== 0) cancelAnimationFrame(animationFrame);
+      nodeMaterialsRef.current.clear();
+      nodeObjectsRef.current.clear();
+      animateNodesRef.current = () => undefined;
+      graphRef.current = null;
       instance._destructor();
     };
   }, [data]);
+
+  useEffect(() => {
+    const dimmed = new Set(data.nodes
+      .filter((node) => node.id !== 'project' && filterActive && !matchedNodeIds.has(node.id))
+      .map((node) => node.id));
+    for (const [id, material] of nodeMaterialsRef.current) {
+      material.opacity = dimmed.has(id) ? 0.25 : 1;
+      material.needsUpdate = true;
+    }
+    animateNodesRef.current();
+    if (!filterActive || matchedNodeIds.size === 0) return undefined;
+    const frame = requestAnimationFrame(() => {
+      const graph = graphRef.current;
+      if (!graph) return;
+      const selectedNodes = data.nodes.filter((node) => matchedNodeIds.has(node.id));
+      const positionedNodes = selectedNodes.filter((node) =>
+        Number.isFinite(node.x) && Number.isFinite(node.y) && Number.isFinite(node.z),
+      );
+      if (positionedNodes.length === 0) return;
+
+      const root = data.nodes.find((node) => node.id === 'project');
+      const graphCenter = new THREE.Vector3(root?.x ?? 0, root?.y ?? 0, root?.z ?? 0);
+      const target = positionedNodes.reduce(
+        (sum, node) => sum.add(new THREE.Vector3(node.x!, node.y!, node.z!)),
+        new THREE.Vector3(),
+      ).divideScalar(positionedNodes.length);
+      const direction = target.clone().sub(graphCenter);
+      if (direction.lengthSq() < 1e-6) {
+        const firstDirection = positionedNodes
+          .map((node) => new THREE.Vector3(node.x!, node.y!, node.z!).sub(graphCenter))
+          .find((candidate) => candidate.lengthSq() >= 1e-6);
+        if (!firstDirection) return;
+        direction.copy(firstDirection);
+      }
+      direction.normalize();
+
+      const distance = 260;
+      const position = target.clone().addScaledVector(direction, distance);
+      graph.controls().target.copy(target);
+      graph.cameraPosition(position, target, 700);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [data, filterActive, matchedNodeIds]);
 
   if (!DOC) return null;
 
@@ -494,6 +599,42 @@ export function ProjectGraph3D() {
         <button type="button" onClick={() => setHistory((current) => current.length > 1 ? current.slice(0, -1) : current)} disabled={!canGoBack}>← Назад</button>
         <span>{data.nodes[0]?.label ?? DOC.project}</span>
         <span className="cat__size">{data.nodes.length - 1} узлов на уровне</span>
+        <div className="project3d__filters">
+          <input
+            type="search"
+            aria-label="Поиск по узлам графа"
+            placeholder="Поиск по названию, описанию или пути"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+          />
+          {activeId === 'project' && (
+            <select aria-label="Фильтр по пакету" value={selectedPackage} onChange={(event) => setSelectedPackage(event.target.value)}>
+              <option value="">Все пакеты</option>
+              {packages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          )}
+          {activePackage && (
+            <select aria-label="Фильтр по файлу" value={selectedFile} onChange={(event) => setSelectedFile(event.target.value)}>
+              <option value="">Все файлы</option>
+              {activePackage.pages.map((page) => <option key={page.relPath} value={page.relPath}>{page.relPath}</option>)}
+            </select>
+          )}
+          {activePage && (
+            <select aria-label="Фильтр по код-сниппету" value={selectedEntity} onChange={(event) => setSelectedEntity(event.target.value)}>
+              <option value="">Все узлы</option>
+              {activePage.nodes.map((node) => {
+                const id = `entity:${node.relPath}::${node.name}`;
+                return <option key={id} value={id}>{node.name} — {node.relPath}</option>;
+              })}
+            </select>
+          )}
+          <button type="button" onClick={() => {
+            setSearchQuery('');
+            setSelectedPackage('');
+            setSelectedFile('');
+            setSelectedEntity('');
+          }} disabled={!filterActive}>Сбросить фильтры</button>
+        </div>
         <button
           type="button"
           className="project3d__fullscreen"

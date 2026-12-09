@@ -91,7 +91,7 @@ export const planStepSchema = z.object({
    * на файле, который не влез в контекст. Здесь допустим и набросок:
    * он показывает намерение, а не претендует на готовую запись.
    */
-  code: z.string().max(8000).default(''),
+  code: z.string().max(32000).default(''),
 });
 
 export type PlanStep = z.infer<typeof planStepSchema>;
