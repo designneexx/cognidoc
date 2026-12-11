@@ -212,6 +212,8 @@ function buildVisibleGraph(activeId: string, packages: PackageGroup[], pages: Do
     }
   }
 
+  const maxPageLines = pages.reduce((max, page) => Math.max(max, countLines(page)), 1);
+
   const root = makeNode({
     id: activeId,
     label: isProject ? DOC?.project ?? 'Проект' : activePackage?.label ?? activePage?.relPath ?? activeId,
@@ -224,7 +226,7 @@ function buildVisibleGraph(activeId: string, packages: PackageGroup[], pages: Do
     outgoing: children.length,
     children: children.length > 0,
     detail: isProject ? `${pages.length} файлов · ${packages.length} пакетов` : activePackage ? `${activePackage.pages.length} файлов` : activePage?.purpose ?? '',
-  }, Math.max(1, ...pages.map(countLines)), 1);
+  }, maxPageLines, 1);
 
   const visible = children.map((item, index) => {
     const position = sphericalPosition(index, children.length, 180);
@@ -240,7 +242,7 @@ function buildVisibleGraph(activeId: string, packages: PackageGroup[], pages: Do
       fx: position.x,
       fy: position.y,
       fz: position.z,
-    }, Math.max(1, ...children.map((child) => child.lines)), Math.max(1, ...children.map((child) => child.dependencies)));
+    }, children.reduce((max, child) => Math.max(max, child.lines), 1), children.reduce((max, child) => Math.max(max, child.dependencies), 1));
   });
   root.x = 0;
   root.y = 0;
@@ -251,11 +253,12 @@ function buildVisibleGraph(activeId: string, packages: PackageGroup[], pages: Do
   const nodes = [root, ...visible];
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const links: ProjectLink[] = visible.map((node) => ({ source: root.id, target: node.id, kind: 'structure' }));
+  const packagesBySpecificity = [...packages].sort((a, b) => b.dir.length - a.dir.length);
   const visibleIdForPath = (path: string, entityName?: string): string | undefined => {
     if (entityName && activePage && path === activePage.relPath) return `entity:${path}::${entityName}`;
     const direct = `file:${path}`;
     if (byId.has(direct)) return direct;
-    const group = packages.filter((item) => inside(path, item.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
+    const group = packagesBySpecificity.find((item) => inside(path, item.dir));
     if (group && byId.has(group.id)) return group.id;
     return undefined;
   };
@@ -402,18 +405,23 @@ export function ProjectGraph3D() {
     let hoveredNodeId: string | undefined;
     const nodeColorById = new Map(data.nodes.map((node) => [node.id, node.color]));
     type LinkHighlight = { value: number; target: number; color: string };
+    const backgroundColor = new THREE.Color(colorFor('--bg', '#0d1117'));
+    const linkBaseColorByLink = new Map(data.links.map((link) => {
+      const original = link.kind === 'structure' ? colorFor('--border', '#30363d') : colorFor('--edge-outer', '#a371f7');
+      return [link, new THREE.Color(original).lerp(backgroundColor, 0.97)] as const;
+    }));
+    const linkColorScratch = new THREE.Color();
+    const linkHighlightColorScratch = new THREE.Color();
     const linkHighlightByLink = new Map<ProjectLink, LinkHighlight>(
       data.links.map((link) => [link, { value: 0, target: 0, color: '' }]),
     );
     const linkWidth = (link: ProjectLink): number =>
       (linkHighlightByLink.get(link)?.value ?? 0) * 2.5;
     const linkColor = (link: ProjectLink): string => {
-      const original = link.kind === 'structure' ? colorFor('--border', '#30363d') : colorFor('--edge-outer', '#a371f7');
-      const dimmed = new THREE.Color(original)
-        .lerp(new THREE.Color(colorFor('--bg', '#0d1117')), 0.97);
+      const dimmed = linkColorScratch.copy(linkBaseColorByLink.get(link) ?? backgroundColor);
       const highlight = linkHighlightByLink.get(link);
       if (highlight?.value) {
-        dimmed.lerp(new THREE.Color(highlight.color), highlight.value);
+        dimmed.lerp(linkHighlightColorScratch.set(highlight.color), highlight.value);
       }
       return `#${dimmed.getHexString()}`;
     };
@@ -516,7 +524,8 @@ export function ProjectGraph3D() {
       pointer.x = ((event.clientX - bounds.left) / bounds.width) * 2 - 1;
       pointer.y = -((event.clientY - bounds.top) / bounds.height) * 2 + 1;
       raycaster.setFromCamera(pointer, instance.camera());
-      const intersection = raycaster.intersectObjects([...nodeIdByObject.keys()], false)[0];
+      const nodeObjects = [...nodeIdByObject.keys()];
+      const intersection = raycaster.intersectObjects(nodeObjects, false)[0];
       setHoveredNode(intersection ? nodeIdByObject.get(intersection.object) : undefined);
     };
     const clearHover = (): void => {
@@ -538,6 +547,10 @@ export function ProjectGraph3D() {
       canvas.removeEventListener('pointerleave', clearHover);
       canvas.style.cursor = '';
       if (animationFrame !== 0) cancelAnimationFrame(animationFrame);
+      for (const object of nodeObjectsRef.current.values()) {
+        if (object instanceof THREE.Mesh) object.geometry.dispose();
+      }
+      for (const material of nodeMaterialsRef.current.values()) material.dispose();
       nodeMaterialsRef.current.clear();
       nodeObjectsRef.current.clear();
       animateNodesRef.current = () => undefined;
@@ -552,7 +565,6 @@ export function ProjectGraph3D() {
       .map((node) => node.id));
     for (const [id, material] of nodeMaterialsRef.current) {
       material.opacity = dimmed.has(id) ? 0.25 : 1;
-      material.needsUpdate = true;
     }
     animateNodesRef.current();
     if (!filterActive || matchedNodeIds.size === 0) return undefined;
@@ -582,9 +594,9 @@ export function ProjectGraph3D() {
       direction.normalize();
 
       const distance = 260;
-      const position = target.clone().addScaledVector(direction, distance);
-      graph.controls().target.copy(target);
-      graph.cameraPosition(position, target, 700);
+      const position = graphCenter.clone().addScaledVector(direction, distance);
+      graph.controls().target.copy(graphCenter);
+      graph.cameraPosition(position, graphCenter, 700);
     });
     return () => cancelAnimationFrame(frame);
   }, [data, filterActive, matchedNodeIds]);
