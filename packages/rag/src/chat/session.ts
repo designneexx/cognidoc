@@ -7,12 +7,14 @@ import { describeFailure } from '../llm';
 import type { CorpusMap } from '../retrieve/map';
 import type { ChatEvent, Emit } from './events';
 import { buildPipeline, wantsCallFlow, wantsPipeline } from './pipeline';
+import { writeAnswerSummary } from './stages/answerSummary';
+import { promptQuestion } from './stages/budget';
+import { callFlowMessages } from './stages/callFlow';
 import { checkSufficiency } from './stages/gate';
 import { decompose } from './stages/plan';
 import { isNameCandidate, nameOfCandidate, readNames, readNamedSources } from './stages/read';
 import { addPaths, searchRound, type SemanticSearch } from './stages/search';
 import { writeSections, planSections } from './stages/sections';
-import { shapeOf } from './stages/shape';
 import { writeOverview } from './stages/summary';
 import { reduceQuestion } from './stages/understand';
 import { writeSingle } from './stages/write';
@@ -21,11 +23,9 @@ import { createState, materialPages, type ChatState } from './state';
 /**
  * Разговор целиком: понять вопрос, найти, проверить, ответить.
  *
- * Здесь же решается то, ради чего этот слой написан: углублённый ответ —
- * не режим, а продолжение того же разговора. Пока материала мало, работает
- * быстрый путь; как только он перестаёт влезать в один вызов или вопрос
- * требует развёрнутого ответа, подключаются разделы. Читатель переключений
- * не делает и ничего не выбирает.
+ * Обычный чат пишет цельный ответ по исследованному материалу. Разделы
+ * включаются только в явно выбранном режиме подробного разбора; объём
+ * исходников сам по себе не меняет форму ответа.
  *
  * Круг ограничен, и это свойство, а не недоделка. Проверка достаточности
  * может вечно находить новую нехватку — тогда ответ не придёт никогда.
@@ -36,7 +36,7 @@ import { createState, materialPages, type ChatState } from './state';
 export type ChatParams = {
   question: string;
   history?: ChatMessage[];
-  mode?: 'full' | 'short';
+  mode?: 'chat' | 'reasoning' | 'full' | 'short';
   source: CorpusSource;
   map: CorpusMap;
   llm: Llm;
@@ -46,11 +46,17 @@ export type ChatParams = {
   semantic?: SemanticSearch;
   /** Проверка отмены: клиент мог закрыть соединение, и звонки модели не нужны. */
   isAlive?: () => boolean;
+  /** Материал уже исследован итеративно, с проверкой исходников и сохранением документов. */
+  prepared?: { paths: string[]; rounds: number; calls: number; chars: number; limitation?: string };
 };
 
 /** Сколько прошлых реплик брать: диалог помогает, история целиком — только дорожает. */
 function historyMessages(history: ChatMessage[] | undefined, turns: number): ChatMessage[] {
   return (history ?? []).filter((message) => message.content.trim().length > 0).slice(-turns);
+}
+
+function isCancellation(error: unknown): boolean {
+  return error instanceof Error && ['AbortError', 'APIUserAbortError'].includes(error.name);
 }
 
 /**
@@ -156,7 +162,13 @@ function collectMissing(params: {
 }
 
 export async function runChat(params: ChatParams): Promise<void> {
+  if (params.prepared?.limitation)
+    params = {
+      ...params,
+      question: `${params.question}\n\nОГРАНИЧЕНИЯ ИССЛЕДОВАНИЯ: ${params.prepared.limitation}`,
+    };
   const alive = params.isAlive ?? ((): boolean => true);
+  const reasoning = params.mode === 'reasoning' || params.mode === 'full';
   const send = (event: ChatEvent): void => {
     if (alive()) params.emit(event);
   };
@@ -166,7 +178,9 @@ export async function runChat(params: ChatParams): Promise<void> {
       question: params.question,
       ask,
       normalised,
-      maxSectionPages: params.config.deepUnitsPerSection,
+      maxSectionPages: params.prepared
+        ? params.source.pages.length
+        : params.config.deepUnitsPerSection,
     });
 
   try {
@@ -209,17 +223,28 @@ export async function runChat(params: ChatParams): Promise<void> {
       config: params.config,
     });
 
-    await gather({
-      state: questionState,
-      source: params.source,
-      map: params.map,
-      inventory: renderInventory(params.source.pages),
-      llm: params.llm,
-      config: params.config,
-      emit: send,
-      alive,
-      ...(params.semantic ? { semantic: params.semantic } : {}),
-    });
+    if (params.prepared) {
+      questionState.calls += params.prepared.calls;
+      questionState.chars += params.prepared.chars;
+      questionState.rounds = params.prepared.rounds;
+      addPaths({
+        paths: params.prepared.paths,
+        source: params.source,
+        state: questionState,
+        emit: send,
+      });
+    } else
+      await gather({
+        state: questionState,
+        source: params.source,
+        map: params.map,
+        inventory: renderInventory(params.source.pages),
+        llm: params.llm,
+        config: params.config,
+        emit: send,
+        alive,
+        ...(params.semantic ? { semantic: params.semantic } : {}),
+      });
 
     if (!alive()) return;
 
@@ -237,7 +262,9 @@ export async function runChat(params: ChatParams): Promise<void> {
       emit: send,
     });
 
-    const pages = materialPages(questionState).slice(0, params.config.maxPages);
+    const pages = params.prepared
+      ? materialPages(questionState)
+      : materialPages(questionState).slice(0, params.config.maxPages);
 
     /**
      * Граф пайплайна — до письма, а не после.
@@ -292,31 +319,17 @@ export async function runChat(params: ChatParams): Promise<void> {
         };
 
         let explanation = '';
-        if (functionalNodes.length > 0) {
-          const sourceText = JSON.stringify(callTree, null, 2);
+        if (reasoning && functionalNodes.length > 0) {
+          const messages = callFlowMessages(callTree, promptQuestion(questionState), params.config);
           try {
-            explanation = await params.llm.complete({
-              model: params.config.answerModel,
-              messages: [
-                {
-                  role: 'system',
-                  content: [
-                    'Тебе будет предоставлено дерево вызовов, каждый узел содержит:',
-                    'label - краткое описание какой функционал выполняет узел;',
-                    'name - название узла в коде.',
-                    'Составь общую картину того, что произошло, учитывай также и само дерево - ',
-                    'что произошло пошагово за следующее событие:',
-                    questionState.question,
-                    '',
-                    'Не повторяй названия узлов, методов, функций, параметр, только восстанови что произошло за событие.',
-                    'Постарайся упростить текст перед ответом',
-                  ].join('\n'),
-                },
-                { role: 'user', content: sourceText },
-              ],
-            });
-          } catch {
-            explanation = sourceText;
+            if (messages.length)
+              explanation = await params.llm.complete({
+                model: params.config.answerModel,
+                messages,
+              });
+          } catch (error) {
+            if (isCancellation(error)) throw error;
+            explanation = '';
           }
         }
 
@@ -331,28 +344,7 @@ export async function runChat(params: ChatParams): Promise<void> {
       }
     }
 
-    /**
-     * Режим «Спроси Вики» отвечает разделами всегда.
-     *
-     * Прежде форма зависела от объёма материала, и на небольшом вопросе
-     * читатель получал один поток без разделов и без сводки. Теперь разделы —
-     * свойство режима, а не следствие размера: сводка впереди и разбор ниже
-     * выглядят одинаково независимо от того, сколько нашлось.
-     *
-     * «Коротко» и вызовы без режима не тронуты: первый по-прежнему отвечает
-     * одним вызовом, второй выбирает форму по материалу.
-     */
-    const shape =
-      params.mode === 'short'
-        ? {
-            kind: 'single' as const,
-            why: 'режим «Спроси Вики (коротко)» ограничивает ответ одним вызовом',
-          }
-        : params.mode === 'full'
-          ? { kind: 'sections' as const, why: 'режим «Спроси Вики» отвечает разделами' }
-          : shapeOf(questionState, pages, params.config);
-
-    if (shape.kind === 'single') {
+    if (!reasoning) {
       const result = await writeSingle({
         state: questionState,
         pages,
@@ -362,9 +354,26 @@ export async function runChat(params: ChatParams): Promise<void> {
         llm: params.llm,
         config: params.config,
         mode: params.mode,
+        allSelected: !!params.prepared,
         emit: send,
       });
 
+      send({ type: 'answer-done', text: result.text });
+      if (!alive()) return;
+      try {
+        await writeAnswerSummary({
+          question: questionState.ask,
+          answer: result.text,
+          llm: params.llm,
+          config: params.config,
+          state: questionState,
+          emit: send,
+        });
+      } catch (error) {
+        if (isCancellation(error)) throw error;
+        send({ type: 'stage', stage: 'write', note: 'Краткое резюме недоступно; ответ готов' });
+      }
+      if (!alive()) return;
       send({
         type: 'done',
         sources: pages.map((page) => page.path),
@@ -375,7 +384,11 @@ export async function runChat(params: ChatParams): Promise<void> {
       return;
     }
 
-    send({ type: 'shape', kind: 'sections', why: shape.why });
+    send({
+      type: 'shape',
+      kind: 'sections',
+      why: 'Выбран режим подробного разбора по разделам',
+    });
 
     const plan = await planSections({
       state: questionState,
@@ -383,7 +396,7 @@ export async function runChat(params: ChatParams): Promise<void> {
       llm: params.llm,
       config: params.config,
       emit: send,
-      fallback: params.mode === 'full',
+      fallback: true,
     });
 
     const written = await writeSections({
@@ -418,7 +431,8 @@ export async function runChat(params: ChatParams): Promise<void> {
         state: questionState,
         emit: send,
       });
-    } catch {
+    } catch (error) {
+      if (isCancellation(error)) throw error;
       send({ type: 'stage', stage: 'write', note: 'Сводку собрать не удалось' });
     }
 
@@ -431,6 +445,7 @@ export async function runChat(params: ChatParams): Promise<void> {
       usage: usageOf(questionState, pages.length),
     });
   } catch (error) {
+    if (isCancellation(error)) throw error;
     // Сырой отказ провайдера о переполнении окна читателю ничего не говорит,
     // поэтому заменяется фразой, по которой видно, какой параметр менять.
     send({ type: 'error', message: describeFailure(error) });

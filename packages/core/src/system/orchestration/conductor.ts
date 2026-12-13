@@ -4,6 +4,7 @@ import { openRun, type ConductorResult } from './run/context';
 import { analyseLayers, refineWithSearch } from './run/engineering';
 import { enrich } from './run/enrichment';
 import { takeInventory } from './run/inventory';
+import { preparationSummary, prepareRepresentations } from './run/preparation';
 import { planCurriculum, publish, verifyClaims, writeMainDocument } from './run/publication';
 import { resolveOpenQuestions } from './run/questions';
 import { mapStructure } from './run/structure';
@@ -38,12 +39,19 @@ export async function conduct(
   const sketch = await sketchArchitecture(run);
   const structure = await mapStructure(run);
 
-  const representations = await analyseLayers(run, structure);
-  await refineWithSearch(run, structure, representations);
-  await resolveOpenQuestions(run, structure, representations);
+  const fast = config.mode === 'fast';
+  const representations = fast
+    ? prepareRepresentations(run, structure)
+    : await analyseLayers(run, structure);
+  if (!fast) {
+    await refineWithSearch(run, structure, representations);
+    await resolveOpenQuestions(run, structure, representations);
+  }
 
   const enrichment = await enrich(run, structure, representations, sketch);
-  const roots = await synthesizeCapabilities(run, representations, enrichment);
+  const roots = fast
+    ? preparationSummary(representations)
+    : await synthesizeCapabilities(run, representations, enrichment);
   const draftView = await reviewArchitecture(run, structure, sketch, roots);
   const verification = await verifyClaims(run, representations, enrichment.verdicts, draftView);
 

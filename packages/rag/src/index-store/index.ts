@@ -68,6 +68,7 @@ export type SyncInput = {
   documentation: string;
   generatedAt: string;
   pages: CorpusPage[];
+  force?: boolean;
 };
 
 export type DocIndexOptions = {

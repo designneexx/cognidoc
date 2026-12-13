@@ -1,6 +1,7 @@
 import { AuthorRole } from '../config';
 import { FileStore, type SyncFileReader } from '../system/being/fileStore';
 import { STATUS_LABELS } from '../system/claims';
+import { isAbortError, throwIfAborted } from '../system/io/abort';
 import { S } from '../system/io/json';
 import { itemDone, itemFailed } from '../system/io/logger';
 import type { Being, Claim, ClaimVerdict, CriticVerdict } from '../types';
@@ -183,6 +184,7 @@ export async function verifyOneClaim(
   being: Being,
   store: SyncFileReader,
 ): Promise<ClaimOutcome> {
+  throwIfAborted(ctx.signal);
   const where = whereOf(claim);
   const startedAt = Date.now();
 
@@ -212,6 +214,8 @@ export async function verifyOneClaim(
       },
     };
   } catch (error) {
+    throwIfAborted(ctx.signal);
+    if (isAbortError(error)) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     itemFailed(where, `проверка не состоялась: ${reason}`);
     return { claim, verdict: { status: 'unverified', reason, checkedBy: 'critic' } };

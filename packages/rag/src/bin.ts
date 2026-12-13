@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { loadProjectConfig } from '@cognidoc/config';
-import type { RagSettings } from '@cognidoc/contracts';
+import type { ProjectSettings } from '@cognidoc/contracts';
+import { withProjectGenerationLock } from '@cognidoc/core';
 import { Command } from 'commander';
+import { createAnswerTranscript } from './chat/transcript';
+import { syncPreparedDocumentation } from './core-ports/output';
 import { readArtifact } from './corpus/artifact';
-import { syncInputOf } from './corpus/load';
 import { createDocIndex, loadIndexStoreConfig } from './index-store';
 import type { SyncResult } from './index-store/sync';
 import { log } from './logger';
@@ -38,13 +40,13 @@ function describeSync(result: SyncResult | undefined): string {
 }
 
 /** Настройки RAG из конфига проекта; пустой объект — работаем на окружении. */
-async function settingsFor(dir: string, explicit?: string): Promise<RagSettings> {
+async function settingsFor(dir: string, explicit?: string): Promise<ProjectSettings> {
   const { settings } = await loadProjectConfig({
     ...(explicit ? { explicit } : {}),
     start: dir,
   });
 
-  return settings.rag ?? {};
+  return settings;
 }
 
 const program = new Command();
@@ -60,7 +62,12 @@ program
   .action(async (options: { dir: string; port: string; config?: string }) => {
     const settings = await settingsFor(options.dir, options.config);
 
-    await startServer(options.dir, Number.parseInt(options.port, 10) || DEFAULT_PORT, settings);
+    await startServer(
+      options.dir,
+      Number.parseInt(options.port, 10) || DEFAULT_PORT,
+      settings.rag,
+      options.config ? (settings.core ?? {}) : undefined,
+    );
   });
 
 program
@@ -72,13 +79,24 @@ program
   .option('-q, --quiet', 'только текст ответа, без отчёта о процессе')
   .action(async (question: string, options: { dir: string; quiet?: boolean; config?: string }) => {
     const settings = await settingsFor(options.dir, options.config);
-    const wiki = await createWiki(options.dir, { settings });
+    const wiki = await createWiki(options.dir, {
+      settings: settings.rag,
+      ...(options.config ? { coreSettings: settings.core ?? {} } : {}),
+    });
 
     // В терминале события процесса идут в stderr: текст ответа остаётся
     // пригодным для перенаправления в файл, а не смешивается с отчётом.
+    const transcript = createAnswerTranscript();
+    const streaming = !!process.stdout.isTTY && !options.quiet;
     await wiki.chat(question, (event) => {
+      const previous = event.type === 'answer-done' ? transcript.text() : '';
+      transcript.accept(event);
+      if (streaming && event.type === 'delta') process.stdout.write(event.text);
+      if (streaming && event.type === 'answer-done' && event.text !== previous) {
+        process.stdout.write(`\n\nУточнённый ответ:\n${event.text}`);
+      }
+      if (!streaming && event.type === 'done') process.stdout.write(`${transcript.text()}\n`);
       if (options.quiet) {
-        if (event.type === 'delta') process.stdout.write(event.text);
         return;
       }
 
@@ -87,7 +105,6 @@ program
         const what = event.items.map((item) => item.what).join('; ');
         process.stderr.write(`⚠ не хватает: ${what}\n`);
       }
-      if (event.type === 'delta') process.stdout.write(event.text);
       if (event.type === 'error') process.stderr.write(`\n⚠ ${event.message}\n`);
       if (event.type === 'done') {
         process.stderr.write(`\n\nИсточники: ${event.sources.join(', ')}\n`);
@@ -103,7 +120,7 @@ program
   .option('--force', 'переиндексировать, даже если артефакт не менялся')
   .action(async (options: { dir: string; force?: boolean; config?: string }) => {
     const settings = await settingsFor(options.dir, options.config);
-    const storeConfig = loadIndexStoreConfig(options.dir, process.env, settings);
+    const storeConfig = loadIndexStoreConfig(options.dir, process.env, settings.rag);
 
     if (!storeConfig) {
       /**
@@ -119,20 +136,20 @@ program
       return;
     }
 
-    const artifact = await readArtifact(options.dir);
-    if (!artifact) throw new Error('Артефакта генерации нет: сначала выполни generate.');
-
-    const input = syncInputOf(artifact, options.dir);
-    const index = createDocIndex(storeConfig);
-
-    try {
-      await index.prepare();
-
-      const result = await index.sync(input);
-      process.stderr.write(`${describeSync(result)}\n`);
-    } finally {
-      await index.close();
-    }
+    await withProjectGenerationLock(options.dir, async () => {
+      const artifact = await readArtifact(options.dir);
+      if (!artifact) throw new Error('Артефакта генерации нет: сначала выполни generate.');
+      const index = createDocIndex(storeConfig);
+      try {
+        await index.prepare();
+        const result = await syncPreparedDocumentation(index, artifact, options.dir, {
+          force: options.force,
+        });
+        process.stderr.write(`${describeSync(result)}\n`);
+      } finally {
+        await index.close();
+      }
+    });
   });
 
 program.parseAsync(process.argv).catch((error: unknown) => {

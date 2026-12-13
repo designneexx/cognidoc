@@ -1,4 +1,6 @@
-export { createWiki, type Wiki } from './wiki';
+export { createWiki, type Wiki, type WikiOptions } from './wiki';
+export { createRagOutputSink } from './core-ports/output';
+export { createRagSearchProvider } from './core-ports/search';
 export type { ChatEvent, ChatStage, MissingItem, Hit } from './chat/events';
 export { runChat } from './chat/session';
 export {

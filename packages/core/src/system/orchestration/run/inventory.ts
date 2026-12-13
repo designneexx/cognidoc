@@ -41,7 +41,11 @@ export async function takeInventory(run: RunContext): Promise<void> {
 async function classifyUnclassified(run: RunContext): Promise<void> {
   const { being, config, budget, author, store } = run;
   const unclassified = being.files.filter((file) => !file.classification);
-  if (unclassified.length === 0 || config.dryRun || !canAfford(budget, 1)) return;
+  if (unclassified.length === 0 || config.dryRun) return;
+  if (!canAfford(budget, 1)) {
+    run.failures.push('classifier: недостаточно бюджета');
+    return;
+  }
 
   step(`Классификация: ${unclassified.length} неочевидных файлов`);
   const result = await consult(author, classifierSpec, {

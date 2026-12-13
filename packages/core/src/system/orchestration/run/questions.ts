@@ -31,6 +31,7 @@ export async function resolveOpenQuestions(
   if (withQuestions.length === 0) return;
 
   if (!canAfford(run.budget, withQuestions.length)) {
+    run.failures.push('resolver: недостаточно бюджета');
     warn(
       'бюджета на разрешение вопросов не хватило — на страницах останутся вопросы вместо объяснений',
     );
@@ -42,6 +43,7 @@ export async function resolveOpenQuestions(
   const results = await runPool(withQuestions, run.config.concurrency, (representation) =>
     resolveQuestions(run.author, representation, deps, ports),
   );
+  if (results.some((result) => !result.ok)) run.failures.push('resolver: сбой этапа');
 
   applyResolutions(representations, successes(results));
   run.artifacts.write('04-resolution', successes(results));

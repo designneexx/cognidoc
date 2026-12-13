@@ -8,6 +8,8 @@
  * в graph/topology, останов — в convergence.
  */
 
+import { isAbortError, throwIfAborted } from '../io/abort';
+
 export type PoolResult<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
 /**
@@ -21,6 +23,7 @@ export async function runPool<In, Out>(
   items: In[],
   limit: number,
   worker: (item: In, index: number) => Promise<Out>,
+  signal?: AbortSignal,
 ): Promise<PoolResult<Out>[]> {
   const results: PoolResult<Out>[] = new Array(items.length);
   const concurrency = Math.max(1, Math.min(limit, items.length));
@@ -31,10 +34,16 @@ export async function runPool<In, Out>(
     for (;;) {
       const index = cursor++;
       if (index >= items.length) return;
+      throwIfAborted(signal);
 
       try {
         results[index] = { ok: true, value: await worker(items[index]!, index) };
       } catch (error) {
+        if (isAbortError(error) || signal?.aborted) {
+          cursor = items.length;
+          throwIfAborted(signal);
+          throw error;
+        }
         results[index] = { ok: false, error };
       }
     }

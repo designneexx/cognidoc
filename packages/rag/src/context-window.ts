@@ -1,4 +1,8 @@
-import { CHARS_PER_TOKEN } from './retrieve/budget';
+import {
+  contextInputTokens,
+  contextReserveTokens,
+  estimateContextMessagesTokens,
+} from '@cognidoc/contracts';
 
 /**
  * Бюджет одного запроса к модели.
@@ -7,11 +11,9 @@ import { CHARS_PER_TOKEN } from './retrieve/budget';
  * Поэтому весь вход (системная установка, история, материал) вместе с резервом
  * на ответ обязан укладываться в окно ещё до отправки.
  *
- * Оценка консервативная, 3.2 символа на токен: промах внутрь только сокращает
- * материал, промах наружу ломает ответ целиком.
+ * Используем максимум счётчиков cl100k/o200k и отдельный запас для отличий
+ * токенизатора провайдера; число символов само по себе не гарантирует попадание.
  */
-
-const MIN_RESERVE_TOKENS = 2_000;
 
 export class ContextWindowExceededError extends Error {
   constructor(message: string) {
@@ -28,20 +30,13 @@ export class ContextWindowExceededError extends Error {
  * и запрос ушёл бы заведомо сверх лимита.
  */
 export function reserveFor(contextTokens: number): number {
-  if (!Number.isFinite(contextTokens) || contextTokens <= 0) return 0;
-
-  const wanted = Math.max(MIN_RESERVE_TOKENS, Math.floor(contextTokens * 0.25));
-  const ceiling = Math.max(1, Math.floor(contextTokens / 2));
-
-  return Math.min(wanted, ceiling);
+  return contextReserveTokens(contextTokens);
 }
 
 export type WindowMessage = { content: string };
 
 export function estimateMessagesTokens(messages: WindowMessage[]): number {
-  const chars = messages.reduce((total, message) => total + message.content.length, 0);
-
-  return Math.ceil(chars / CHARS_PER_TOKEN);
+  return estimateContextMessagesTokens(messages);
 }
 
 /** Окно не задано — ограничения нет: прежнее поведение сохраняется. */
@@ -58,7 +53,7 @@ export function assertFitsWindow(params: {
   const reserve =
     params.maxTokens && params.maxTokens > 0 ? params.maxTokens : reserveFor(contextTokens);
 
-  if (input + reserve <= contextTokens) return;
+  if (input <= contextInputTokens(contextTokens, reserve)) return;
 
   throw new ContextWindowExceededError(explainOverflow(params, input, reserve));
 }
@@ -72,7 +67,7 @@ function explainOverflow(
 
   return (
     `${where}запрос не влезает в окно модели: ~${input} токенов входа, ` +
-    `резерв на ответ ${reserve}, окно ${params.contextTokens}. Запрос не отправлен. ` +
+    `резерв на ответ ${reserve}, дополнительный запас 10%, окно ${params.contextTokens}. Запрос не отправлен. ` +
     `Уменьшите RAG_CONTEXT_CHARS или RAG_PLAN_CHUNK_CHARS либо поднимите ` +
     `RAG_CONTEXT_TOKENS, если модель поддерживает больше.`
   );

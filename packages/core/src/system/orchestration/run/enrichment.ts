@@ -57,6 +57,9 @@ export async function enrich(
   representations: Representations,
   sketch: ArchitectSketch,
 ): Promise<Enrichment> {
+  if (run.config.mode === 'fast') {
+    return { verdicts: await judgePrimacy(run, structure, representations), vocabulary: [] };
+  }
   const discovered = findEntities(run, structure, representations);
 
   const verdicts = await judgePrimacy(run, structure, representations);

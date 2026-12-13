@@ -1,7 +1,6 @@
-import type { RagSettings } from '@cognidoc/contracts';
+import { contextInputTokens, type RagSettings } from '@cognidoc/contracts';
 import dotenv from 'dotenv';
 import { join } from 'pathe';
-import { reserveFor } from './context-window';
 import { CHARS_PER_TOKEN } from './retrieve/budget';
 import { findProjectRoot } from './root';
 
@@ -138,10 +137,8 @@ const FALLBACK_MODEL = 'gpt-6-luna';
  * промах наружу ломает ответ целиком.
  */
 function budgetFor(contextTokens: number): number {
-  const reserve = reserveFor(contextTokens);
-  const inputTokens = Math.max(0, contextTokens - reserve);
-
-  return Math.floor(inputTokens * CHARS_PER_TOKEN);
+  // Стартовая оценка объёма; готовый запрос дополнительно проверяет токенизатор.
+  return Math.floor(contextInputTokens(contextTokens) * CHARS_PER_TOKEN);
 }
 
 /**

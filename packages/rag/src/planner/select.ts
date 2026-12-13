@@ -1,5 +1,6 @@
 import { resolveInside } from '@cognidoc/apply';
 import { z } from 'zod';
+import { contextMessages } from '../chat/stages/budget';
 import type { RagConfig } from '../config';
 import type { CorpusSource } from '../corpus/load';
 import type { CorpusPage } from '../corpus/types';
@@ -337,19 +338,12 @@ export async function selectFiles(params: {
   const explicit = explicitPaths(params.task, params.source.pages);
   const hint = scopeHint(explicit.edit, explicit.create);
 
-  const messages = [
-    { role: 'system' as const, content: SYSTEM },
-    {
-      role: 'user' as const,
-      content: [
-        `ЗАДАЧА: ${params.task}`,
-        '',
-        ...(hint.length > 0 ? [hint, ''] : []),
-        'ОГЛАВЛЕНИЕ:',
-        renderCatalog(params.source),
-      ].join('\n'),
-    },
-  ];
+  const messages = contextMessages({
+    system: SYSTEM,
+    question: [`ЗАДАЧА: ${params.task}`, hint].filter(Boolean).join('\n\n'),
+    blocks: [{ heading: 'ОГЛАВЛЕНИЕ (может быть сокращено):', text: renderCatalog(params.source) }],
+    config: params.config,
+  });
 
   const byPath = new Map(params.source.pages.map((page) => [page.path, page]));
 

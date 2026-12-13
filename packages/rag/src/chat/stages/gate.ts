@@ -5,6 +5,7 @@ import type { Llm } from '../../llm';
 import { gateSchema, type Gate } from '../../schemas/chat';
 import type { Emit, MissingItem } from '../events';
 import { account, materialPages, type ChatState } from '../state';
+import { contextMessages, promptQuestion } from './budget';
 import { isNameCandidate } from './read';
 
 /**
@@ -63,9 +64,7 @@ function existingPaths(items: MissingItem[], source: CorpusSource): MissingItem[
 
   return items.map((item) => ({
     ...item,
-    candidates: item.candidates.filter(
-      (path) => known.has(path.trim()) || isNameCandidate(path),
-    ),
+    candidates: item.candidates.filter((path) => known.has(path.trim()) || isNameCandidate(path)),
   }));
 }
 
@@ -89,21 +88,15 @@ export async function checkSufficiency(params: {
 }): Promise<Gate> {
   params.emit({ type: 'stage', stage: 'gate', note: 'Проверяю, хватает ли материала' });
 
-  const messages = [
-    { role: 'system' as const, content: SYSTEM },
-    {
-      role: 'user' as const,
-      content: [
-        `Вопрос: ${params.state.question}`,
-        '',
-        'ПЕРЕЧЕНЬ ВСЕХ ЕДИНИЦ ПРОЕКТА:',
-        params.inventory,
-        '',
-        'УЖЕ ОТОБРАНО:',
-        renderBriefs(params.state, params.config.gateBriefs),
-      ].join('\n'),
-    },
-  ];
+  const messages = contextMessages({
+    system: SYSTEM,
+    question: `Вопрос: ${promptQuestion(params.state)}`,
+    blocks: [
+      { heading: 'ПЕРЕЧЕНЬ ЕДИНИЦ ПРОЕКТА (может быть сокращён):', text: params.inventory },
+      { heading: 'УЖЕ ОТОБРАНО:', text: renderBriefs(params.state, params.config.gateBriefs) },
+    ],
+    config: params.config,
+  });
 
   account(params.state, messages);
 

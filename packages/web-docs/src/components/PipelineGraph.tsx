@@ -10,9 +10,8 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
 import type { PipelineEdge, PipelineNode } from '../ask/chat';
-import { nodeAnchor, routeOf } from '../docs/doc';
+import { sourceUrl } from '../docs/doc';
 
 /**
  * Граф пайплайна в ответе: части системы в порядке работы.
@@ -106,17 +105,17 @@ function Layers({ nodes }: { nodes: PipelineNode[] }) {
 }
 
 export function PipelineGraph({ nodes, edges }: { nodes: PipelineNode[]; edges: PipelineEdge[] }) {
-  const navigate = useNavigate();
   const laid = useMemo(() => layout(nodes, edges), [nodes, edges]);
 
   if (nodes.length === 0) return null;
 
-  /** Шаг — это место в коде: клик открывает страницу файла к нужной сущности. */
+  /** Шаг — это место в коде: клик открывает исходник на нужной строке. */
   const open = (id: string): void => {
     const node = nodes.find((item) => item.id === id);
     if (!node) return;
 
-    navigate(`${routeOf(node.relPath)}#${nodeAnchor(node.label)}`);
+    const href = sourceUrl(node.relPath, node.fromLine);
+    if (href) window.location.assign(href);
   };
 
   return (

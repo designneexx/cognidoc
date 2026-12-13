@@ -1,17 +1,18 @@
 import type { RagConfig } from '../../config';
-import { contextCharsOf } from '../../config';
 import { isTestPath, type CorpusSource } from '../../corpus/load';
 import { sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
 import { extractJson } from '../../json';
 import type { ChatMessage, Llm } from '../../llm';
-import { allocateByNeed } from '../../retrieve/budget';
+import { renderSourceExcerpt } from '../../research/excerpts';
+import { allocateByNeed, truncate } from '../../retrieve/budget';
 import { lexicalScores } from '../../retrieve/lexical';
 import type { CorpusMap } from '../../retrieve/map';
 import { sectionsSchema, type SectionsPlan } from '../../schemas/chat';
 import type { Emit } from '../events';
 import { renderLedger, sourceLedger, type SourceLedger } from '../ledger';
 import { account, materialPages, pinPage, takePage, type ChatState } from '../state';
+import { contextMessages, promptQuestion } from './budget';
 import {
   GAP_CLOSE,
   GAP_OPEN,
@@ -102,8 +103,8 @@ const WRITE_SYSTEM = [
   'так и скажи одной фразой и назови, чего не хватает.',
   '',
   '- недостаток формулируй от документации, а не от собеседника: не «вы не',
-  '  предоставили» и не «в этой выборке нет», а «в документации не описано» —',
-  '  и только если этого действительно нет в показанном материале;',
+  '  предоставили», а «в исследованных файлах пока не установлено» —',
+  '  и только если этого действительно нет в показанном материале. Выборка не доказывает отсутствие во всём проекте;',
   '- markdown, без заголовка первого уровня: заголовок раздела уже задан.',
   '',
   'Длина — по потребности вопроса: сначала суть, затем только важные детали.',
@@ -173,22 +174,12 @@ export async function planSections(params: {
 }): Promise<SectionsPlan> {
   params.emit({ type: 'stage', stage: 'sections', note: 'Составляю план разделов' });
 
-  const messages = [
-    {
-      role: 'system' as const,
-      content: `${PLAN_SYSTEM}\n\nФОРМАТ ОТВЕТА: только JSON по образцу\n${shapeHint()}`,
-    },
-    {
-      role: 'user' as const,
-      content: [
-        'ВОПРОС ИЛИ ЗАДАЧА:',
-        params.state.question,
-        '',
-        'МАТЕРИАЛ:',
-        renderMaterialIndex(params.pages),
-      ].join('\n'),
-    },
-  ];
+  const messages = contextMessages({
+    system: `${PLAN_SYSTEM}\n\nФОРМАТ ОТВЕТА: только JSON по образцу\n${shapeHint()}`,
+    question: `ВОПРОС ИЛИ ЗАДАЧА:\n${promptQuestion(params.state)}`,
+    blocks: [{ heading: 'МАТЕРИАЛ:', text: renderMaterialIndex(params.pages) }],
+    config: params.config,
+  });
 
   account(params.state, messages);
 
@@ -351,6 +342,7 @@ export function renderSectionMaterial(
   budget: number,
   config: RagConfig,
   ledger?: SourceLedger,
+  question = '',
 ): {
   text: string;
   truncated: string[];
@@ -361,7 +353,9 @@ export function renderSectionMaterial(
    * одинаковый срез, иначе мелкому не хватит его же короткого текста.
    */
   const needs = pages.map((page) => (page.raw || page.text).length + DESCRIPTION_CAP);
-  const limits = allocateByNeed(needs, budget);
+  const ledgerText = ledger ? truncate(renderLedger(ledger), Math.floor(budget / 6)) : '';
+  const wrappers = pages.reduce((total, page) => total + page.path.length * 2 + 40, 200);
+  const limits = allocateByNeed(needs, Math.max(0, budget - ledgerText.length - wrappers));
 
   const rendered = pages.map((page, index) => {
     const raw = page.raw ?? '';
@@ -385,44 +379,53 @@ export function renderSectionMaterial(
       };
     }
 
-    const descriptionShare = Math.min(DESCRIPTION_CAP, Math.floor(limit * 0.4));
-    const sourceShare = limit - descriptionShare;
+    const summary = page.summary
+      ? `Назначение: ${truncate(page.summary, Math.min(1000, Math.floor(limit / 10)))}\n`
+      : '';
+    const bodyLimit = Math.max(0, limit - summary.length - 80);
+    const descriptionShare = Math.min(DESCRIPTION_CAP, Math.floor(bodyLimit * 0.4));
+    const sourceShare = bodyLimit - descriptionShare;
     const source =
-      raw.length <= sourceShare ? raw : `${raw.slice(0, sourceShare)}\n…[исходник обрезан]`;
+      raw.length <= sourceShare ? raw : renderSourceExcerpt(raw, sourceShare, question);
 
     return {
       path: page.path,
-      text: [
-        page.summary ? `Назначение: ${page.summary}\n` : '',
-        description.length > descriptionShare
-          ? `${description.slice(0, descriptionShare)}\n…[описание обрезано]`
-          : description,
-        '',
-        'ИСХОДНИК:',
-        '```',
-        source,
-        '```',
-      ].join('\n'),
+      text: truncate(
+        [
+          summary,
+          description.length > descriptionShare
+            ? `${description.slice(0, descriptionShare)}\n…[описание обрезано]`
+            : description,
+          '',
+          'ИСХОДНИК:',
+          '```',
+          source,
+          '```',
+        ].join('\n'),
+        limit,
+      ),
       truncated: description.length > descriptionShare || raw.length > sourceShare,
       hasSource: true,
     };
   });
 
   const availability = availabilityOf(rendered);
-  const ledgerText = ledger ? renderLedger(ledger) : '';
 
   return {
-    text: [
-      /**
-       * Реестр разбора идёт первым: он отвечает на «есть ли это вообще»,
-       * и только потом читатель видит, что есть в этом разделе.
-       */
-      ledgerText,
-      availability,
-      rendered.map((item) => `### \`${item.path}\`\n\n${item.text}`).join('\n\n---\n\n'),
-    ]
-      .filter(Boolean)
-      .join('\n\n'),
+    text: truncate(
+      [
+        /**
+         * Реестр разбора идёт первым: он отвечает на «есть ли это вообще»,
+         * и только потом читатель видит, что есть в этом разделе.
+         */
+        ledgerText,
+        availability,
+        rendered.map((item) => `### \`${item.path}\`\n\n${item.text}`).join('\n\n---\n\n'),
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      budget,
+    ),
     truncated: rendered.filter((item) => item.truncated).map((item) => item.path),
   };
 }
@@ -579,7 +582,10 @@ async function writeSectionText(params: {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     if (!params.alive()) break;
 
-    const messages = withSupplement(params.messages, supplement, draft);
+    const messages = withSupplement(params.messages, supplement, draft, {
+      config: params.config,
+      question: promptQuestion(params.state),
+    });
     account(params.state, messages);
 
     text =
@@ -615,7 +621,7 @@ async function writeSectionText(params: {
       note: `Дочитываю для раздела: ${resolved.paths.join(', ')}`,
     });
 
-    supplement = [supplement, resolved.text].filter(Boolean).join('\n\n');
+    supplement = [resolved.text, supplement].filter(Boolean).join('\n\n');
     draft = body;
   }
 
@@ -637,7 +643,6 @@ export async function writeSections(params: {
   // Половина безопасного бюджета на раздел: остальное уходит в предыдущие
   // разделы и в системную установку. Нижнего порога в 4 000 нет: на маленьком
   // окне он сам выводил раздел за предел, и запрос отвергался целиком.
-  const budget = contextCharsOf(params.config) / 2;
 
   for (const [index, section] of params.plan.sections.entries()) {
     if (!params.alive()) break;
@@ -661,7 +666,33 @@ export async function writeSections(params: {
      * на «есть ли это в разборе вообще», и именно этого не знал раздел.
      */
     const ledger = sourceLedger(materialPages(params.state));
-    const { text, truncated } = renderSectionMaterial(pages, budget, params.config, ledger);
+    let truncated: string[] = [];
+    const question = promptQuestion(params.state);
+    const messages = contextMessages({
+      system: WRITE_SYSTEM,
+      question: `ВОПРОС РАЗБОРА: ${question}\nРАЗДЕЛ: ${section.title}\nВОПРОС РАЗДЕЛА: ${section.question}`,
+      config: params.config,
+      blocks: [
+        { heading: 'ЧТО УСТАНАВЛИВАЕТ РАЗБОР:', text: params.plan.thesis },
+        { heading: 'ЗАЧЕМ:', text: section.why ?? '' },
+        { heading: 'ПРЕДЫДУЩИЕ РАЗДЕЛЫ:', text: previousText(written) },
+        {
+          heading: 'МАТЕРИАЛ:',
+          text: pages.map((page) => page.raw || page.text).join('\n'),
+          render: (limit) => {
+            const material = renderSectionMaterial(
+              pages,
+              limit,
+              params.config,
+              ledger,
+              `${question} ${section.question}`,
+            );
+            truncated = material.truncated;
+            return material.text;
+          },
+        },
+      ],
+    });
 
     for (const page of pages.slice(0, 6)) {
       params.emit({
@@ -672,29 +703,6 @@ export async function writeSections(params: {
         source: { state: page.rawState ?? 'ok', chars: (page.raw ?? '').length },
       });
     }
-
-    const messages: ChatMessage[] = [
-      { role: 'system', content: WRITE_SYSTEM },
-      {
-        role: 'user',
-        content: [
-          `ВОПРОС РАЗБОРА: ${params.state.question}`,
-          `ЧТО УСТАНАВЛИВАЕТ РАЗБОР: ${params.plan.thesis}`,
-          '',
-          `РАЗДЕЛ: ${section.title}`,
-          `ВОПРОС РАЗДЕЛА: ${section.question}`,
-          section.why ? `ЗАЧЕМ: ${section.why}` : '',
-          '',
-          previousText(written),
-          '',
-          'МАТЕРИАЛ:',
-          '',
-          text,
-        ]
-          .filter(Boolean)
-          .join('\n'),
-      },
-    ];
 
     const answer = await writeSectionText({
       messages,

@@ -1,9 +1,10 @@
 import type { CustomLlmProvider, CustomLlmResponse, LlmProvider } from '@cognidoc/contracts';
 import { AuthorRole, modelFor, tierFor, type Config } from '../config';
+import { abortable, throwIfAborted } from '../system/io/abort';
 import { Budget, estimateTokens } from '../system/io/budget';
 import { stubFromShape, type Shape } from '../system/io/json';
 import { step } from '../system/io/logger';
-import { assertFitsWindow } from './contextWindow';
+import { assertFitsWindow, reserveFor } from './contextWindow';
 import { createOpenAiProvider } from './openaiProvider';
 
 /**
@@ -15,9 +16,12 @@ import { createOpenAiProvider } from './openaiProvider';
  */
 
 export type CompletionRequest = {
+  signal?: AbortSignal;
   role: AuthorRole;
   system: string;
   user: string;
+  /** Потолок вывода согласован с резервом окна. */
+  maxTokens?: number;
   /** Ожидаемая форма ответа. Провайдеру нужна: по ней включается режим JSON. */
   shape: Shape;
   /** Над чем работает автор: `src/llm/provider.ts`, «Инфраструктура», уровень 2. */
@@ -53,6 +57,8 @@ export function createProvider(
     const provider = config.provider;
     return {
       async complete(request) {
+        request = withOutputLimit(request, config.contextTokens);
+        throwIfAborted(request.signal);
         budget.assertAvailable();
         assertFitsWindow({
           contextTokens: config.contextTokens,
@@ -61,7 +67,8 @@ export function createProvider(
           label: describe(request),
           model: modelFor(config, request.role),
         });
-        const result = await provider.complete(request);
+        const result = await abortable(provider.complete(request), request.signal);
+        throwIfAborted(request.signal);
         budget.record({
           promptTokens: result.usage?.promptTokens ?? estimateTokens(request.system + request.user),
           completionTokens: result.usage?.completionTokens ?? estimateTokens(result.text),
@@ -77,6 +84,8 @@ export function createProvider(
   if (external) {
     return {
       async complete(request): Promise<CompletionResult> {
+        request = withOutputLimit(request, config.contextTokens);
+        throwIfAborted(request.signal);
         budget.assertAvailable();
         assertFitsWindow({
           contextTokens: config.contextTokens,
@@ -87,14 +96,20 @@ export function createProvider(
         });
         const wantsJson = request.shape.kind !== 'string';
 
-        const response = await external.complete({
-          role: request.role,
-          tier: tierFor(request.role),
-          system: request.system,
-          user: request.user,
-          json: wantsJson,
-          label: describe(request),
-        });
+        const response = await abortable(
+          external.complete({
+            signal: request.signal,
+            role: request.role,
+            tier: tierFor(request.role),
+            system: request.system,
+            user: request.user,
+            json: wantsJson,
+            maxTokens: request.maxTokens,
+            label: describe(request),
+          }),
+          request.signal,
+        );
+        throwIfAborted(request.signal);
 
         budget.record({
           promptTokens:
@@ -150,15 +165,19 @@ export function createProvider(
 
   return {
     async complete(request): Promise<CompletionResult> {
+      request = withOutputLimit(request, config.contextTokens);
+      throwIfAborted(request.signal);
       const provider = providerFor(request.role);
       const wantsJson = request.shape.kind !== 'string';
 
       const response = await provider.complete({
+        signal: request.signal,
         role: request.role,
         tier: tierFor(request.role),
         system: request.system,
         user: request.user,
         json: wantsJson,
+        maxTokens: request.maxTokens,
         label: describe(request),
       });
 
@@ -188,6 +207,8 @@ function describe(request: CompletionRequest): string {
 function createCustomProvider(config: Config, budget: Budget, custom: CustomLlmProvider): Provider {
   return {
     async complete(request): Promise<CompletionResult> {
+      request = withOutputLimit(request, config.contextTokens);
+      throwIfAborted(request.signal);
       budget.assertAvailable();
       const model = modelFor(config, request.role);
 
@@ -199,23 +220,35 @@ function createCustomProvider(config: Config, budget: Budget, custom: CustomLlmP
         model,
       });
 
-      const response = await custom.complete({
-        text: [request.system, request.user].filter(Boolean).join('\n\n'),
-        messages: [
-          { role: 'system', content: request.system },
-          { role: 'user', content: request.user },
-        ],
-        model,
-        json: request.shape.kind !== 'string',
-        module: 'core',
-        ...(request.label === undefined ? {} : { label: request.label }),
-        role: request.role,
-        tier: tierFor(request.role),
-      });
+      const response = await abortable(
+        custom.complete({
+          signal: request.signal,
+          text: [request.system, request.user].filter(Boolean).join('\n\n'),
+          messages: [
+            { role: 'system', content: request.system },
+            { role: 'user', content: request.user },
+          ],
+          model,
+          json: request.shape.kind !== 'string',
+          maxTokens: request.maxTokens,
+          module: 'core',
+          ...(request.label === undefined ? {} : { label: request.label }),
+          role: request.role,
+          tier: tierFor(request.role),
+        }),
+        request.signal,
+      );
+      throwIfAborted(request.signal);
 
       return customResult(budget, request, response, model);
     },
   };
+}
+
+function withOutputLimit(request: CompletionRequest, contextTokens: number): CompletionRequest {
+  const reserved = reserveFor(contextTokens);
+  if (!reserved) return request;
+  return { ...request, maxTokens: Math.min(request.maxTokens ?? reserved, reserved) };
 }
 
 /** Учёт расхода и проверка ответа: общие для любого пользовательского пути. */

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type {
   DocumentationReceipt,
@@ -26,7 +27,13 @@ export function createFsOutputSink(rootDir: string): OutputSink {
       const path = join(docDir, 'documentation.json');
       const updated = existsSync(path);
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, documentation.content, 'utf-8');
+      const temporary = `${path}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(temporary, documentation.content, 'utf-8');
+        renameSync(temporary, path);
+      } finally {
+        rmSync(temporary, { force: true });
+      }
       return { location: path, updated };
     },
 
@@ -72,7 +79,9 @@ export function createInMemoryOutputSink(): OutputSink & {
   let documentation: PublishedDocumentation | undefined;
 
   return {
-    documentation,
+    get documentation() {
+      return documentation;
+    },
     trace,
     failures,
 

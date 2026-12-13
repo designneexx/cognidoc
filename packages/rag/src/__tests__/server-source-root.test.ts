@@ -1,0 +1,101 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { Request, Response } from 'express';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { startServer } from '../server';
+
+const mocks = vi.hoisted(() => ({
+  get: vi.fn(),
+  documentation: vi.fn(),
+}));
+vi.mock('express', () => ({
+  default: Object.assign(
+    () => ({
+      get: mocks.get,
+      post: vi.fn(),
+      use: vi.fn(),
+      listen: vi.fn(),
+    }),
+    { json: vi.fn() },
+  ),
+}));
+vi.mock('../chat/routes', () => ({ registerChatRoutes: vi.fn() }));
+vi.mock('../wiki', () => ({
+  createWiki: async () => ({
+    documentation: mocks.documentation,
+    size: () => 1,
+  }),
+}));
+const roots: string[] = [];
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+async function fixture(explicitHasSource = false) {
+  const explicit = await mkdtemp(join(tmpdir(), 'server-root-'));
+  const recorded = await mkdtemp(join(tmpdir(), 'server-root-'));
+  roots.push(explicit, recorded);
+  const path = 'src/file.ts';
+  const sources: Array<[string, string]> = [[recorded, 'export const answer = "recorded";']];
+  if (explicitHasSource) sources.push([explicit, 'export const answer = "explicit";']);
+  for (const [root, content] of sources) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+  mocks.documentation.mockResolvedValue({
+    generation: 'old',
+    content: JSON.stringify({
+      project: 'Old',
+      rootDir: recorded,
+      pages: {
+        [path]: {
+          relPath: path,
+          nodes: [{ name: 'answer', relPath: path, fromLine: 1, toLine: 1 }],
+        },
+      },
+    }),
+  });
+  await startServer(explicit, 0);
+  const invoke = async (route: string, query = {}) => {
+    const callback = mocks.get.mock.calls.find(([name]) => name === route)?.[1];
+    if (!callback) throw new Error(`Missing route: ${route}`);
+    const response = {
+      setHeader: vi.fn(),
+      status: vi.fn().mockReturnThis(),
+      end: vi.fn(),
+      type: vi.fn().mockReturnThis(),
+      send: vi.fn(),
+      json: vi.fn(),
+    };
+    await callback({ query, headers: {} } as Request, response as unknown as Response);
+    return response;
+  };
+  return { explicit, recorded, invoke };
+}
+describe('Source API root matches research', () => {
+  it('uses documentation fallback for both the source header and entity contents', async () => {
+    const { recorded, invoke } = await fixture();
+    const docs = await invoke('/api/documentation');
+    expect(docs.setHeader).toHaveBeenCalledWith('X-Source-Root', encodeURIComponent(recorded));
+    const source = await invoke('/api/entity-source', {
+      path: 'src/file.ts',
+      name: 'answer',
+      fromLine: '1',
+    });
+    expect(source.json).toHaveBeenCalledWith({ code: 'export const answer = "recorded";' });
+  });
+  it('keeps the explicit root when its files match the published paths', async () => {
+    const { explicit, invoke } = await fixture(true);
+    const docs = await invoke('/api/documentation');
+    expect(docs.setHeader).toHaveBeenCalledWith('X-Source-Root', encodeURIComponent(explicit));
+    const source = await invoke('/api/entity-source', {
+      path: 'src/file.ts',
+      name: 'answer',
+      fromLine: '1',
+    });
+    expect(source.json).toHaveBeenCalledWith({ code: 'export const answer = "explicit";' });
+  });
+});

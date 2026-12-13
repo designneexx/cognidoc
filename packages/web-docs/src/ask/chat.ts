@@ -1,6 +1,23 @@
 import type { ChatRole } from './api';
 
-export type ChatMode = 'full' | 'short';
+export type ChatMode = 'chat' | 'reasoning' | 'full' | 'short';
+export type ResearchQuestions = {
+  items: { id: string; text: string; status: 'open' | 'resolved' }[];
+  selectedIds: string[];
+  revision: number;
+  accepting: boolean;
+};
+export type RunState = 'running' | 'paused' | 'cancelled' | 'completed' | 'failed';
+export type RunCredentials = { runId: string; controlToken: string };
+export type RunAction = 'pause' | 'resume' | 'stop';
+export type FeedbackRating = 'good' | 'bad';
+export type ResearchFinding = {
+  kind?: 'source' | 'finding';
+  round: number;
+  note: string;
+  paths: string[];
+  edges?: { from: string; to: string; reason: string }[];
+};
 
 /**
  * Клиент разговора.
@@ -87,6 +104,10 @@ export type CallFlowEvent = {
 };
 
 export type ChatEvent =
+  | ({ type: 'run' } & RunCredentials)
+  | { type: 'run-state'; state: RunState }
+  | ({ type: 'research' } & ResearchFinding)
+  | ({ type: 'research-questions' } & ResearchQuestions)
   | { type: 'stage'; stage: ChatStage; note: string }
   | { type: 'queries'; queries: string[] }
   | { type: 'hits'; query: string; scanned: number; hits: Hit[] }
@@ -117,6 +138,8 @@ export type ChatEvent =
   /** Дерево вызовов: порядок исполнения от точки входа до сервера. */
   | CallFlowEvent
   | { type: 'delta'; text: string; section?: number }
+  /** Заменяет поток одиночного ответа исправленной сервером версией. */
+  | { type: 'answer-done'; text: string }
   | { type: 'done'; sources: string[]; truncated: string[]; usage: ChatUsage }
   | { type: 'error'; message: string };
 
@@ -172,7 +195,8 @@ export async function runChat(
   history: readonly AskRequestMessage[],
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
-  mode: ChatMode = 'full',
+  mode: ChatMode = 'chat',
+  parent?: RunCredentials,
 ): Promise<void> {
   let response: Response;
 
@@ -180,7 +204,12 @@ export async function runChat(
     response = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, history, mode }),
+      body: JSON.stringify({
+        question,
+        history,
+        mode,
+        ...(parent ? { parentRunId: parent.runId, parentToken: parent.controlToken } : {}),
+      }),
       ...(signal ? { signal } : {}),
     });
   } catch (error) {
@@ -214,4 +243,53 @@ export async function runChat(
 
   // Последний блок мог прийти без завершающей пустой строки.
   for (const event of drain(`${buffer}\n\n`).events) onEvent(event);
+}
+
+async function postRun(
+  run: RunCredentials,
+  endpoint: string,
+  value: object,
+): Promise<Record<string, unknown>> {
+  const response = await fetch(`/api/chat/${encodeURIComponent(run.runId)}/${endpoint}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...value, token: run.controlToken }),
+  });
+  const body: unknown = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      isRecord(body) && typeof body.error === 'string'
+        ? body.error
+        : `Сервис ответил ${response.status}`,
+    );
+  }
+  return isRecord(body) ? body : {};
+}
+
+/** Пауза сохраняет SSE; только подтверждённая остановка закрывает чтение. */
+export async function controlRun(
+  run: RunCredentials,
+  action: RunAction,
+  controller?: AbortController,
+): Promise<RunState | undefined> {
+  const result = await postRun(run, 'control', { action });
+  const states: RunState[] = ['running', 'paused', 'cancelled', 'completed', 'failed'];
+  const state = states.includes(result.state as RunState) ? (result.state as RunState) : undefined;
+  // Ответ мог завершиться раньше stop: дочитываем его done и источники.
+  if (action === 'stop' && state === 'cancelled') controller?.abort();
+  return state;
+}
+
+export async function rateRun(run: RunCredentials, rating: FeedbackRating): Promise<void> {
+  await postRun(run, 'feedback', { rating });
+}
+
+export async function focusRun(
+  run: RunCredentials,
+  selectedIds: string[],
+  note: string,
+): Promise<number> {
+  const response = await postRun(run, 'focus', { selectedIds, note });
+  if (typeof response.revision !== 'number') throw new Error('Сервис не подтвердил уточнение');
+  return response.revision;
 }

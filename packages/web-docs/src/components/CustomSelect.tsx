@@ -11,12 +11,16 @@ type CustomSelectProps = {
   value: string;
   options: readonly CustomSelectOption[];
   onChange: (value: string) => void;
+  disabled?: boolean;
 };
 
-export function CustomSelect({ id, value, options, onChange }: CustomSelectProps) {
+export function CustomSelect({ id, value, options, onChange, disabled }: CustomSelectProps) {
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(() =>
-    Math.max(0, options.findIndex((option) => option.value === value)),
+    Math.max(
+      0,
+      options.findIndex((option) => option.value === value),
+    ),
   );
   const rootRef = useRef<HTMLDivElement>(null);
   const selectedIndex = options.findIndex((option) => option.value === value);
@@ -85,6 +89,7 @@ export function CustomSelect({ id, value, options, onChange }: CustomSelectProps
       <button
         id={id}
         type="button"
+        disabled={disabled}
         className="custom-select__trigger"
         aria-haspopup="listbox"
         aria-expanded={open}

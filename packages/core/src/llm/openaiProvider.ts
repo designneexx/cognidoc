@@ -1,9 +1,10 @@
 import type { LlmProvider, LlmRequest, LlmResponse } from '@cognidoc/contracts';
 import OpenAI from 'openai';
+import { abortable, isAbortError, throwIfAborted } from '../system/io/abort';
 import type { Budget } from '../system/io/budget';
 import { estimateTokens } from '../system/io/budget';
 import { warn } from '../system/io/logger';
-import { assertFitsWindow } from './contextWindow';
+import { assertFitsWindow, reserveFor } from './contextWindow';
 
 type ProviderConfig = {
   apiKey: string;
@@ -89,8 +90,10 @@ export function createOpenAiProvider(config: ProviderConfig, budget: Budget): Ll
    * выключаем на весь прогон, а не бьёмся на каждом вызове.
    */
   let jsonModeAvailable = true;
+  let completionTokenParameter = false;
 
   async function complete(request: LlmRequest): Promise<LlmResponse> {
+    throwIfAborted(request.signal);
     budget.assertAvailable();
     /**
      * Проверка стоит непосредственно перед отправкой: бюджет прогона её не
@@ -106,21 +109,34 @@ export function createOpenAiProvider(config: ProviderConfig, budget: Budget): Ll
     });
 
     const wantsJson = request.json;
+    const reserved = reserveFor(config.contextTokens);
+    const maxTokens =
+      reserved > 0 ? Math.min(request.maxTokens ?? reserved, reserved) : request.maxTokens;
 
     let lastError: unknown;
 
     for (let attempt = 1; attempt <= config.maxRetries; attempt++) {
+      throwIfAborted(request.signal);
       const jsonMode = wantsJson && jsonModeAvailable;
 
       try {
-        const completion = await client.chat.completions.create({
-          model: config.model,
-          messages: [
-            { role: 'system', content: request.system },
-            { role: 'user', content: request.user },
-          ],
-          ...(jsonMode ? { response_format: { type: 'json_object' as const } } : {}),
-        });
+        const completion = await client.chat.completions.create(
+          {
+            model: config.model,
+            messages: [
+              { role: 'system', content: request.system },
+              { role: 'user', content: request.user },
+            ],
+            ...(jsonMode ? { response_format: { type: 'json_object' as const } } : {}),
+            ...(maxTokens
+              ? completionTokenParameter
+                ? { max_completion_tokens: maxTokens }
+                : { max_tokens: maxTokens }
+              : {}),
+          },
+          { signal: request.signal },
+        );
+        throwIfAborted(request.signal);
 
         const choice = completion.choices[0];
         const content = choice?.message?.content;
@@ -146,6 +162,20 @@ export function createOpenAiProvider(config: ProviderConfig, budget: Budget): Ll
             : undefined,
         };
       } catch (error) {
+        throwIfAborted(request.signal);
+        if (isAbortError(error)) throw error;
+        const status = (error as { status?: number }).status;
+        const message = error instanceof Error ? error.message : String(error);
+        if (
+          !completionTokenParameter &&
+          maxTokens &&
+          [400, 422].includes(status ?? 0) &&
+          message.includes('max_tokens')
+        ) {
+          completionTokenParameter = true;
+          attempt--;
+          continue;
+        }
         // Отказ от режима JSON — не сбой запроса: повторяем тот же запрос без него.
         if (jsonMode && isJsonModeRefusal(error)) {
           jsonModeAvailable = false;
@@ -169,7 +199,7 @@ export function createOpenAiProvider(config: ProviderConfig, budget: Budget): Ll
             `Ошибка из тех, что проходят со второго раза, — повторяю через ${delay}ms ` +
             `(попытка ${attempt + 1} из ${config.maxRetries}).`,
         );
-        await sleep(delay);
+        await abortable(sleep(delay), request.signal);
       }
     }
 

@@ -1,0 +1,168 @@
+import { renderPage } from '../corpus/render';
+import type { CorpusPage, CorpusSource } from '../corpus/types';
+import type { ResearchDecision } from '../schemas/research';
+import type { createFileResearch, ResearchFile } from './cache';
+import { researchPath } from './files';
+import type { Exploration, ExploreRequest } from './types';
+
+export async function readOne(
+  path: string,
+  analyse: boolean,
+  read: ReturnType<typeof createFileResearch>,
+  state: Exploration,
+  request: ExploreRequest,
+  contextPaths?: string[],
+  reason?: string,
+): Promise<boolean> {
+  await request.control.checkpoint();
+  try {
+    path = researchPath(path);
+    const previous = state.files.get(path);
+    if (previous && (!analyse || (previous.level === 'analysis' && !reason?.trim()))) return false;
+    if (previous?.level === 'analysis' && !contextPaths) return false;
+    const context = analyse
+      ? [...new Set(contextPaths?.map(researchPath) ?? [...state.files.keys()].slice(-8))]
+          .filter((file) => file !== path)
+          .sort()
+      : [];
+    if (analyse && context.some((file) => !state.files.has(file))) {
+      throw new Error(
+        'Контекст анализа должен быть прочитан раньше: ' +
+          context.filter((file) => !state.files.has(file)).join(', '),
+      );
+    }
+    const expectedContext = Object.fromEntries(
+      context.map((path) => [path, state.files.get(path)!.fingerprint]),
+    );
+    const seen = state.analysisEvidence.get(path) ?? previous?.dependencies ?? {};
+    if (
+      previous?.level === 'analysis' &&
+      !Object.entries(expectedContext).some(([path, hash]) => seen[path] !== hash)
+    )
+      return false;
+    const attempt = JSON.stringify([path, analyse, previous?.fingerprint, expectedContext]);
+    if (state.attempts.has(attempt)) return false;
+    state.attempts.add(attempt);
+    request.emit({
+      type: 'stage',
+      stage: 'search',
+      note: `${analyse ? 'Анализирую' : 'Читаю'} ${path}`,
+    });
+    const file = await read(
+      path,
+      analyse,
+      context,
+      request.control,
+      analyse ? expectedContext : undefined,
+    );
+    await request.control.checkpoint();
+    state.files.set(path, file);
+    if (file.limitation) {
+      state.attempts.add(JSON.stringify([path, analyse, file.fingerprint, expectedContext]));
+      state.errors.push(file.limitation);
+      request.emit({ type: 'stage', stage: 'gate', note: file.limitation });
+    }
+    state.known.add(path);
+    if (!previous) state.newFiles++;
+    // История свидетельств предотвращает A → B → A. Это не provenance текущего документа:
+    // каждый документ сохраняет только свой фактический контекст в file.dependencies.
+    if (file.level === 'analysis')
+      state.analysisEvidence.set(path, { ...seen, ...file.dependencies });
+    const newEdges: Exploration['edges'] = [];
+    for (const dependency of file.page.dependsOn ?? []) {
+      state.known.add(dependency.relPath);
+      if (!state.edges.some((edge) => edge.from === path && edge.to === dependency.relPath)) {
+        const edge = {
+          from: path,
+          to: dependency.relPath,
+          reason: 'Зависимость в разобранном исходнике',
+        };
+        state.edges.push(edge);
+        newEdges.push(edge);
+      }
+    }
+    request.emit({
+      type: 'reading',
+      path,
+      chars: file.text.length,
+      truncated: false,
+      source: { state: file.text ? 'ok' : 'empty', chars: file.text.length },
+    });
+    request.emit({
+      type: 'research',
+      kind: 'source',
+      round: state.rounds,
+      note: file.reused ? 'Использую сохранённую документацию' : 'Материал сохранён',
+      paths: [path],
+      edges: newEdges,
+      fingerprints: { [path]: file.fingerprint },
+    });
+    return true;
+  } catch (error) {
+    request.control.signal.throwIfAborted();
+    state.errors.push(`${path}: ${String(error)}`);
+    request.emit({
+      type: 'stage',
+      stage: 'search',
+      note: `Не удалось прочитать или завершить анализ ${path}`,
+    });
+    return false;
+  }
+}
+
+export function reportFindings(
+  decision: ResearchDecision,
+  state: Exploration,
+  request: ExploreRequest,
+): void {
+  for (const finding of decision.findings) {
+    if (!finding.sources.every((path) => state.files.has(path))) continue;
+    const text = finding.text.trim().split(/\s+/).join(' ');
+    const sources = [...new Set(finding.sources)].sort();
+    if (
+      state.findings.some(
+        (item) => item.text === text && item.sources.join('|') === sources.join('|'),
+      )
+    )
+      continue;
+    state.findings.push({ text, sources });
+    request.emit({
+      type: 'research',
+      kind: 'finding',
+      round: state.rounds,
+      note: finding.text,
+      paths: finding.sources,
+      edges: [],
+      fingerprints: Object.fromEntries(
+        finding.sources.map((path) => [path, state.files.get(path)!.fingerprint]),
+      ),
+    });
+  }
+}
+
+/** Снимок прочитанного: ответ не открывает произвольные новые пути в обход исследования. */
+export function sourceOf(files: Map<string, ResearchFile>): CorpusSource {
+  const pages: CorpusPage[] = [...files.values()].map((file) => ({
+    path: file.path,
+    title: file.page.title ?? file.path,
+    summary: file.page.purpose ?? '',
+    text: renderPage(file.page),
+    brief: `${file.page.title ?? file.path}: ${file.page.purpose ?? ''}`,
+    raw: file.text,
+    rawState: file.text ? 'ok' : 'empty',
+    nodes: file.page.nodes ?? [],
+    dependsOn: (file.page.dependsOn ?? []).map((item) => item.relPath),
+    usedBy: (file.page.usedBy ?? []).map((item) => item.relPath),
+    capabilities: file.page.groups ?? [],
+    kind: 'page',
+  }));
+  const lines = (path: string): string[] => files.get(path)?.text.split(/\r?\n/) ?? [];
+  return {
+    pages,
+    lines,
+    slice: (path, from, to) =>
+      lines(path)
+        .slice(from - 1, to)
+        .join('\n'),
+  };
+}

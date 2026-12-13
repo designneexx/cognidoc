@@ -276,7 +276,7 @@ describe('разговор', () => {
     expect(llm.roles).not.toContain('sections');
   });
 
-  it('подключает разделы сам, когда материал не влезает в один вызов', async () => {
+  it('оставляет обычный ответ по умолчанию даже при большом объёме материала', async () => {
     const big = Array.from({ length: 8 }, (_, index) =>
       page(`src/big${index}.ts`, 'проверка доказательств '.repeat(600)),
     );
@@ -293,9 +293,10 @@ describe('разговор', () => {
       emit,
     });
 
-    expect(llm.roles).toContain('sections');
+    expect(llm.roles).not.toContain('sections');
+    expect(llm.roles).toContain('answer');
     const shape = events.find((event) => event.type === 'shape' && event.kind === 'sections');
-    expect(shape).toBeTruthy();
+    expect(shape).toBeUndefined();
   });
 
   it('дочитывает файл, который раздел назвал прозой вместо блока заявки', async () => {
@@ -312,7 +313,9 @@ describe('разговор', () => {
     const source: CorpusSource = {
       pages: [target, ...big],
       lines: (path) =>
-        path === 'test/add.test.ts' ? ['test("add", () => {', '  expect(add(1, 2)).toBe(3);', '});'] : [],
+        path === 'test/add.test.ts'
+          ? ['test("add", () => {', '  expect(add(1, 2)).toBe(3);', '});']
+          : [],
       slice: () => '',
     };
 
@@ -335,13 +338,14 @@ describe('разговор', () => {
       map: buildCorpusMap(source.pages),
       llm,
       config: config({ contextCharBudget: 20_000 }),
+      mode: 'reasoning',
       emit,
     });
 
     expect(llm.sent.join('\n')).toContain('expect(add(1, 2)).toBe(3);');
-    expect(
-      events.some((event) => event.type === 'stage' && event.note.includes('Дочитываю')),
-    ).toBe(true);
+    expect(events.some((event) => event.type === 'stage' && event.note.includes('Дочитываю'))).toBe(
+      true,
+    );
     expect(events.at(-1)).toMatchObject({ type: 'done' });
   });
 
@@ -392,9 +396,7 @@ describe('разговор', () => {
       section: () => {
         calls += 1;
 
-        return calls === 1
-          ? 'Тело `test/add.test.ts` в материалах не приведено.'
-          : 'ответ раздела';
+        return calls === 1 ? 'Тело `test/add.test.ts` в материалах не приведено.' : 'ответ раздела';
       },
     });
 
@@ -404,6 +406,7 @@ describe('разговор', () => {
       map: buildCorpusMap(source.pages),
       llm,
       config: config({ contextCharBudget: 20_000 }),
+      mode: 'reasoning',
       emit: () => undefined,
     });
 
@@ -412,8 +415,9 @@ describe('разговор', () => {
     // Первый раз — дочитка первого раздела, второй — материал второго из закреплённого.
     expect(withBody.length).toBeGreaterThanOrEqual(2);
     expect(llm.sent.some((text) => text.includes('Суть: ответ раздела'))).toBe(true);
-    expect(llm.sent.some((text) => text.includes('Единицы: ') && text.includes('test/add.test.ts')))
-      .toBe(true);
+    expect(
+      llm.sent.some((text) => text.includes('Единицы: ') && text.includes('test/add.test.ts')),
+    ).toBe(true);
   });
 
   it('отдаёт модели исходник, а не только пересказ: иначе ответ «команд не приведено»', async () => {
@@ -624,7 +628,7 @@ describe('режим «Спроси Вики»: сводка и разделы',
       map: buildCorpusMap(pages),
       llm,
       config: config(),
-      mode: 'full',
+      mode: 'reasoning',
       emit,
     });
 
@@ -705,7 +709,6 @@ describe('режим «Спроси Вики»: сводка и разделы',
     expect(events.some((event) => event.type === 'answer-summary')).toBe(true);
     expect(events.some((event) => event.type === 'error')).toBe(false);
   });
-
 
   it('не теряет ни одного раздела на большом вопросе', async () => {
     /**

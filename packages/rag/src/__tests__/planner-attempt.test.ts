@@ -42,11 +42,11 @@ function config(overrides: Partial<RagConfig> = {}): RagConfig {
 
 describe('потолок ответа и окно модели', () => {
   it('не просит больше, чем осталось в окне после материала', () => {
-    // 100 000 знаков — это ~31 250 токенов, и окно в 32k почти занято.
+    // Русская последовательность плотнее прежней оценки по символам.
     const tokens = maxTokensOf(config({ contextTokens: 8192 }), 'м'.repeat(20_000));
 
     expect(tokens).toBeLessThanOrEqual(8192);
-    expect(tokens).toBeGreaterThanOrEqual(700);
+    expect(tokens).toBe(0);
   });
 
   it('на коротком материале отдаёт обычный потолок', () => {

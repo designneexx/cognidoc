@@ -1,7 +1,12 @@
-import type { RagSettings } from '@cognidoc/contracts';
+import { createHash } from 'node:crypto';
+import { loadProjectConfig } from '@cognidoc/config';
+import type { CoreSettings, RagSettings } from '@cognidoc/contracts';
+import { abortable, controlledLlm, createResearchControl, type RunControl } from './chat/control';
 import type { ChatEvent } from './chat/events';
 import { runChat } from './chat/session';
 import type { SemanticSearch } from './chat/stages/search';
+import { reduceQuestion } from './chat/stages/understand';
+import { createState } from './chat/state';
 import { loadRagConfig, type RagConfig } from './config';
 import {
   corpusOf,
@@ -10,15 +15,24 @@ import {
   renderInventory,
   type CorpusSource,
 } from './corpus/load';
+import { resolveSourceRoot } from './corpus/root';
+import type { RawDocumentation, RawPage } from './corpus/types';
 import {
   createDocIndex,
   loadIndexStoreConfig,
   type DocIndex,
   type StoredDocumentation,
 } from './index-store';
-import { createLlm, type ChatMessage, type Llm } from './llm';
+import {
+  createResearchStore,
+  type ResearchStore,
+  type ResearchRun,
+} from './index-store/research-store';
+import { createLlm, describeFailure, type ChatMessage, type Llm } from './llm';
 import type { PlanEmitter } from './planner/events';
 import { buildPlan, type PlanBuildResult } from './planner/plan';
+import { createExplorer } from './research/explore';
+import { createQuestionGuidance, type QuestionGuidance } from './research/questions';
 import { buildCorpusMap, type CorpusMap } from './retrieve/map';
 
 /**
@@ -34,6 +48,7 @@ import { buildCorpusMap, type CorpusMap } from './retrieve/map';
  */
 
 export type Wiki = {
+  readonly research: ResearchStore;
   /**
    * Разговор. Отдаёт события потоками, потому что ответ приходит по мере
    * написания: ждать его целиком значит держать читателя перед пустым экраном,
@@ -42,7 +57,15 @@ export type Wiki = {
   chat(
     question: string,
     emit: (event: ChatEvent) => void,
-    options?: { history?: ChatMessage[]; isAlive?: () => boolean; mode?: 'short' | 'full' },
+    options?: {
+      history?: ChatMessage[];
+      isAlive?: () => boolean;
+      mode?: 'chat' | 'reasoning' | 'short' | 'full';
+      guidance?: QuestionGuidance;
+      control?: RunControl;
+      parent?: ResearchRun;
+      approved?: ResearchRun[];
+    },
   ): Promise<void>;
   /**
    * Составить план правки: пошаговое руководство и, если удастся,
@@ -51,7 +74,11 @@ export type Wiki = {
    * `emit` необязателен, но именно он делает ожидание осмысленным: шаги
    * уходят по мере написания, а не одним куском в конце.
    */
-  plan(task: string, emit?: PlanEmitter): Promise<PlanBuildResult>;
+  plan(
+    task: string,
+    emit?: PlanEmitter,
+    options?: { control?: RunControl },
+  ): Promise<PlanBuildResult>;
   reload(): Promise<number>;
   size(): number;
   index(): DocIndex;
@@ -70,6 +97,9 @@ export type WikiOptions = {
    * и поставщик векторов. Пусто — работает окружение, как прежде.
    */
   settings?: RagSettings;
+  /** Настройки адресного анализа, включая провайдер из явно выбранного конфига. */
+  coreSettings?: CoreSettings;
+  research?: ResearchStore;
 };
 
 /**
@@ -78,12 +108,13 @@ export type WikiOptions = {
  * Ошибки не гасятся здесь: решение «откатиться на лексику» принимает поиск,
  * потому что он же и знает, что делать без семантики.
  */
-function semanticOf(index: DocIndex | undefined): SemanticSearch | undefined {
-  if (!index) return undefined;
-
+function semanticOf(
+  index: DocIndex,
+): (generation: string | undefined, signal?: AbortSignal) => SemanticSearch {
   let prepared: Promise<void> | undefined;
 
-  return async (query, limit) => {
+  return (generation, signal) => async (query, limit) => {
+    signal?.throwIfAborted();
     /**
      * Схема готовится при первом поиске, а не при создании: сервис должен
      * подниматься и отвечать, даже если база ещё не развёрнута. Ошибка отсюда
@@ -92,9 +123,12 @@ function semanticOf(index: DocIndex | undefined): SemanticSearch | undefined {
     prepared ??= index.prepare();
 
     try {
-      await prepared;
+      await abortable(prepared, signal);
 
-      const outcome = await index.searcher.search(query, limit);
+      const outcome = await abortable(index.searcher.search(query, limit), signal);
+      // Ответ держит один снимок корпуса. Параллельная публикация не должна
+      // подмешать в него фрагменты нового поколения; поиск по словам остаётся.
+      if (generation && outcome.generation !== generation) return [];
 
       /**
        * Фрагменты сущностей не выбрасываются.
@@ -162,18 +196,28 @@ async function openIndex(
 }
 
 /** Корпус и карта связей активного поколения. Пустой корпус — ещё не публиковали. */
-async function loadKnowledge(
-  index: DocIndex,
+function knowledgeOf(
+  stored: StoredDocumentation | undefined,
   projectDir: string,
-): Promise<{ source: CorpusSource; map: CorpusMap }> {
-  const stored = await index.documentation();
-  const source = corpusOf(stored ? parseDocumentation(stored.content) : undefined, projectDir);
+): {
+  source: CorpusSource;
+  map: CorpusMap;
+  generation: string | undefined;
+  rootDir: string;
+  documentation: RawDocumentation | undefined;
+} {
+  const documentation = stored ? parseDocumentation(stored.content) : undefined;
+  const rootDir = resolveSourceRoot(projectDir, documentation).root;
+  const source = corpusOf(documentation, projectDir);
 
-  return { source, map: buildCorpusMap(source.pages) };
+  return {
+    source,
+    map: buildCorpusMap(source.pages),
+    generation: stored?.generation,
+    rootDir,
+    documentation,
+  };
 }
-
-const NOT_GENERATED =
-  'Документации в базе нет: выполни генерацию или импорт (`npm run docs:index`).';
 
 async function suggestionsFor(
   source: CorpusSource,
@@ -227,50 +271,207 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
   const resolved = options.config ?? loadRagConfig(settings);
   const llm: Llm = options.llm ?? createLlm(resolved, settings.provider, settings.customLlm);
   const index = await openIndex(projectDir, options.index, settings);
-  const semantic = semanticOf(index);
-  let knowledge = await loadKnowledge(index, projectDir);
+  const semanticFor = semanticOf(index);
+  const initial = await index.documentation();
+  let knowledge = knowledgeOf(initial, projectDir);
   let suggestions: Promise<string[]> | undefined;
+  const research = options.research ?? createResearchStore(index.pool, index.config.projectId);
+  const explorer = async (snapshot: ReturnType<typeof knowledgeOf>) => {
+    const coreSettings =
+      options.coreSettings ??
+      (await loadProjectConfig({ start: snapshot.rootDir })).settings.core ??
+      {};
+    return createExplorer({
+      rootDir: snapshot.rootDir,
+      store: research,
+      settings: coreSettings,
+      initial: snapshot.documentation,
+      search: async (query, signal) => {
+        signal?.throwIfAborted();
+        return (await abortable(index.searcher.search(query, 12), signal)).pages.map(
+          (page) => page.path,
+        );
+      },
+    });
+  };
+  let explore = await explorer(knowledge);
+  const refresh = async (stored: StoredDocumentation | undefined, force = false): Promise<void> => {
+    if (force || knowledge.generation !== stored?.generation) {
+      const nextKnowledge = knowledgeOf(stored, projectDir);
+      const nextExplore = await explorer(nextKnowledge);
+      knowledge = nextKnowledge;
+      explore = nextExplore;
+      suggestions = undefined;
+      index.searcher.invalidate();
+    }
+  };
+
+  const contextualQuestion = async (
+    question: string,
+    parent: ResearchRun | undefined,
+    history: ChatMessage[] = [],
+  ): Promise<string> => {
+    const questions: string[] = [];
+    const seen = new Set<string>();
+    let current = parent;
+    while (current && !seen.has(current.id) && seen.size < 20) {
+      seen.add(current.id);
+      questions.unshift(current.question);
+      current = current.parentRunId ? await research.getRun(current.parentRunId) : undefined;
+    }
+    if (questions.length)
+      return [
+        questions.join('\n\nПРЕДЫДУЩЕЕ УТОЧНЕНИЕ: '),
+        `ПРЕДЫДУЩИЙ ОТВЕТ (контекст уточнения, не проверенные факты):\n${parent?.answer.slice(-60_000) ?? ''}`,
+        `УТОЧНЕНИЕ ПОЛЬЗОВАТЕЛЯ: ${question}`,
+      ].join('\n\n');
+    const relevant = history
+      .slice(-resolved.historyTurns)
+      .map((message) => `${message.role}: ${message.content}`)
+      .join('\n')
+      .slice(-60_000);
+    return relevant
+      ? `КОНТЕКСТ ДИАЛОГА (не проверенные факты):\n${relevant}\n\nТЕКУЩИЙ ВОПРОС: ${question}`
+      : question;
+  };
+
+  const documentation = async (): Promise<StoredDocumentation | undefined> => {
+    const stored = await index.documentation();
+    const files = await research.listFiles();
+    if (!files.length) return stored;
+    const doc: RawDocumentation = stored
+      ? parseDocumentation(stored.content)
+      : {
+          project: projectDir.split(/[\\/]/).at(-1) ?? 'Проект',
+          rootDir: projectDir,
+          pages: {},
+        };
+    const pages = { ...doc.pages };
+    for (const file of files) {
+      const data = file.documentation as { page?: RawPage } | undefined;
+      if (data?.page?.relPath === file.key.path) pages[file.key.path] = data.page;
+    }
+    // Дополненные отдельными исследованиями страницы не являются полным снимком проекта.
+    const content = JSON.stringify({
+      ...doc,
+      rootDir: resolveSourceRoot(projectDir, doc).root,
+      pages,
+      ...(doc.generation ? { generation: { ...doc.generation, complete: false } } : {}),
+    });
+    const generation = createHash('sha256').update(content).digest('hex');
+    return { content, generation };
+  };
 
   return {
+    research,
     async chat(question, emit, chatOptions): Promise<void> {
-      if (knowledge.source.pages.length === 0) {
-        emit({ type: 'error', message: NOT_GENERATED });
-        return;
+      const alive = chatOptions?.isAlive ?? (() => true);
+      if (!alive()) return;
+      const control = chatOptions?.control ?? createResearchControl();
+      const currentLlm = controlledLlm(llm, control);
+      const send = (event: ChatEvent): void => {
+        if (alive() && !control.signal.aborted) emit(event);
+      };
+      const guidance = chatOptions?.guidance ?? createQuestionGuidance(send);
+      try {
+        await control.checkpoint();
+        const task = await contextualQuestion(question, chatOptions?.parent, chatOptions?.history);
+        const state = createState({
+          question: task,
+          ask: task,
+          normalised: false,
+          maxSectionPages: resolved.deepUnitsPerSection,
+        });
+        send({
+          type: 'stage',
+          stage: 'understand',
+          note: 'Разбираю вопрос с учётом предыдущих уточнений',
+        });
+        const reduced = await reduceQuestion({
+          question: task,
+          llm: currentLlm,
+          config: {
+            ...resolved,
+            deepQuestionChars: Math.min(resolved.deepQuestionChars, 12_000),
+            contextCharBudget: Math.min(resolved.contextCharBudget || 160_000, 160_000),
+          },
+          state,
+        });
+        if ((await index.generation()) !== knowledge.generation)
+          await refresh(await index.documentation());
+        const generation = knowledge.generation;
+        const prepared = await explore({
+          question: reduced.ask,
+          llm: currentLlm,
+          config: resolved,
+          control,
+          emit: send,
+          parent: chatOptions?.parent,
+          approved: chatOptions?.approved,
+          guidance,
+        });
+        prepared.calls += state.calls;
+        prepared.chars += state.chars;
+        await control.checkpoint();
+        if (!alive()) return;
+        guidance.close();
+        await runChat({
+          question: guidance.question(task),
+          source: prepared.source,
+          map: buildCorpusMap(prepared.source.pages),
+          prepared,
+          llm: currentLlm,
+          config: resolved,
+          emit: send,
+          isAlive: () => alive() && !control.signal.aborted,
+          semantic: semanticFor(generation, control.signal),
+          ...(chatOptions?.history ? { history: chatOptions.history } : {}),
+          ...(chatOptions?.mode ? { mode: chatOptions.mode } : {}),
+        });
+      } catch (error) {
+        if (control.signal.aborted) throw error;
+        send({ type: 'error', message: describeFailure(error) });
+      } finally {
+        guidance.close();
       }
-
-      await runChat({
-        question,
-        ...knowledge,
-        llm,
-        config: resolved,
-        emit,
-        ...(semantic ? { semantic } : {}),
-        ...(chatOptions?.history ? { history: chatOptions.history } : {}),
-        ...(chatOptions?.isAlive ? { isAlive: chatOptions.isAlive } : {}),
-        ...(chatOptions?.mode ? { mode: chatOptions?.mode } : {}),
-      });
     },
 
-    async plan(task: string, emit?: PlanEmitter): Promise<PlanBuildResult> {
-      const { source } = knowledge;
-      if (source.pages.length === 0) throw new Error(NOT_GENERATED);
+    async plan(
+      task: string,
+      emit?: PlanEmitter,
+      planOptions?: { control?: RunControl },
+    ): Promise<PlanBuildResult> {
+      const control = planOptions?.control ?? createResearchControl();
+      const currentLlm = controlledLlm(llm, control);
+      await control.checkpoint();
+      if ((await index.generation()) !== knowledge.generation)
+        await refresh(await index.documentation());
+      const rootDir = knowledge.rootDir;
+      const { source } = await explore({
+        question: task,
+        llm: currentLlm,
+        config: resolved,
+        control,
+        emit: (event) => {
+          if (event.type === 'stage') emit?.({ ...event, stage: 'select' });
+        },
+      });
 
       const inventory = renderInventory(source.pages);
       return buildPlan({
         task,
         source,
         inventory,
-        projectDir,
-        llm,
+        projectDir: rootDir,
+        llm: currentLlm,
         config: resolved,
         ...(emit ? { emit } : {}),
       });
     },
 
     async reload(): Promise<number> {
-      knowledge = await loadKnowledge(index, projectDir);
-      suggestions = undefined;
-      index.searcher.invalidate();
+      const stored = await index.documentation();
+      await refresh(stored, true);
       return knowledge.source.pages.length;
     },
 
@@ -280,6 +481,6 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
       return suggestions;
     },
     index: (): DocIndex => index,
-    documentation: (): Promise<StoredDocumentation | undefined> => index.documentation(),
+    documentation,
   };
 }

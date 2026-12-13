@@ -11,6 +11,7 @@ import type {
   Topology,
 } from '../../types';
 import type { ClaimMetrics } from '../claims';
+import type { GenerationMetadata } from '../orchestration/generation';
 import type { TracedBoundary } from '../orchestration/run/boundary';
 import { renderDocumentation } from './documentation';
 
@@ -30,6 +31,7 @@ import { renderDocumentation } from './documentation';
  */
 
 export type EmitInput = {
+  generation?: GenerationMetadata;
   being: Being;
   topology: Topology;
   graph: DependencyGraph;
@@ -101,6 +103,7 @@ export function renderRepresentation(input: EmitInput): RenderedRepresentation {
   }
 
   const content = renderDocumentation({
+    generation: input.generation,
     documented,
     graph: input.graph,
     capabilities: input.capabilities,

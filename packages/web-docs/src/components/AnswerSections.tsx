@@ -14,19 +14,34 @@ import { MarkdownView } from './MarkdownView';
  * на планшете и срабатывает случайно при прокрутке.
  */
 
-function SectionCard({ section, index }: { section: AnswerSection; index: number }) {
+function SectionCard({
+  section,
+  index,
+  streaming,
+}: {
+  section: AnswerSection;
+  index: number;
+  streaming?: boolean;
+}) {
+  const writing = section.writing && streaming;
   return (
     <div className="answer__section">
       <div className="answer__section-head">
         <span className="answer__section-index">{index + 1}</span>
         <span className="answer__section-title">{section.title || 'Раздел'}</span>
-        {section.writing ? <span className="answer__section-badge">пишется</span> : null}
+        {writing ? <span className="answer__section-badge">пишется</span> : null}
       </div>
 
       {section.body.trim() ? (
         <div className="answer__section-body">
           <MarkdownView markdown={section.body} />
         </div>
+      ) : section.summary ? (
+        <div className="answer__section-body">
+          <MarkdownView markdown={section.summary} />
+        </div>
+      ) : writing ? (
+        <p className="ask__pending">Готовлю раздел…</p>
       ) : null}
     </div>
   );
@@ -49,10 +64,12 @@ export function AnswerSections({
   sections,
   summary,
   streaming,
+  showSummary = true,
 }: {
   sections: AnswerSection[];
   summary?: string;
   streaming?: boolean;
+  showSummary?: boolean;
 }) {
   const ordered = [...sections].sort((left, right) => left.index - right.index);
 
@@ -64,19 +81,19 @@ export function AnswerSections({
         <span className="answer__count">Разделов: {ordered.length}</span>
       </div>
 
-      {summary ? (
+      {showSummary && summary ? (
         <div className="answer__overview">
           <div className="answer__overview-title">Кратко</div>
           <MarkdownView markdown={summary} />
         </div>
-      ) : streaming ? (
+      ) : showSummary && streaming ? (
         <div className="answer__overview answer__overview--pending">
           Собираю сводку по всем разделам…
         </div>
       ) : null}
 
       {ordered.map((section, index) => (
-        <SectionCard key={section.index} section={section} index={index} />
+        <SectionCard key={section.index} section={section} index={index} streaming={streaming} />
       ))}
     </div>
   );

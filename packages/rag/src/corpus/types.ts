@@ -130,6 +130,16 @@ export type RawCategory = {
 
 export type RawDocumentation = {
   project: string;
+  generation?: {
+    mode: 'fast' | 'full';
+    complete: boolean;
+    dryRun: boolean;
+    customProvider?: boolean;
+    fileFingerprints?: Record<string, string>;
+    sourceFingerprint: string;
+    configFingerprint: string;
+    rulesVersion: string;
+  };
   /**
    * ISO-время генерации. Единственный признак, по которому индексация решает,
    * что артефакт уже опубликован: сравнение содержимого дороже и хрупче.

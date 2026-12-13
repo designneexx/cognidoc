@@ -1,4 +1,5 @@
 import type { FileContent, FileReport, FileStatus, PlanResult, PlanStep } from './api';
+import type { ResearchFinding, ResearchQuestions, RunCredentials, RunState } from './chat';
 
 /**
  * Типы того, что видит читатель в диалоге.
@@ -106,6 +107,10 @@ export type PlanDraft = {
 export type ChatTurn = {
   role: 'user' | 'assistant';
   content: string;
+  run?: RunCredentials & { state: RunState };
+  research?: ResearchFinding[];
+  questions?: ResearchQuestions;
+  error?: string;
   sources?: readonly string[];
   /** Процесс: что искали, что читали, чего не хватило. Остаётся после ответа. */
   process?: Process;

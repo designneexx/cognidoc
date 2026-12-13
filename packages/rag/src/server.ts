@@ -2,15 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Instructions } from '@cognidoc/apply';
-import type { RagSettings } from '@cognidoc/contracts';
+import type { CoreSettings, RagSettings } from '@cognidoc/contracts';
 import express from 'express';
-import type { ChatEvent } from './chat/events';
+import { createResearchControl } from './chat/control';
+import { registerChatRoutes } from './chat/routes';
+import { parseDocumentation } from './corpus/load';
+import { resolveSourceRoot } from './corpus/root';
 import { log } from './logger';
 import { languageOf, type FileDiff } from './planner/diff';
 import type { PlanEvent } from './planner/events';
 import type { FileReport } from './planner/files';
 import type { PlanBuildResult } from './planner/plan';
-import { askRequestSchema, planRequestSchema } from './schemas/routing';
+import { planRequestSchema } from './schemas/routing';
 import { createWiki } from './wiki';
 
 /**
@@ -71,8 +74,9 @@ export async function startServer(
   projectDir: string,
   port: number,
   settings: RagSettings = {},
+  coreSettings?: CoreSettings,
 ): Promise<void> {
-  const wiki = await createWiki(projectDir, { settings });
+  const wiki = await createWiki(projectDir, { settings, coreSettings });
   const app = express();
 
   app.use(express.json({ limit: BODY_LIMIT }));
@@ -112,7 +116,8 @@ export async function startServer(
       }
 
       const etag = `"${stored.generation}"`;
-      response.setHeader('X-Source-Root', encodeURIComponent(projectDir));
+      const sourceRoot = resolveSourceRoot(projectDir, parseDocumentation(stored.content)).root;
+      response.setHeader('X-Source-Root', encodeURIComponent(sourceRoot));
       if (request.headers['if-none-match'] === etag) {
         response.status(304).end();
         return;
@@ -149,24 +154,11 @@ export async function startServer(
         return;
       }
 
-      const documentation = JSON.parse(stored.content) as {
-        pages?: Record<
-          string,
-          {
-            nodes?: Array<{
-              name?: string;
-              relPath?: string;
-              fromLine?: number;
-              toLine?: number;
-            }>;
-          }
-        >;
-      };
+      const documentation = parseDocumentation(stored.content);
       const node = Object.values(documentation.pages ?? {})
         .flatMap((page) => page.nodes ?? [])
         .find(
-          (item) =>
-            item.name === name && item.relPath === relPath && item.fromLine === fromLine,
+          (item) => item.name === name && item.relPath === relPath && item.fromLine === fromLine,
         );
 
       if (!node || !node.toLine || node.toLine < node.fromLine!) {
@@ -174,7 +166,7 @@ export async function startServer(
         return;
       }
 
-      const root = resolve(projectDir);
+      const root = resolve(resolveSourceRoot(projectDir, documentation).root);
       const filePath = resolve(root, node.relPath!);
       const pathFromRoot = relative(root, filePath);
       if (
@@ -187,7 +179,10 @@ export async function startServer(
       }
 
       const source = await readFile(filePath, 'utf8');
-      const code = source.split(/\r?\n/).slice(node.fromLine! - 1, node.toLine).join('\n');
+      const code = source
+        .split(/\r?\n/)
+        .slice(node.fromLine! - 1, node.toLine)
+        .join('\n');
       response.json({ code });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
@@ -247,6 +242,7 @@ export async function startServer(
     response.flushHeaders();
 
     let alive = true;
+    const control = createResearchControl();
     const keepAlive = setInterval(() => {
       if (alive) response.write(': keep-alive\n\n');
     }, 15_000);
@@ -254,6 +250,7 @@ export async function startServer(
     response.on('close', () => {
       alive = false;
       clearInterval(keepAlive);
+      if (!response.writableEnded) control.stop();
     });
 
     const send = (
@@ -266,7 +263,7 @@ export async function startServer(
     };
 
     try {
-      const result = await wiki.plan(parsed.data.task, send);
+      const result = await wiki.plan(parsed.data.task, send, { control });
       const id = randomUUID();
       const payload = toPlanResponse(result);
       const url = `${request.protocol}://${request.get('host')}/build/${id}`;
@@ -315,59 +312,7 @@ export async function startServer(
    * ответом значит держать клиента перед пустым экраном минуты и упереться
    * в таймаут прокси. Событие — одна строка `data: {...}\n\n`.
    */
-  app.post('/api/chat', async (request, response) => {
-    const parsed = askRequestSchema.safeParse(request.body);
-
-    if (!parsed.success) {
-      response.status(400).json({ error: 'Некорректный запрос', details: parsed.error.issues });
-      return;
-    }
-
-    response.status(200);
-    response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    response.setHeader('Cache-Control', 'no-cache, no-transform');
-    response.setHeader('Connection', 'keep-alive');
-    // Прокси иначе буферизует поток, и клиент получит всё разом в конце.
-    response.setHeader('X-Accel-Buffering', 'no');
-    response.flushHeaders();
-
-    let alive = true;
-    const keepAlive = setInterval(() => {
-      if (!alive) return;
-      response.write(': keep-alive\n\n');
-    }, 15_000);
-
-    /**
-     * Обрыв клиента ловим на ответе, а не на запросе.
-     *
-     * У IncomingMessage событие 'close' наступает, когда дочитано тело запроса,
-     * то есть сразу после разбора JSON. Подписавшись на него, поток гас бы
-     * до первого слова, а соединение висело бы до таймаута.
-     */
-    response.on('close', () => {
-      alive = false;
-      clearInterval(keepAlive);
-    });
-
-    const send = (event: ChatEvent): void => {
-      if (alive && !response.writableEnded) response.write(`data: ${JSON.stringify(event)}\n\n`);
-    };
-
-    try {
-      await wiki.chat(parsed.data.question, send, {
-        ...(parsed.data.history ? { history: parsed.data.history } : {}),
-        mode: parsed.data.mode,
-        isAlive: () => alive,
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
-      log.error(`Ответ не получен: ${message}`);
-      send({ type: 'error', message });
-    } finally {
-      clearInterval(keepAlive);
-      if (!response.writableEnded) response.end();
-    }
-  });
+  registerChatRoutes(app, wiki);
 
   app.listen(port, () => {
     log.info(`Вики слушает http://localhost:${port}, страниц в корпусе: ${wiki.size()}`);

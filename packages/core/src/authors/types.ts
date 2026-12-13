@@ -1,5 +1,6 @@
-import { modelFor, type AuthorRole, type Config } from '../config';
+import { FAST_AUTHORS, modelFor, type AuthorRole, type Config } from '../config';
 import type { CompletionResult, Provider } from '../llm/provider';
+import { isAbortError, throwIfAborted } from '../system/io/abort';
 import type { Budget } from '../system/io/budget';
 import { Cache, RunArtifacts } from '../system/io/cache';
 import {
@@ -10,6 +11,7 @@ import {
   type Shape,
 } from '../system/io/json';
 import { step, warn } from '../system/io/logger';
+import { fitAuthorInput } from './inputBudget';
 
 /**
  * AuthorModels. Всё, что здесь, обращается к LLM; всё, что в system/, — нет.
@@ -20,11 +22,14 @@ import { step, warn } from '../system/io/logger';
  */
 
 export type AuthorContext = {
+  signal?: AbortSignal;
   config: Config;
   provider: Provider;
   budget: Budget;
   cache: Cache;
   artifacts: RunArtifacts;
+  /** Сбой автора делает опубликованный прогон частичным, даже при fallback. */
+  onFailure?: (role: AuthorRole, error: unknown) => void;
 };
 
 export type AuthorSpec<In, Out> = {
@@ -65,10 +70,47 @@ export async function consult<In, Out>(
   spec: AuthorSpec<In, Out>,
   input: In,
 ): Promise<Out> {
+  try {
+    throwIfAborted(ctx.signal);
+    ensureAuthorEnabled(ctx, spec.role);
+    return await consultWithRetry(ctx, spec, input);
+  } catch (error) {
+    throwIfAborted(ctx.signal);
+    if (isAbortError(error)) throw error;
+    ctx.onFailure?.(spec.role, error);
+    throw error;
+  }
+}
+
+function ensureAuthorEnabled(ctx: AuthorContext, role: AuthorRole): void {
+  if (ctx.config.mode === 'fast' && !FAST_AUTHORS.includes(role)) {
+    throw new Error(`Автор ${role} не участвует в быстром прогоне`);
+  }
+}
+
+async function consultWithRetry<In, Out>(
+  ctx: AuthorContext,
+  spec: AuthorSpec<In, Out>,
+  input: In,
+): Promise<Out> {
   const system = systemPrompt(spec as AuthorSpec<unknown, unknown>);
-  const user = spec.buildPrompt(input);
+  const fitted = fitAuthorInput(
+    input,
+    spec.buildPrompt,
+    system,
+    ctx.config.contextTokens,
+    spec.role === 'engineer' ? ['source'] : [],
+  );
+  const user = fitted.user;
   const label = spec.describe?.(input);
   const who = label ? `${spec.role} · ${label}` : spec.role;
+  if (fitted.limited) {
+    const error = new Error(
+      `context-limited: ${who}: контекст сокращён до окна модели; анализ неполный`,
+    );
+    ctx.onFailure?.(spec.role, error);
+    warn(error.message);
+  }
 
   /**
    * Ключ считаем по готовому промпту и модели.
@@ -79,8 +121,17 @@ export async function consult<In, Out>(
    * а не только способа его получить.
    */
   const model = modelFor(ctx.config, spec.role);
-  const cacheKey = Cache.key(spec.role, spec.promptVersion, { model, system, user });
-  const cached = await ctx.cache.get<Out>(cacheKey);
+  const cacheKey = Cache.key(spec.role, spec.promptVersion, {
+    model,
+    contextTokens: ctx.config.contextTokens,
+    contextPolicy: 'token-budget.v1',
+    baseURL: ctx.config.baseURL,
+    dryRun: ctx.config.dryRun,
+    system,
+    user,
+  });
+  const cached = fitted.limited ? undefined : await ctx.cache.get<Out>(cacheKey);
+  throwIfAborted(ctx.signal);
   if (cached !== undefined) {
     ctx.budget.recordCacheHit();
     step(`${who}: из кэша`);
@@ -91,13 +142,16 @@ export async function consult<In, Out>(
   let lastErrors: string[] = [];
 
   for (let attempt = 1; attempt <= ctx.config.maxRetries; attempt++) {
+    throwIfAborted(ctx.signal);
     const completion = await ctx.provider.complete({
+      signal: ctx.signal,
       role: spec.role,
       system,
       user: request,
       shape: spec.shape,
       ...(label ? { label } : {}),
     });
+    throwIfAborted(ctx.signal);
 
     const attemptsLeft = ctx.config.maxRetries - attempt;
 
@@ -127,7 +181,9 @@ export async function consult<In, Out>(
     }
 
     const value = (spec.finalize?.(result.value, input) ?? result.value) as Out;
-    await ctx.cache.set(cacheKey, spec.role, value);
+    if (completion.finishReason === 'length') {
+      ctx.onFailure?.(spec.role, new Error(`${who}: ответ оборван по пределу вывода`));
+    } else if (!fitted.limited) await ctx.cache.set(cacheKey, spec.role, value);
     return value;
   }
 
@@ -206,7 +262,11 @@ function repairPrompt(original: string, errors: string[]): string {
     '',
     'ПРЕДЫДУЩИЙ ОТВЕТ НЕ ПРИНЯТ.',
     'Ошибки формы:',
-    ...errors.slice(0, 10).map((error) => `- ${error}`),
+    errors
+      .slice(0, 10)
+      .map((error) => `- ${error}`)
+      .join('\n')
+      .slice(0, 1000),
     '',
     'Повтори ответ, строго соблюдая схему. Только JSON.',
   ].join('\n');
@@ -228,10 +288,29 @@ export async function consultProse<In>(
   spec: ProseSpec<In>,
   input: In,
 ): Promise<string> {
-  const user = spec.buildPrompt(input);
-  const cacheKey = Cache.key(spec.role, spec.promptVersion, { system: spec.system, user });
+  throwIfAborted(ctx.signal);
+  ensureAuthorEnabled(ctx, spec.role);
+  const fitted = fitAuthorInput(input, spec.buildPrompt, spec.system, ctx.config.contextTokens);
+  const user = fitted.user;
+  if (fitted.limited) {
+    const error = new Error(
+      `context-limited: ${spec.role}: контекст сокращён до окна модели; документ неполный`,
+    );
+    ctx.onFailure?.(spec.role, error);
+    warn(error.message);
+  }
+  const model = modelFor(ctx.config, spec.role);
+  const cacheKey = Cache.key(spec.role, spec.promptVersion, {
+    model,
+    contextTokens: ctx.config.contextTokens,
+    contextPolicy: 'token-budget.v1',
+    baseURL: ctx.config.baseURL,
+    dryRun: ctx.config.dryRun,
+    system: spec.system,
+    user,
+  });
 
-  const cached = await ctx.cache.get<string>(cacheKey);
+  const cached = fitted.limited ? undefined : await ctx.cache.get<string>(cacheKey);
   if (cached !== undefined) {
     ctx.budget.recordCacheHit();
     step(`${spec.role}: из кэша`);
@@ -239,13 +318,16 @@ export async function consultProse<In>(
   }
 
   const completion = await ctx.provider.complete({
+    signal: ctx.signal,
     role: spec.role,
     system: spec.system,
     user,
     shape: { kind: 'string', hint: 'markdown-документ' },
   });
+  throwIfAborted(ctx.signal);
 
   if (completion.finishReason === 'length') {
+    ctx.onFailure?.(spec.role, new Error('Документ обрезан по пределу ответа модели'));
     warn(
       `${spec.role}: документ обрезан по пределу длины ответа модели (finish_reason=length) — ` +
         `конец текста потерян. Уменьшите объём материала или возьмите модель с большим ответом.`,
@@ -256,7 +338,8 @@ export async function consultProse<In>(
     .replace(/^```(?:markdown|md)?\n?/, '')
     .replace(/\n?```$/, '')
     .trim();
-  ctx.cache.set(cacheKey, spec.role, text);
+  if (!fitted.limited && completion.finishReason !== 'length')
+    await ctx.cache.set(cacheKey, spec.role, text);
   return text;
 }
 
@@ -274,6 +357,8 @@ export async function consultOrFallback<In, Out>(
   try {
     return await consult(ctx, spec, input);
   } catch (error) {
+    throwIfAborted(ctx.signal);
+    if (isAbortError(error)) throw error;
     const label = spec.describe?.(input);
     warn(
       `${label ? `${spec.role} · ${label}` : spec.role}: ` +

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import winston from 'winston';
 
 import { logMessages } from '../../logMessages';
@@ -14,26 +15,49 @@ import { logMessages } from '../../logMessages';
  * уменьшается, потому что убывающий прогресс хуже отсутствующего.
  */
 
-const log = winston.createLogger({
+const logOptions = {
   level: 'debug',
   format: winston.format.printf(({ message }) => String(message)),
+};
+const log = winston.createLogger({
+  ...logOptions,
   transports: [new winston.transports.Console()],
 });
+const stderrLog = winston.createLogger({
+  ...logOptions,
+  transports: [
+    new winston.transports.Console({ stderrLevels: Object.keys(winston.config.npm.levels) }),
+  ],
+});
+const scopedLogger = new AsyncLocalStorage<typeof log>();
+const logger = (): typeof log => scopedLogger.getStore() ?? log;
+
+/** Встроенный прогон не примешивает журнал ядра к stdout команды «ask». */
+export function withStderrLogger<T>(task: () => Promise<T>): Promise<T> {
+  return scopedLogger.run(stderrLog, task);
+}
 
 let verbose = false;
-let phaseStartedAt = 0;
-let currentPhase = '';
+const freshProgress = () => ({
+  phaseStartedAt: 0,
+  currentPhase: '',
+  phaseWeights: [] as number[],
+  weightTotal: 0,
+  weightBefore: 0,
+  currentWeight: 0,
+  currentIndex: -1,
+  unitsTotal: 0,
+  unitsDone: 0,
+  shownPercent: 0,
+});
+const defaultProgress = freshProgress();
+const scopedProgress = new AsyncLocalStorage<ReturnType<typeof freshProgress>>();
+const progress = () => scopedProgress.getStore() ?? defaultProgress;
 
-/** Вес фазы в общем прогрессе, по индексу фазы. Задаёт Дирижёр. */
-let phaseWeights: number[] = [];
-let weightTotal = 0;
-let weightBefore = 0;
-let currentWeight = 0;
-let currentIndex = -1;
-
-let unitsTotal = 0;
-let unitsDone = 0;
-let shownPercent = 0;
+/** Адресные и параллельные прогоны не наследуют счётчики друг друга. */
+export function withProgressScope<T>(task: () => Promise<T>): Promise<T> {
+  return scopedProgress.run(freshProgress(), task);
+}
 
 export function configureLogger(options: { verbose: boolean }): void {
   verbose = options.verbose;
@@ -44,12 +68,12 @@ export function configureLogger(options: { verbose: boolean }): void {
  * задавать в удобных единицах — например, в ожидаемом числе вызовов модели.
  */
 export function configureProgress(weights: number[]): void {
-  phaseWeights = weights;
-  weightTotal = weights.reduce((sum, weight) => sum + weight, 0) || 1;
-  weightBefore = 0;
-  currentWeight = 0;
-  currentIndex = -1;
-  shownPercent = 0;
+  const state = progress();
+  Object.assign(state, freshProgress());
+  state.phaseWeights = weights.map((weight) =>
+    Number.isFinite(weight) && weight > 0 ? weight : 0,
+  );
+  state.weightTotal = state.phaseWeights.reduce((sum, weight) => sum + weight, 0);
 }
 
 function stamp(): string {
@@ -61,21 +85,23 @@ function stamp(): string {
  * файлов, групп, утверждений. Без него фаза считается неделимой.
  */
 export function phase(index: number, title: string, units = 0): void {
-  if (currentPhase) {
-    const elapsed = ((Date.now() - phaseStartedAt) / 1000).toFixed(1);
-    log.info(logMessages.phaseEnd(currentPhase, elapsed));
-    if (currentIndex >= 0) weightBefore += currentWeight;
+  const state = progress();
+  if (state.currentPhase) {
+    const elapsed = ((Date.now() - state.phaseStartedAt) / 1000).toFixed(1);
+    logger().info(logMessages.phaseEnd(state.currentPhase, elapsed));
+    if (state.currentIndex >= 0) state.weightBefore += state.currentWeight;
   }
 
-  currentPhase = title;
-  currentIndex = index;
-  currentWeight = phaseWeights[index] ?? 0;
-  phaseStartedAt = Date.now();
-  unitsTotal = units;
-  unitsDone = 0;
+  state.currentPhase = title;
+  state.currentIndex = index;
+  state.currentWeight = state.phaseWeights[index] ?? 0;
+  state.phaseStartedAt = Date.now();
+  state.unitsTotal = units;
+  state.unitsDone = 0;
 
-  const overall = weightTotal > 0 ? logMessages.overall(percent()) : '';
-  log.info(logMessages.phaseStart(stamp(), index, title, units, overall));
+  const overallPercent = percent();
+  const overall = overallPercent === undefined ? '' : logMessages.overall(overallPercent);
+  logger().info(logMessages.phaseStart(stamp(), index, title, units, overall));
 }
 
 /**
@@ -83,25 +109,30 @@ export function phase(index: number, title: string, units = 0): void {
  * не сразу: сколько утверждений пойдёт на проверку, видно только после отбора.
  */
 export function setUnits(units: number): void {
-  unitsTotal = units;
+  progress().unitsTotal = units;
 }
 
 export function endPhases(): void {
-  if (!currentPhase) return;
-  const elapsed = ((Date.now() - phaseStartedAt) / 1000).toFixed(1);
-  log.info(logMessages.phaseEnd(currentPhase, elapsed));
-  if (currentIndex >= 0) weightBefore += currentWeight;
-  currentPhase = '';
-  currentIndex = -1;
-  unitsTotal = 0;
+  const state = progress();
+  if (!state.currentPhase) return;
+  const elapsed = ((Date.now() - state.phaseStartedAt) / 1000).toFixed(1);
+  logger().info(logMessages.phaseEnd(state.currentPhase, elapsed));
+  if (state.currentIndex >= 0) state.weightBefore += state.currentWeight;
+  state.currentPhase = '';
+  state.currentIndex = -1;
+  state.currentWeight = 0;
+  state.unitsTotal = 0;
+  state.unitsDone = 0;
 }
 
 /** Общий процент: завершённые фазы плюс доля текущей. Не убывает. */
-function percent(): number {
-  const inside = unitsTotal > 0 ? unitsDone / unitsTotal : 0;
-  const value = ((weightBefore + currentWeight * inside) / weightTotal) * 100;
-  shownPercent = Math.max(shownPercent, Math.min(99, Math.round(value)));
-  return shownPercent;
+function percent(): number | undefined {
+  const state = progress();
+  if (state.weightTotal <= 0) return undefined;
+  const inside = state.unitsTotal > 0 ? Math.min(1, state.unitsDone / state.unitsTotal) : 0;
+  const value = ((state.weightBefore + state.currentWeight * inside) / state.weightTotal) * 100;
+  state.shownPercent = Math.max(state.shownPercent, Math.min(99, Math.round(value)));
+  return state.shownPercent;
 }
 
 /**
@@ -109,7 +140,7 @@ function percent(): number {
  * сорока файлов человек имеет право видеть, на каком из них система стоит.
  */
 export function itemStarted(name: string): void {
-  log.info(logMessages.itemStarted(name));
+  logger().info(logMessages.itemStarted(name));
 }
 
 /**
@@ -125,42 +156,47 @@ export function clampUnits(done: number, total: number): number {
 
 /** Работа закончена: счётчик по фазе, общий процент и время. */
 export function itemDone(name: string, elapsedMs: number, note?: string): void {
-  unitsDone++;
+  const state = progress();
+  state.unitsDone++;
   const seconds = (elapsedMs / 1000).toFixed(1);
-  const counter = logMessages.counter(clampUnits(unitsDone, unitsTotal), unitsTotal, percent());
-  log.info(logMessages.itemDone(counter, name, seconds, note));
+  const counter = logMessages.counter(
+    clampUnits(state.unitsDone, state.unitsTotal),
+    state.unitsTotal,
+    percent(),
+  );
+  logger().info(logMessages.itemDone(counter, name, seconds, note));
 }
 
 /** Работа не сделана. Счётчик двигается: иначе прогресс встанет навсегда. */
 export function itemFailed(name: string, reason: string): void {
-  unitsDone++;
-  log.warn(logMessages.itemFailed(name, reason));
+  progress().unitsDone++;
+  logger().warn(logMessages.itemFailed(name, reason));
 }
 
 /** Вывод без оформления прогресса для точки входа. */
 export function output(message: string): void {
-  log.info(message);
+  logger().info(message);
 }
 
 /** Вывод подробностей ошибки без дополнительного оформления. */
 export function errorOutput(message: string): void {
-  log.warn(message);
+  logger().warn(message);
 }
 
 export function info(message: string): void {
-  log.info(logMessages.info(message));
+  logger().info(logMessages.info(message));
 }
 
 export function step(message: string): void {
   if (!verbose) return;
-  log.debug(logMessages.step(message));
+  logger().debug(logMessages.step(message));
 }
 
 export function warn(message: string): void {
-  log.warn(logMessages.warn(message));
+  logger().warn(logMessages.warn(message));
 }
 
 export function debug(label: string, payload: unknown): void {
   if (!verbose) return;
-  log.debug(logMessages.debug(label, payload));
+  logger().debug(logMessages.debug(label, payload));
 }

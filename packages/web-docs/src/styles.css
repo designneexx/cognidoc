@@ -1091,6 +1091,148 @@ pre {
   font-size: 14px;
 }
 
+.ask__run-controls,
+.ask__feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ask__run-controls {
+  align-content: center;
+}
+
+.ask__answer-actions {
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+
+.ask__answer-actions button {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ask__answer-actions button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.ask__answer-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ask__refinement,
+.ask__refinement label {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ask__refinement textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.ask__research {
+  padding: 10px 14px;
+  margin: 12px 0;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  overflow-wrap: anywhere;
+}
+
+.ask__research h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.ask__research ol {
+  padding-left: 20px;
+}
+
+.ask__questions {
+  padding: 16px;
+  margin-bottom: 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.ask__questions h3 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+.ask__questions ul {
+  list-style: none;
+  padding: 0;
+}
+
+.ask__questions li label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ask__question-state {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ask__question-note {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0;
+}
+
+.ask__question-note textarea {
+  width: 100%;
+  padding: 10px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  resize: vertical;
+}
+
+.ask__questions button {
+  padding: 8px 12px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.ask__questions button:disabled { opacity: 0.5; cursor: default; }
+
+.ask__run-status {
+  color: var(--muted);
+}
+
+.ask__run-error {
+  color: var(--text);
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+}
+
 .ask__form {
   position: fixed;
   bottom: 0;

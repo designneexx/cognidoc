@@ -8,8 +8,9 @@ import type {
   CustomLlmResponse,
 } from '@cognidoc/contracts';
 import OpenAI from 'openai';
+import { abortable } from './chat/control';
 import type { RagConfig } from './config';
-import { assertFitsWindow } from './context-window';
+import { assertFitsWindow, reserveFor } from './context-window';
 
 /**
  * Единственная точка выхода наружу. Своего клиента здесь не изобретается:
@@ -21,6 +22,7 @@ import { assertFitsWindow } from './context-window';
 export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
 
 export type CompleteParams = {
+  signal?: AbortSignal;
   model: string;
   messages: ChatMessage[];
   /** Просить ответ объектом JSON. Эндпоинт может не уметь — тогда пробуем без. */
@@ -146,6 +148,7 @@ function adapterOf(provider: ChatProvider, config: RagConfig): Llm {
       })),
       ...(params.json === undefined ? {} : { json: params.json }),
       ...(params.maxTokens === undefined ? {} : { maxTokens: params.maxTokens }),
+      ...(params.signal ? { signal: params.signal } : {}),
     };
   };
 
@@ -202,6 +205,7 @@ function adapterOfCustom(config: RagConfig, provider: CustomLlmProvider): Llm {
       ...(params.json === undefined ? {} : { json: params.json }),
       ...(params.maxTokens && params.maxTokens > 0 ? { maxTokens: params.maxTokens } : {}),
       module: 'rag',
+      ...(params.signal ? { signal: params.signal } : {}),
     };
   };
 
@@ -235,7 +239,7 @@ function customStop(reason: string | undefined): StopReason {
   return 'unknown';
 }
 
-export function createLlm(
+function createRawLlm(
   config: RagConfig,
   custom?: ChatProvider,
   customLlm?: CustomLlmProvider,
@@ -258,17 +262,41 @@ export function createLlm(
     fetch: explainingFetch,
   });
 
-  /**
-   * Потолок ответа.
-   *
-   * `max_tokens`, а не `max_completion_tokens`: второе — поле новых моделей
-   * OpenAI, и OpenAI-совместимые серверы (vLLM, Ollama, большинство шлюзов)
-   * его не знают, отвечая 400 на весь запрос. Это единственное место, которое
-   * просит потолок, и единственное, что ломалось на qwen: остальные вызовы
-   * поле не передают и потому работали.
-   */
-  function limitOf(params: CompleteParams): { max_tokens: number } | Record<string, never> {
-    return params.maxTokens && params.maxTokens > 0 ? { max_tokens: params.maxTokens } : {};
+  type ApiOptions = {
+    max_tokens?: number;
+    max_completion_tokens?: number;
+    response_format?: { type: 'json_object' };
+  };
+
+  /** Меняем имя параметра, сохраняя резерв ответа. Каждый вариант проверяется один раз. */
+  async function openCompatible<T>(
+    params: CompleteParams,
+    open: (options: ApiOptions) => Promise<T>,
+  ): Promise<T> {
+    let limit: 'max_tokens' | 'max_completion_tokens' | undefined =
+      params.maxTokens && params.maxTokens > 0 ? 'max_tokens' : undefined;
+    let json = params.json === true;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      params.signal?.throwIfAborted();
+      try {
+        return await open({
+          ...(limit ? { [limit]: params.maxTokens } : {}),
+          ...(json ? { response_format: { type: 'json_object' } as const } : {}),
+        });
+      } catch (error) {
+        params.signal?.throwIfAborted();
+        if (limit && isUnknownParam(error, limit)) {
+          if (limit === 'max_tokens') limit = 'max_completion_tokens';
+          else if (config.contextTokens > 0)
+            throw new Error(
+              'Провайдер не поддерживает max_tokens и max_completion_tokens. Не удалось задать резерв ответа для настроенного окна модели.',
+            );
+          else limit = undefined;
+        } else if (json && isJsonModeRefusal(error)) json = false;
+        else throw error;
+      }
+    }
+    throw new Error('Не удалось согласовать формат запроса с провайдером');
   }
 
   function stopOf(reason: string | null | undefined): StopReason {
@@ -278,7 +306,7 @@ export function createLlm(
     return 'unknown';
   }
 
-  async function call(params: CompleteParams, withJsonMode: boolean): Promise<CompleteResult> {
+  async function call(params: CompleteParams): Promise<CompleteResult> {
     assertFitsWindow({
       contextTokens: config.contextTokens,
       messages: params.messages,
@@ -286,12 +314,13 @@ export function createLlm(
       label: params.model,
     });
 
-    const response = await client.chat.completions.create({
-      model: params.model,
-      messages: params.messages,
-      ...limitOf(params),
-      ...(withJsonMode ? { response_format: { type: 'json_object' as const } } : {}),
-    });
+    params.signal?.throwIfAborted();
+    const response = await openCompatible(params, (options) =>
+      client.chat.completions.create(
+        { model: params.model, messages: params.messages, ...options },
+        { signal: params.signal },
+      ),
+    );
 
     const choice = response.choices[0];
 
@@ -303,35 +332,14 @@ export function createLlm(
 
   return {
     async complete(params: CompleteParams): Promise<string> {
-      try {
-        return (await call(params, params.json === true)).text;
-      } catch (error) {
-        if (params.json && isJsonModeRefusal(error)) return (await call(params, false)).text;
-        throw error;
-      }
+      return (await call(params)).text;
     },
 
     async completeFull(params: CompleteParams): Promise<CompleteResult> {
-      try {
-        return await call(params, params.json === true);
-      } catch (error) {
-        if (params.json && isJsonModeRefusal(error)) return call(params, false);
-        throw error;
-      }
+      return call(params);
     },
 
-    /**
-     * Поток с теми же отступлениями, что у полного вызова.
-     *
-     * Прежде запасного пути здесь не было, и это ломало ровно того, кто
-     * пользуется потоком с JSON — Планировщика правок. Полный вызов при отказе
-     * от `response_format` повторялся без него, поток — нет: запрос отвергался
-     * целиком, и план не собирался вовсе.
-     *
-     * Отступлений два, и порядок между ними важен. Сначала — поле потолка:
-     * без него ответ может упереться в умолчание провайдера. Затем — режим
-     * JSON. Каждое следующее повторение слабее предыдущего, назад не идём.
-     */
+    /** Поток согласует параметры тем же способом, сохраняя ограничение вывода. */
     async stream(params: CompleteParams, onDelta: (text: string) => void): Promise<CompleteResult> {
       assertFitsWindow({
         contextTokens: config.contextTokens,
@@ -340,42 +348,23 @@ export function createLlm(
         label: params.model,
       });
 
-      const open = (withLimit: boolean, withJsonMode: boolean) =>
-        client.chat.completions.create({
-          model: params.model,
-          messages: params.messages,
-          stream: true,
-          ...(withLimit ? limitOf(params) : {}),
-          ...(withJsonMode ? { response_format: { type: 'json_object' as const } } : {}),
-        });
-
-      let response: Awaited<ReturnType<typeof open>>;
-
-      try {
-        response = await open(true, params.json === true);
-      } catch (error) {
-        if (isUnknownParam(error, 'max_tokens')) {
-          // Поле потолка этим провайдером не поддерживается: без него ответ
-          // придёт по умолчанию, а это лучше отказа на весь вызов.
-          try {
-            response = await open(false, params.json === true);
-          } catch (nested) {
-            // Оба поля могут быть незнакомы одному и тому же шлюзу. Тогда
-            // остаётся самый скромный запрос: без потолка и без режима JSON.
-            if (params.json && isJsonModeRefusal(nested)) response = await open(false, false);
-            else throw nested;
-          }
-        } else if (params.json && isJsonModeRefusal(error)) {
-          response = await open(true, false);
-        } else {
-          throw error;
-        }
-      }
+      const response = await openCompatible(params, (options) =>
+        client.chat.completions.create(
+          {
+            model: params.model,
+            messages: params.messages,
+            stream: true,
+            ...options,
+          },
+          { signal: params.signal },
+        ),
+      );
 
       let text = '';
       let stop: StopReason = 'unknown';
 
       for await (const chunk of response) {
+        params.signal?.throwIfAborted();
         const choice = chunk.choices[0];
         const delta = choice?.delta?.content ?? '';
 
@@ -387,6 +376,41 @@ export function createLlm(
       }
 
       return { text, stop: stop === 'unknown' ? 'stop' : stop };
+    },
+  };
+}
+
+/** Сигнал передаётся транспорту; отменённые ответы пользовательского клиента не публикуются. */
+export function createLlm(
+  config: RagConfig,
+  custom?: ChatProvider,
+  customLlm?: CustomLlmProvider,
+): Llm {
+  const llm = createRawLlm(config, custom, customLlm);
+  const bounded = (params: CompleteParams): CompleteParams => {
+    const reserve = reserveFor(config.contextTokens);
+    return reserve > 0 && !(params.maxTokens && params.maxTokens > 0)
+      ? { ...params, maxTokens: reserve }
+      : params;
+  };
+  return {
+    async complete(params) {
+      params.signal?.throwIfAborted();
+      return abortable(llm.complete(bounded(params)), params.signal);
+    },
+    async completeFull(params) {
+      params.signal?.throwIfAborted();
+      return abortable(llm.completeFull(bounded(params)), params.signal);
+    },
+    async stream(params, emit) {
+      params.signal?.throwIfAborted();
+      return abortable(
+        llm.stream(bounded(params), (text) => {
+          params.signal?.throwIfAborted();
+          emit(text);
+        }),
+        params.signal,
+      );
     },
   };
 }

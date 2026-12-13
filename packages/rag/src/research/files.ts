@@ -1,0 +1,121 @@
+import { createHash } from 'node:crypto';
+import { readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import type { RawPage } from '../corpus/types';
+
+const EXCLUDED = new Set([
+  'node_modules',
+  '.git',
+  '.cognidoc',
+  '.yalc',
+  'dist',
+  'build',
+  'coverage',
+  'philosophy-represenation',
+]);
+const PRIVATE = ['.env', '.npmrc', '.netrc', 'credentials', 'id_rsa', 'id_ed25519'];
+const MAX_BYTES = 400_000;
+
+/** Нормализует модельный путь, не разрешая выход за корень или служебные файлы. */
+export function researchPath(input: string): string {
+  const path = input.replaceAll('\\', '/').replace(/^\.\//, '');
+  const parts = path.split('/');
+  if (
+    !path ||
+    isAbsolute(path) ||
+    path.includes(':') ||
+    parts.some(
+      (part) =>
+        !part ||
+        part === '.' ||
+        part === '..' ||
+        EXCLUDED.has(part) ||
+        PRIVATE.some((name) => part.startsWith(name)),
+    )
+  ) {
+    throw new Error(`Путь недоступен для исследования: ${input}`);
+  }
+  return path;
+}
+
+async function safePath(root: string, path: string): Promise<string> {
+  const base = await realpath(root);
+  const actual = await realpath(resolve(base, path));
+  const rel = relative(base, actual);
+  if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) {
+    throw new Error(`Ссылка ведёт за пределы проекта: ${path}`);
+  }
+  if (rel) researchPath(rel);
+  return actual;
+}
+
+export type ReadFile = { path: string; text: string; fingerprint: string };
+
+/** Читает только выбранный файл; содержимое и хэш относятся к одному снимку. */
+export async function readResearchFile(
+  root: string,
+  path: string,
+  signal: AbortSignal,
+): Promise<ReadFile> {
+  signal.throwIfAborted();
+  path = researchPath(path);
+  const actual = await safePath(root, path);
+  const info = await stat(actual);
+  if (!info.isFile() || info.size > MAX_BYTES)
+    throw new Error(`Файл недоступен или слишком велик: ${path}`);
+  const text = await readFile(actual, { encoding: 'utf8', signal });
+  if (text.includes('\0') || Buffer.byteLength(text) > MAX_BYTES)
+    throw new Error(`Двоичный или слишком большой файл: ${path}`);
+  return { path, text, fingerprint: createHash('sha256').update(text).digest('hex') };
+}
+
+/** Один уровень каталога: дерево раскрывается по мере необходимости. */
+export async function listResearchDirectory(
+  root: string,
+  directory: string,
+  signal: AbortSignal,
+): Promise<string[]> {
+  signal.throwIfAborted();
+  const dir = directory === '.' ? '.' : researchPath(directory);
+  const actual = await safePath(root, dir);
+  const entries = await readdir(actual, { withFileTypes: true });
+  return entries
+    .flatMap((entry) => {
+      const path = dir === '.' ? entry.name : `${dir}/${entry.name}`;
+      try {
+        researchPath(path);
+      } catch {
+        return [];
+      }
+      if (entry.isSymbolicLink()) return [];
+      return [`${path}${entry.isDirectory() ? '/' : ''}`];
+    })
+    .sort()
+    .slice(0, 500);
+}
+
+/** Прямые факты из исходника. Семантика кода здесь не выдумывается. */
+export function sourcePage(file: ReadFile): RawPage {
+  let purpose =
+    'Исходник прочитан. Поведение следует из приведённого кода; подробный анализ ещё не выполнялся.';
+  let title = basename(file.path);
+  if (title === 'package.json') {
+    try {
+      const pkg = JSON.parse(file.text) as Record<string, unknown>;
+      if (typeof pkg.name === 'string') title = pkg.name;
+      purpose =
+        typeof pkg.description === 'string'
+          ? pkg.description
+          : 'Манифест пакета: имя, зависимости и команды указаны в исходнике.';
+    } catch {
+      /* Некорректный JSON остаётся исходником, а не проверенным манифестом. */
+    }
+  } else if (title.toLowerCase().startsWith('readme')) {
+    purpose =
+      file.text
+        .split('\n')
+        .find((line) => line.trim() && !line.startsWith('#'))
+        ?.slice(0, 400) ?? 'README проекта';
+  }
+  return { relPath: file.path, title, purpose, nodes: [], claims: [] };
+}

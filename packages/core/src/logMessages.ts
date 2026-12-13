@@ -14,10 +14,12 @@ export const logMessages = {
   itemDone: (counter: string, name: string, seconds: string, note?: string): string =>
     `   ✓ ${counter} ${name} (${seconds}s)${note ? ` — ${note}` : ''}`,
   itemFailed: (name: string, reason: string): string => `   ✗ ${name} — ${reason}`,
-  counter: (done: number, total: number, overall: number): string =>
-    total > 0
-      ? `[${done}/${total} · ${Math.round((done / total) * 100)}% фаза · ${overall}% всего]`
-      : `[${done} · ${overall}% всего]`,
+  counter: (done: number, total: number, overall?: number): string => {
+    const overallText = overall === undefined ? '' : ` · ${overall}% всего`;
+    return total > 0
+      ? `[${done}/${total} · ${Math.round((done / total) * 100)}% фаза${overallText}]`
+      : `[${done}${overallText}]`;
+  },
   info: (message: string): string => `   ${message}`,
   step: (message: string): string => `   · ${message}`,
   warn: (message: string): string => `   ! ${message}`,

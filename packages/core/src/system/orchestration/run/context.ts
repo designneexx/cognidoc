@@ -13,6 +13,11 @@ import { createFsOutputSink } from '../../io/fsOutputSink';
 import { createFsStorage } from '../../io/fsStorage';
 import { configureProgress, phase } from '../../io/logger';
 import { createFingerprint, createSnapshot } from '../../io/snapshots';
+import {
+  generationIdentity,
+  type GenerationIdentity,
+  type GenerationMetadata,
+} from '../generation';
 
 /**
  * Веса фаз для общего процента. Это не измерение, а порядок величин: разбор
@@ -22,6 +27,7 @@ import { createFingerprint, createSnapshot } from '../../io/snapshots';
 const PHASE_WEIGHTS = [1, 2, 1, 40, 12, 14, 16, 5, 3, 18, 3, 10, 2, 4, 1];
 
 export type ConductorResult = {
+  generation: GenerationMetadata;
   documentPath: string;
   representationDir: string;
   view: ArchitectView;
@@ -37,6 +43,8 @@ export type ConductorResult = {
  * сигнатуре этапа было видно, от каких фаз он зависит.
  */
 export type RunContext = {
+  generation: GenerationIdentity;
+  failures: string[];
   config: Config;
   ports: CorePorts;
   budget: Budget;
@@ -81,9 +89,21 @@ export async function openRun(
   const output = ports.output ?? createFsOutputSink(being.rootDir);
   const artifacts = new RunArtifacts(output);
   const storage = ports.storage ?? createFsStorage(being.rootDir);
-  const author: AuthorContext = { config, provider, budget, cache, artifacts };
+  const failures: string[] = [];
+  const author: AuthorContext = {
+    config,
+    provider,
+    budget,
+    cache,
+    artifacts,
+    onFailure: (role) => {
+      failures.push(role);
+    },
+  };
 
   return {
+    generation: generationIdentity(being, store, config),
+    failures,
     config,
     ports,
     budget,

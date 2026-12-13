@@ -1,12 +1,9 @@
 import { useEffect, useState } from 'react';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { AskWiki } from './components/AskWiki';
-import { CategoryView } from './components/CategoryView';
 import { DisplaySettings } from './components/DisplaySettings';
-import { Overview } from './components/Overview';
-import { PageView } from './components/PageView';
 import { Sidebar } from './components/Sidebar';
-import { DOC } from './docs/doc';
+import { loadDocumentation, useDocumentation } from './docs/doc';
 
 const THEMES = [
   { value: 'github-dark', label: 'GitHub Dark' },
@@ -21,7 +18,17 @@ const THEMES = [
 
 type Theme = (typeof THEMES)[number]['value'];
 
+export function WikiRoutes() {
+  // Старые закладки тоже открывают единственную страницу приложения.
+  return (
+    <Routes>
+      <Route path="*" element={<AskWiki />} />
+    </Routes>
+  );
+}
+
 function Layout() {
+  const doc = useDocumentation();
   const [theme, setTheme] = useState<Theme>(() => {
     if (typeof window === 'undefined') return 'github-dark';
     const saved = window.localStorage.getItem('web-docs-theme');
@@ -33,12 +40,18 @@ function Layout() {
     window.localStorage.setItem('web-docs-theme', theme);
   }, [theme]);
 
+  useEffect(() => {
+    void loadDocumentation();
+  }, []);
+
   return (
     <div className="layout">
       <header className="header">
-        <strong className="header__title">{DOC?.project ?? 'Документация проекта'}</strong>
+        <strong className="header__title">{doc?.project ?? 'Спроси Вики'}</strong>
         <span className="header__count">
-          {DOC ? `${DOC.summary.files} частей · ${DOC.summary.groups} категорий` : 'не создана'}
+          {doc
+            ? `${doc.summary.files} частей · ${doc.summary.groups} категорий`
+            : 'Вопросы о проекте'}
         </span>
         <label className="header__theme">
           Тема
@@ -59,13 +72,7 @@ function Layout() {
       </header>
       <Sidebar />
       <main className="content">
-        <Routes>
-          <Route path="/" element={<Overview />} />
-          <Route path="/ask" element={<AskWiki />} />
-          <Route path="/category/:name" element={<CategoryView />} />
-          <Route path="/page/:relPath" element={<PageView />} />
-          <Route path="*" element={<Overview />} />
-        </Routes>
+        <WikiRoutes />
       </main>
     </div>
   );

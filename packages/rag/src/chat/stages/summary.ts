@@ -4,6 +4,7 @@ import type { ChatMessage, Llm } from '../../llm';
 import { allocateByNeed, truncate } from '../../retrieve/budget';
 import type { Emit } from '../events';
 import { account, type ChatState } from '../state';
+import { contextMessages } from './budget';
 
 /**
  * Сводка разбора.
@@ -75,7 +76,11 @@ function renderMaterial(
   budget: number,
 ): { text: string; truncated: string[] } {
   const needs = sections.map((section) => section.body.length + section.summary.length + 200);
-  const limits = allocateByNeed(needs, budget);
+  const headers = sections.map(
+    (section) => `## ${section.title}\nВопрос раздела: ${section.question}\n\n`,
+  );
+  const overhead = headers.reduce((total, header) => total + header.length + 2, 0);
+  const limits = allocateByNeed(needs, Math.max(0, budget - overhead));
   const truncated: string[] = [];
 
   const parts = sections.map((section, index) => {
@@ -84,7 +89,7 @@ function renderMaterial(
 
     if (piece.length < text.length) truncated.push(section.title);
 
-    return [`## ${section.title}`, `Вопрос раздела: ${section.question}`, '', piece].join('\n');
+    return headers[index] + piece;
   });
 
   return { text: parts.join('\n\n'), truncated };
@@ -112,28 +117,28 @@ function summaryMessages(params: {
   sections: WrittenSection[];
   config: RagConfig;
 }): { messages: ChatMessage[]; truncated: string[] } {
-  const budget = materialBudget(params.config, params.sections.length);
-  const { text, truncated } = renderMaterial(params.sections, budget);
-
-  return {
-    messages: [
-      { role: 'system', content: SYSTEM },
+  let truncated: string[] = [];
+  const messages = contextMessages({
+    system: SYSTEM,
+    question: `ВОПРОС ЧИТАТЕЛЯ: ${questionFor(params.question, params.ask, params.config)}`,
+    config: params.config,
+    blocks: [
+      { heading: 'ЧТО УСТАНАВЛИВАЕТ РАЗБОР:', text: params.thesis },
       {
-        role: 'user',
-        content: [
-          `ВОПРОС ЧИТАТЕЛЯ: ${questionFor(params.question, params.ask, params.config)}`,
-          params.thesis ? `ЧТО УСТАНАВЛИВАЕТ РАЗБОР: ${params.thesis}` : '',
-          '',
-          `РАЗДЕЛЫ РАЗБОРА (все, ${params.sections.length}):`,
-          '',
-          text,
-        ]
-          .filter(Boolean)
-          .join('\n'),
+        heading: `РАЗДЕЛЫ РАЗБОРА (все, ${params.sections.length}):`,
+        text: params.sections.map((section) => section.body || section.summary).join('\n'),
+        render: (limit) => {
+          const material = renderMaterial(
+            params.sections,
+            Math.min(limit, materialBudget(params.config, params.sections.length)),
+          );
+          truncated = material.truncated;
+          return material.text;
+        },
       },
     ],
-    truncated,
-  };
+  });
+  return { messages, truncated };
 }
 
 /** Сводка по всем разделам: текст и событие, чтобы фронт поставил её первой. */

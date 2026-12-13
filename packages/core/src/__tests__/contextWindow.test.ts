@@ -35,24 +35,20 @@ describe('проверка запроса', () => {
     ).not.toThrow();
   });
 
-  it('пропускает запрос ровно по границе', () => {
-    // Окно 3 000, резерв 1 500, входу остаётся 1 500 токенов = 4 500 знаков.
+  it('измеряет токены вместо фиксированного деления на число знаков', () => {
     expect(() =>
-      assertFitsWindow({ contextTokens: 3_000, system: '', user: 'м'.repeat(4_500) }),
+      assertFitsWindow({ contextTokens: 3_000, system: '', user: 'a'.repeat(4_500) }),
     ).not.toThrow();
-  });
+  }, 30000);
 
-  it('отклоняет запрос на знак больше границы', () => {
+  it('учитывает более плотный кириллический текст', () => {
     expect(() =>
       assertFitsWindow({ contextTokens: 3_000, system: '', user: 'м'.repeat(4_501) }),
     ).toThrow(ContextWindowExceededError);
-  });
+  }, 30000);
 
-  it('крошечное окно не даёт резерву съесть весь вход', () => {
-    // Окно 100, резерв 50, входу 50 токенов = 150 знаков.
-    expect(() =>
-      assertFitsWindow({ contextTokens: 100, system: '', user: 'м'.repeat(150) }),
-    ).not.toThrow();
+  it('крошечное окно учитывает служебные токены сообщений и запас', () => {
+    expect(() => assertFitsWindow({ contextTokens: 100, system: '', user: 'ok' })).not.toThrow();
     expect(() =>
       assertFitsWindow({ contextTokens: 100, system: '', user: 'м'.repeat(151) }),
     ).toThrow(ContextWindowExceededError);

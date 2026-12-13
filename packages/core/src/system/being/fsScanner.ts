@@ -525,6 +525,19 @@ export function scanBeing(rootDir: string, options: ScanOptions): Being {
   return { rootDir: root, files, tree: renderTree(files), skipped };
 }
 
+/** Ограниченный разбор использует тот же запрет секретов и служебных файлов. */
+export function isReadableSelectedPath(relPath: string): boolean {
+  const parts = relPath.replace(/\\/g, '/').split('/');
+  const name = parts.at(-1) ?? '';
+  return (
+    parts.every((part) => !ALWAYS_IGNORED.has(part)) &&
+    !looksSecret(name) &&
+    !LOCK_FILES.has(name) &&
+    !looksEditorArtifact(name) &&
+    !BINARY_EXTENSIONS.has(extname(name).toLowerCase())
+  );
+}
+
 /** Дерево строкой — вход Архитектора на первом шаге и больше ничей. */
 export function renderTree(files: FileNode[]): string {
   type TreeNode = { children: Map<string, TreeNode>; file?: FileNode };

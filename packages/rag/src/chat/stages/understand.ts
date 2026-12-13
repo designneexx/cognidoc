@@ -1,7 +1,9 @@
+import { contextInputTokens, estimateContextTokens } from '@cognidoc/contracts';
 import type { RagConfig } from '../../config';
 import { contextCharsOf } from '../../config';
 import type { Llm } from '../../llm';
 import { account, type ChatState } from '../state';
+import { contextMessages } from './budget';
 
 /**
  * Подготовка вопроса к поиску.
@@ -21,13 +23,17 @@ const SYSTEM = [
   'Верни: что именно требуется установить или изменить, какие ограничения',
   'названы, какие части системы упомянуты. Сохрани номера пунктов, если они были.',
   'Не пересказывай вступления и общие слова. Обычный текст, без заголовков.',
+  'Сожми до 2000 знаков. Все конкретные требования сохрани; если не помещаются, явно обозначь ограничение.',
 ].join('\n');
 
-function chunksOf(question: string, size: number): string[] {
+function chunksOf(question: string, size: number, tokenLimit: number): string[] {
   const chunks: string[] = [];
 
   for (let index = 0; index < question.length; index += size) {
-    chunks.push(question.slice(index, index + size));
+    const chunk = question.slice(index, index + size);
+    if (Number.isFinite(tokenLimit) && estimateContextTokens(chunk) > tokenLimit && size > 1)
+      chunks.push(...chunksOf(chunk, Math.max(1, Math.floor(size / 2)), tokenLimit));
+    else chunks.push(chunk);
   }
 
   return chunks;
@@ -45,7 +51,10 @@ export async function reduceQuestion(params: {
   config: RagConfig;
   state: ChatState;
 }): Promise<{ ask: string; normalised: boolean }> {
-  const limit = params.config.deepQuestionChars;
+  const limit = Math.min(
+    params.config.deepQuestionChars,
+    Math.floor(contextCharsOf(params.config) / 5),
+  );
 
   if (params.question.length <= limit) {
     return { ask: params.question, normalised: false };
@@ -58,22 +67,29 @@ export async function reduceQuestion(params: {
   const size = Number.isFinite(budget)
     ? Math.max(1, Math.floor((budget - SYSTEM.length) / 2))
     : Math.max(limit, Math.floor(budget / 2));
-  const parts: string[] = [];
-
-  for (const chunk of chunksOf(params.question, size)) {
-    const messages = [
-      { role: 'system' as const, content: SYSTEM },
-      { role: 'user' as const, content: chunk },
-    ];
-
-    account(params.state, messages);
-    const summary = await params.llm.complete({
-      model: params.config.heavyModel,
-      messages,
-    });
-
-    parts.push(summary.trim());
+  let text = params.question;
+  for (let pass = 0; pass < 4; pass++) {
+    const parts: string[] = [];
+    for (const chunk of chunksOf(
+      text,
+      Math.min(size, 20_000),
+      contextInputTokens(params.config.contextTokens) / 2,
+    )) {
+      const messages = contextMessages({
+        system: SYSTEM,
+        question: chunk,
+        blocks: [],
+        config: params.config,
+      });
+      account(params.state, messages);
+      parts.push((await params.llm.complete({ model: params.config.heavyModel, messages })).trim());
+    }
+    const reduced = parts.join('\n\n---\n\n');
+    if (reduced.length <= limit) return { ask: reduced, normalised: true };
+    if (reduced.length >= text.length) break;
+    text = reduced;
   }
-
-  return { ask: parts.join('\n\n---\n\n'), normalised: true };
+  throw new Error(
+    'Не удалось сжать вопрос с сохранением требований до окна модели. Разделите его на несколько вопросов.',
+  );
 }

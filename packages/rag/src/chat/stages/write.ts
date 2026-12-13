@@ -1,12 +1,13 @@
 import type { RagConfig } from '../../config';
-import { contextCharsOf } from '../../config';
 import type { CorpusSource } from '../../corpus/load';
 import { sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
 import type { ChatMessage, Llm } from '../../llm';
-import { allocateByNeed } from '../../retrieve/budget';
+import { renderSourceExcerpt } from '../../research/excerpts';
+import { allocateByNeed, truncate } from '../../retrieve/budget';
 import type { Emit } from '../events';
 import { account, type ChatState } from '../state';
+import { contextMessages, promptQuestion } from './budget';
 import {
   GAP_CLOSE,
   GAP_OPEN,
@@ -36,7 +37,7 @@ import {
 
 const SYSTEM = [
   'Ты — Вики, помощник по этому проекту. Ты рассказываешь, как всё устроено.',
-  'Тебе дают ПЕРЕЧЕНЬ всех единиц документации, ПОДРОБНОСТИ с описаниями',
+  'Тебе дают ПЕРЕЧЕНЬ исследованных единиц документации, ПОДРОБНОСТИ с описаниями',
   'и, где есть, ИСХОДНЫЙ ТЕКСТ файлов.',
   '',
   'КАК ОТВЕЧАТЬ:',
@@ -67,33 +68,33 @@ const SYSTEM = [
   'и ответ переписан с этими строками. Фразы «тело не приведено», «содержимое',
   'не показано» бесполезны — их место занимает блок.',
   '',
-  'ФОРМАТ: каждый ответ начинай отдельной строкой «💡 Коротко: ...» — одним',
-  'предложением с главным выводом. После неё отвечай по прежним правилам:',
-  'первое предложение основного текста — прямой ответ на вопрос, без вступления.',
+  'ФОРМАТ: первое предложение — прямой ответ на вопрос, без вступления.',
+  'Резюме будет показано отдельно: не вставляй в тело блок «Коротко» или отдельную сводку.',
   'Затем — только важные пояснения, которые добавляют новую информацию; не',
   'повторяй одну мысль разными словами. Структурируй ответ списком, если так',
   'несколько важных пунктов яснее, чем абзац.',
   '',
   'Ограничения формулируй от документации, а не от собеседника:',
   '  плохо: «вы не предоставили», «в этой выборке нет», «данные не были переданы»;',
-  '  хорошо: «в документации этого проекта параметр не описан» — и только если',
+  '  хорошо: «в исследованных файлах параметр пока не найден» — и только если',
   '  его действительно нет ни в описаниях, ни в показанных исходниках.',
   'Если исходник помечен «НЕДОСТУПЕН» или «ПУСТ» — это состояние чтения, а не факт',
   'о проекте: скажи об этом прямо, но не выдавай сбой за отсутствие кода.',
-  'Чего нет в перечне единиц — того в документации не описано; так и скажи одной фразой.',
+  'Перечень ограничен текущим исследованием. По нему нельзя утверждать отсутствие кода или поведения во всём проекте.',
   'Краткое описание можно упомянуть, но опираться на него как на разобранный код нельзя.',
   '«Входящих связей не найдено» — результат разбора, а не доказательство неиспользования:',
   'публичная сущность может вызываться только внешними потребителями.',
   'Не достраивай по общим соображениям о программировании.',
   '',
-  'Обычно отвечай в 2-5 предложениях; добавляй детали, только если они нужны',
-  'для точности или обоснования. Ссылайся на источники, называя путь в обратных кавычках.',
+  'Обычно достаточно 3–7 коротких абзацев или компактного списка: ответ должен быстро читаться',
+  'и раскрывать важные условия, связи и ограничения. На простой вопрос отвечай короче;',
+  'не растягивай ответ ради объёма. Ссылайся на источники, называя путь в обратных кавычках.',
   'Отвечай по-русски, markdown-ом.',
 ].join('\n');
 
 const SHORT_SYSTEM = [
   'Ты — Вики, помощник по документации этого проекта.',
-  'Каждый ответ начинай отдельной строкой «💡 Коротко: ...» — одним предложением с главным выводом; затем соблюдай остальные правила ниже.',
+  'Резюме показывается отдельно: не вставляй в ответ блок «Коротко» или отдельную сводку.',
   'Ответь прямо на вопрос, сухо и по делу, без вступления и воды.',
   'Используй только предоставленные материалы; не додумывай отсутствующие факты.',
   'Если исходник помечен недоступным — это сбой чтения, а не отсутствие кода; скажи об этом.',
@@ -154,10 +155,16 @@ function split(budget: number): { description: number; source: number } {
   };
 }
 
-function renderUnit(page: CorpusPage, budget: number): { text: string; truncated: boolean } {
+function renderUnit(
+  page: CorpusPage,
+  budget: number,
+  question: string,
+): { text: string; truncated: boolean } {
   const raw = page.raw ?? '';
   const description = page.text;
-  const boilerplate = page.summary ? `Назначение: ${page.summary}\n` : '';
+  const boilerplate = page.summary
+    ? `Назначение: ${truncate(page.summary, Math.min(1000, Math.floor(budget / 10)))}\n`
+    : '';
   const notice = sourceNotice(page.path, page.rawState);
 
   if (!raw) {
@@ -166,12 +173,13 @@ function renderUnit(page: CorpusPage, budget: number): { text: string; truncated
     return { text: text.slice(0, budget), truncated: text.length > budget };
   }
 
-  const { description: descriptionShare, source: sourceShare } = split(budget);
+  const { description: descriptionShare, source: sourceShare } = split(
+    Math.max(0, budget - boilerplate.length - 80),
+  );
 
   const shown = description.slice(0, descriptionShare);
   const descriptionCut = description.length > descriptionShare;
-  const source =
-    raw.length <= sourceShare ? raw : `${raw.slice(0, sourceShare)}\n…[исходник обрезан]`;
+  const source = raw.length <= sourceShare ? raw : renderSourceExcerpt(raw, sourceShare, question);
 
   const text = [
     boilerplate,
@@ -183,13 +191,15 @@ function renderUnit(page: CorpusPage, budget: number): { text: string; truncated
     '```',
   ].join('\n');
 
-  return { text, truncated: descriptionCut || raw.length > sourceShare };
+  return { text: truncate(text, budget), truncated: descriptionCut || raw.length > sourceShare };
 }
 
 function renderDetails(
   pages: CorpusPage[],
   budget: number,
   config: RagConfig,
+  allSelected = false,
+  question = '',
 ): { text: string; truncated: string[]; shown: CorpusPage[] } {
   /**
    * К подробным добавляются мелкие единицы, даже если они не попали в первые
@@ -207,7 +217,7 @@ function renderDetails(
     return size > 0 && size <= SMALL_UNIT_CHARS;
   });
 
-  const detailed = [...head, ...small].slice(0, DETAILED_UNITS + SMALL_EXTRA);
+  const detailed = allSelected ? pages : [...head, ...small].slice(0, DETAILED_UNITS + SMALL_EXTRA);
   const detailedPaths = new Set(detailed.map((page) => page.path));
   const rest = pages.filter((page) => !detailedPaths.has(page.path));
 
@@ -220,28 +230,34 @@ function renderDetails(
    * немного и целиком, — остаток делится между крупными.
    */
   const needs = detailed.map((page) => (page.raw || page.text).length + DESCRIPTION_CAP);
-  const limits = allocateByNeed(needs, budget);
+  const briefs = truncate(
+    rest.map((page) => `### \`${page.path}\`\n${page.brief}`).join('\n\n'),
+    Math.floor(budget / 5),
+  );
+  const wrappers = detailed.reduce((total, page) => total + page.path.length + 20, 180);
+  const limits = allocateByNeed(needs, Math.max(0, budget - wrappers - briefs.length));
 
   const rendered = detailed.map((page, index) => ({
     path: page.path,
-    ...renderUnit(page, Math.min(limits[index] ?? 0, config.maxUnitChars)),
+    ...renderUnit(page, Math.min(limits[index] ?? 0, config.maxUnitChars), question),
   }));
 
   const details = rendered
     .map((item) => `### \`${item.path}\`\n\n${item.text}`)
     .join('\n\n---\n\n');
 
-  const briefs = rest.map((page) => `### \`${page.path}\`\n${page.brief}`).join('\n\n');
-
   return {
-    text: [
-      'ПОДРОБНОСТИ ОТОБРАННЫХ ЕДИНИЦ:',
-      '',
-      details,
-      briefs
-        ? `\n\nКРАТКО О СВЯЗАННЫХ (упоминать можно, опираться как на код нельзя):\n\n${briefs}`
-        : '',
-    ].join('\n'),
+    text: truncate(
+      [
+        'ПОДРОБНОСТИ ОТОБРАННЫХ ЕДИНИЦ:',
+        '',
+        details,
+        briefs
+          ? `\n\nКРАТКО О СВЯЗАННЫХ (упоминать можно, опираться как на код нельзя):\n\n${briefs}`
+          : '',
+      ].join('\n'),
+      budget,
+    ),
     truncated: rendered.filter((item) => item.truncated).map((item) => item.path),
     shown: detailed,
   };
@@ -298,6 +314,7 @@ async function repairOnce(params: {
   body: string;
   supplement: string;
   resolved: { text: string; paths: string[] };
+  config: RagConfig;
 }): Promise<{ body: string; gaps: CodeGap[] }> {
   params.emit({
     type: 'stage',
@@ -305,7 +322,10 @@ async function repairOnce(params: {
     note: `Дочитываю: ${params.resolved.paths.join(', ')}`,
   });
 
-  const messages = withSupplement(params.messages, params.supplement, params.body);
+  const messages = withSupplement(params.messages, params.supplement, params.body, {
+    config: params.config,
+    question: promptQuestion(params.state),
+  });
   account(params.state, messages);
 
   const draft = await params.llm.complete({ model: params.model, messages });
@@ -343,7 +363,7 @@ async function repairAnswer(params: {
     if (resolved.paths.length === 0) break;
 
     for (const path of resolved.paths) paths.add(path);
-    supplement = [supplement, resolved.text].filter(Boolean).join('\n\n');
+    supplement = [resolved.text, supplement].filter(Boolean).join('\n\n');
 
     const next = await repairOnce({
       messages: params.messages,
@@ -354,6 +374,7 @@ async function repairAnswer(params: {
       body,
       supplement,
       resolved,
+      config: params.config,
     });
 
     body = next.body;
@@ -371,25 +392,44 @@ export async function writeSingle(params: {
   history: ChatMessage[];
   llm: Llm;
   config: RagConfig;
-  mode?: 'full' | 'short';
+  mode?: 'chat' | 'reasoning' | 'full' | 'short';
+  allSelected?: boolean;
   emit: Emit;
 }): Promise<{ truncated: string[]; text: string }> {
   params.emit({ type: 'stage', stage: 'write', note: 'Пишу ответ' });
 
   params.emit({ type: 'shape', kind: 'single', why: '' });
 
-  // Быстрый бюджет — пожелание, окно модели — предел. Меньшее из двух:
-  // иначе на слабой модели перечень единиц и материал вместе не влезали.
-  // Нижнего порога в 8 000 больше нет: на окне меньше этого он сам нарушал
-  // предел, и запрос отвергался уже на входе.
-  const budget = Math.max(
-    0,
-    Math.min(params.config.fastContextChars, contextCharsOf(params.config)) -
-      params.inventory.length -
-      SYSTEM.length,
-  );
-
-  const { text, truncated } = renderDetails(params.pages, budget, params.config);
+  let truncated: string[] = [];
+  const question = promptQuestion(params.state);
+  const messages = contextMessages({
+    system: params.mode === 'short' ? SHORT_SYSTEM : SYSTEM,
+    question: `Вопрос: ${question}`,
+    history: params.history,
+    config: params.config,
+    cap: params.config.fastContextChars,
+    blocks: [
+      {
+        heading: 'ПЕРЕЧЕНЬ ИССЛЕДОВАННЫХ ЕДИНИЦ ДОКУМЕНТАЦИИ (может быть сокращён):',
+        text: params.inventory,
+      },
+      {
+        heading: 'МАТЕРИАЛ:',
+        text: params.pages.map((page) => page.raw || page.text).join('\n'),
+        render: (limit) => {
+          const material = renderDetails(
+            params.pages,
+            limit,
+            params.config,
+            params.allSelected,
+            question,
+          );
+          truncated = material.truncated;
+          return material.text;
+        },
+      },
+    ],
+  });
 
   for (const page of params.pages.slice(0, DETAILED_UNITS)) {
     params.emit({
@@ -400,22 +440,6 @@ export async function writeSingle(params: {
       source: { state: page.rawState ?? 'ok', chars: (page.raw ?? '').length },
     });
   }
-
-  const messages: ChatMessage[] = [
-    { role: 'system', content: params.mode === 'short' ? SHORT_SYSTEM : SYSTEM },
-    ...params.history,
-    {
-      role: 'user',
-      content: [
-        `Вопрос: ${params.state.question}`,
-        '',
-        'ПЕРЕЧЕНЬ ВСЕХ ЕДИНИЦ ДОКУМЕНТАЦИИ:',
-        params.inventory,
-        '',
-        text,
-      ].join('\n'),
-    },
-  ];
 
   account(params.state, messages);
 

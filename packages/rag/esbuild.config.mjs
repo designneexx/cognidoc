@@ -19,7 +19,7 @@ await esbuild.build({
   outdir: 'dist',
   outExtension: { '.js': '.cjs' },
   tsconfig: 'tsconfig.json',
-  external: ['esbuild'],
+  external: ['esbuild', '@cognidoc/core'],
   ...cjsInterop,
 });
 

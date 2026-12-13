@@ -35,6 +35,18 @@ export enum AuthorRole {
  */
 export type ModelTier = 'fast' | 'heavy';
 
+/** Режим одного прогона; не меняет доступность авторов в других сценариях. */
+export type GenerationMode = 'fast' | 'full';
+
+export const FAST_AUTHORS: readonly AuthorRole[] = [
+  AuthorRole.Architect,
+  AuthorRole.Methodologist,
+  AuthorRole.Epistemologist,
+  AuthorRole.Critic,
+  AuthorRole.Classifier,
+  AuthorRole.Writer,
+];
+
 const TIER_BY_ROLE: Record<AuthorRole, ModelTier> = {
   [AuthorRole.Engineer]: 'heavy',
   [AuthorRole.Epistemologist]: 'heavy',
@@ -88,6 +100,7 @@ function intEnv(name: string, fallback: number): number {
 }
 
 export type Config = {
+  mode: GenerationMode;
   apiKey: string;
   baseURL: string;
   models: Record<ModelTier, string>;
@@ -152,7 +165,7 @@ export type Config = {
 };
 
 export type ConfigOverrides = Partial<
-  Pick<Config, 'dryRun' | 'useCache' | 'verbose' | 'tokenBudget' | 'concurrency'>
+  Pick<Config, 'mode' | 'dryRun' | 'useCache' | 'verbose' | 'tokenBudget' | 'concurrency'>
 >;
 
 /** Настройка из конфига важнее окружения: файл проекта конкретнее машины. */
@@ -175,6 +188,7 @@ export function loadConfig(overrides: ConfigOverrides = {}, settings: CoreSettin
   const heavy = pick(settings.models?.heavy, env('LLM_MODEL_HEAVY')) ?? fast;
 
   return {
+    mode: 'full',
     apiKey: env('OPEN_AI_API_KEY') ?? env('OPENAI_API_KEY') ?? '',
     baseURL:
       pick(settings.baseURL, env('OPEN_AI_BASE_URL') ?? env('OPENAI_BASE_URL')) ??

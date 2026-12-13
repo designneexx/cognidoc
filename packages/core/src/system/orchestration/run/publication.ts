@@ -20,6 +20,7 @@ import { emitRepresentation, type EmitInput } from '../../emit/representation';
 import { endPhases, info, phase } from '../../io/logger';
 import { verifyAllClaims } from '../claimVerification';
 import type { ClaimCandidate } from '../convergence';
+import { fileFingerprint, type GenerationMetadata } from '../generation';
 import { traceBoundaries, type TracedBoundary } from './boundary';
 import type { ConductorResult, RunContext } from './context';
 import type { Enrichment } from './enrichment';
@@ -196,6 +197,7 @@ export async function publish(
   endPhases();
 
   return {
+    generation: publicationGeneration(run, structure, input),
     documentPath: emitted.documentPath,
     representationDir: emitted.rootDir,
     view: input.verification.view,
@@ -212,6 +214,7 @@ function emitInput(
   const { view, metrics } = input.verification;
 
   return {
+    generation: publicationGeneration(run, structure, input),
     being: run.being,
     topology: structure.topology,
     graph: structure.graph,
@@ -224,5 +227,29 @@ function emitInput(
     projectName: view.projectName,
     purpose: view.purpose,
     boundaries: input.verification.boundaries,
+  };
+}
+
+function publicationGeneration(
+  run: RunContext,
+  structure: ProjectStructure,
+  input: PublicationInput,
+): GenerationMetadata {
+  const completeCoverage = structure.topology.components
+    .filter((component) => component.fileIds.some((id) => !structure.fileById.get(id)?.isBinary))
+    .every((component) => input.representations.has(component.id));
+  return {
+    ...run.generation,
+    fileFingerprints: Object.fromEntries(
+      run.being.files.flatMap((file) => {
+        const loaded = run.store.load(file);
+        return loaded ? [[file.relPath, fileFingerprint(loaded.content)]] : [];
+      }),
+    ),
+    mode: run.config.mode ?? 'full',
+    complete: completeCoverage && run.failures.length === 0,
+    dryRun: run.config.dryRun,
+    customProvider:
+      !run.config.dryRun && Boolean(run.config.provider || run.ports.llm || run.ports.customLlm),
   };
 }

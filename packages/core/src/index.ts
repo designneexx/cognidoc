@@ -7,13 +7,25 @@ import { loadConfig, type ConfigOverrides } from './config';
 import type { Provider } from './llm/provider';
 import { logMessages } from './logMessages';
 import { BudgetExceededError } from './system/io/budget';
-import { configureLogger, endPhases, errorOutput, info, output, warn } from './system/io/logger';
+import {
+  configureLogger,
+  endPhases,
+  errorOutput,
+  info,
+  output,
+  warn,
+  withStderrLogger,
+} from './system/io/logger';
 import { conduct } from './system/orchestration/conductor';
+import type { ConductorResult } from './system/orchestration/conductor';
+import { withProjectGenerationLock } from './system/orchestration/generationLock';
 
 export type ParsedArgs = {
   targetDir: string;
   overrides: ConfigOverrides;
   help: boolean;
+  /** Сохраняет stdout вызывающей программы для её собственного результата. */
+  logToStderr?: boolean;
   /** Собственный провайдер; без него используется OpenAI. В режиме dry игнорируется. */
   provider?: Provider;
   /**
@@ -34,13 +46,13 @@ export type ParsedArgs = {
   ports?: CorePorts;
 };
 
-async function main(params: ParsedArgs): Promise<void> {
+async function main(params: ParsedArgs): Promise<ConductorResult> {
   const { targetDir, overrides, provider, files, ports, settings } = params;
 
   const rootDir = resolve(targetDir);
   // Каталог проверяется только для диска: внешний источник сам знает, что за
   // корнем стоит, и на файловой системе его может не быть вовсе.
-  if (!files && (!existsSync(rootDir) || !statSync(rootDir).isDirectory())) {
+  if (!files && !ports?.files && (!existsSync(rootDir) || !statSync(rootDir).isDirectory())) {
     throw new Error(`Не каталог: ${rootDir}`);
   }
 
@@ -74,7 +86,7 @@ async function main(params: ParsedArgs): Promise<void> {
     ...(configuredLlm ? { llm: configuredLlm } : {}),
     ...(configuredCustom ? { customLlm: configuredCustom } : {}),
   };
-  if (configuredLlm || configuredCustom) {
+  if (!config.dryRun && (runPorts.llm || runPorts.customLlm)) {
     // Кэш не различает провайдеров: чужой ответ нельзя выдать за свой.
     config.useCache = false;
   }
@@ -96,14 +108,29 @@ async function main(params: ParsedArgs): Promise<void> {
       completionTokens: usage.completionTokens,
     }),
   );
+  return result;
+}
+
+/** Программный запуск: ошибка остаётся ошибкой для вызывающего сервиса. */
+export async function generate(params: ParsedArgs): Promise<ConductorResult> {
+  const execute = async (): Promise<ConductorResult> => {
+    try {
+      return await main(params);
+    } catch (error) {
+      endPhases();
+      throw error;
+    }
+  };
+  const task = (): Promise<ConductorResult> =>
+    params.logToStderr ? withStderrLogger(execute) : execute();
+  if (params.files || params.ports?.files) return task();
+  return withProjectGenerationLock(resolve(params.targetDir), task);
 }
 
 export async function run(params: ParsedArgs): Promise<void> {
   try {
-    await main(params);
+    await generate(params);
   } catch (error: unknown) {
-    endPhases();
-
     // Ненулевой код обязателен. Без него npm считает прогон успешным и
     // запускает postgenerate:jsdoc, который поднимает фронт поверх
     // несуществующей документации: пользователь видит пустое приложение
@@ -122,7 +149,19 @@ export async function run(params: ParsedArgs): Promise<void> {
   }
 }
 
-export { AuthorRole, ConfigOverrides, loadConfig } from './config';
+export { AuthorRole, ConfigOverrides, FAST_AUTHORS, loadConfig } from './config';
+export type { GenerationMode } from './config';
+export type { ConductorResult } from './system/orchestration/conductor';
+export { inspectGeneration } from './system/orchestration/generation';
+export { analyseSelectedFiles, inspectSelectedFiles } from './system/orchestration/selected';
+export type {
+  SelectedFilesOptions,
+  SelectedFilesIdentity,
+  SelectedAnalysisResult,
+} from './system/orchestration/selected';
+export type { DocPage } from './system/emit/documentation';
+export type { GenerationIdentity, GenerationMetadata } from './system/orchestration/generation';
+export { withProjectGenerationLock } from './system/orchestration/generationLock';
 export { ContextWindowExceededError } from './llm/contextWindow';
 export type { CompletionRequest, CompletionResult, Provider } from './llm/provider';
 export type { Shape } from './system/io/json';

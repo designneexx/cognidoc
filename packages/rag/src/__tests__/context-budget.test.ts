@@ -37,11 +37,11 @@ describe('бюджет контекста', () => {
     const loaded = loadRagConfig({ contextTokens: 32_000 });
 
     expect(loaded.contextTokens).toBe(32_000);
-    expect(contextCharsOf(loaded)).toBe(76_800);
+    expect(contextCharsOf(loaded)).toBe(66_560);
   });
 
   it('настроенный бюджет урезается до предела окна', () => {
-    expect(contextCharsOf(config({ contextCharBudget: 1_000_000 }))).toBe(76_800);
+    expect(contextCharsOf(config({ contextCharBudget: 1_000_000 }))).toBe(66_560);
   });
 
   it('меньший настроенный бюджет остаётся в силе', () => {
@@ -50,7 +50,7 @@ describe('бюджет контекста', () => {
 
   it('большое окно позволяет больше', () => {
     expect(contextCharsOf(config({ contextTokens: 128_000, contextCharBudget: 1_000_000 }))).toBe(
-      307_200,
+      266_240,
     );
   });
 
@@ -70,20 +70,20 @@ describe('бюджет контекста', () => {
   it('маленькие окна считаются без превышения', () => {
     // Резерв — не больше половины окна, поэтому входу всегда остаётся место.
     expect(contextCharsOf(config({ contextTokens: 1_000, contextCharBudget: 1_000_000 }))).toBe(
-      1_600,
+      1_280,
     );
     expect(contextCharsOf(config({ contextTokens: 2_000, contextCharBudget: 1_000_000 }))).toBe(
-      3_200,
+      2_560,
     );
     expect(contextCharsOf(config({ contextTokens: 4_000, contextCharBudget: 1_000_000 }))).toBe(
-      6_400,
+      5_120,
     );
   });
 
   it('окно 8k даёт бюджет меньше 32k', () => {
-    // 8192 - 2048 = 6144 токена входа, 6144 * 3.2 = 19 660.8.
+    // Помимо ответа оставлен запас 820 токенов на отличия токенизатора.
     expect(contextCharsOf(config({ contextTokens: 8_192, contextCharBudget: 1_000_000 }))).toBe(
-      19_660,
+      17_036,
     );
   });
 

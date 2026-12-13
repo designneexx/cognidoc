@@ -3,6 +3,7 @@ import { extractJson } from '../../json';
 import type { Llm } from '../../llm';
 import { chatPlanSchema } from '../../schemas/chat';
 import { account, type ChatState } from '../state';
+import { contextMessages, promptQuestion } from './budget';
 
 /**
  * Разложение вопроса на поисковые запросы.
@@ -53,13 +54,14 @@ export async function decompose(params: {
   llm: Llm;
   config: RagConfig;
 }): Promise<void> {
-  const messages = [
-    { role: 'system' as const, content: SYSTEM },
-    {
-      role: 'user' as const,
-      content: [`Вопрос: ${params.state.ask}`, '', 'Оглавление:', params.catalog].join('\n'),
-    },
-  ];
+  const messages = contextMessages({
+    system: SYSTEM,
+    question: `Вопрос: ${promptQuestion(params.state)}`,
+    blocks: [
+      { heading: 'Оглавление (сокращение не означает отсутствие файлов):', text: params.catalog },
+    ],
+    config: params.config,
+  });
 
   account(params.state, messages);
 

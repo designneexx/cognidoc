@@ -2,13 +2,14 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { applyToText, resolveInside } from '@cognidoc/apply';
 import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply';
+import { estimateContextMessagesTokens } from '@cognidoc/contracts';
 import type { RagConfig } from '../config';
 import { contextCharsOf } from '../config';
 import type { CorpusSource } from '../corpus/load';
 import { readSource } from '../corpus/source';
 import type { SourceStatus } from '../corpus/types';
 import type { Llm } from '../llm';
-import { CHARS_PER_TOKEN } from '../retrieve/budget';
+import { truncate } from '../retrieve/budget';
 import { attempt, type Attempt } from './attempt';
 import { diffsOf, type FileDiff } from './diff';
 import type { PlanEmitter } from './events';
@@ -108,7 +109,14 @@ function budgetOf(params: PlanParams): number {
   // Через предел окна модели: настроенный бюджет может быть больше окна,
   // и планировщик отправлял материал, который провайдер отвергал целиком.
   // Нижнего порога в 8 000 нет: на маленьком окне он сам нарушал предел.
-  return Math.max(0, contextCharsOf(params.config) - params.inventory.length - PLAN_SYSTEM.length);
+  const available =
+    contextCharsOf(params.config) -
+    params.inventory.length -
+    PLAN_SYSTEM.length -
+    params.task.length;
+  // Половина остаётся фрагменту и пояснениям повторного запроса: общий материал
+  // сопровождает каждый фрагмент крупного файла и не должен занимать окно целиком.
+  return Math.max(0, Math.floor((available - 4000) / 2));
 }
 
 /**
@@ -124,12 +132,14 @@ function budgetOf(params: PlanParams): number {
  * за предел. Ноль означает «ответу места не осталось» — вызывающий получит
  * честный отказ до отправки, а не обрезку на середине JSON.
  */
-export function maxTokensOf(config: RagConfig, content: string): number {
+export function maxTokensOf(config: RagConfig, content: string, system = PLAN_SYSTEM): number {
   const wanted = Math.floor(config.outputCharBudget / 2.2);
-  const inputTokens = Math.ceil((content.length + PLAN_SYSTEM.length) / CHARS_PER_TOKEN);
+  const inputTokens = estimateContextMessagesTokens([{ content: system }, { content }]);
   // Ноль — окно не ограничено: потолок ответа задаёт только бюджет выхода.
   const room =
-    config.contextTokens > 0 ? config.contextTokens - inputTokens : Number.POSITIVE_INFINITY;
+    config.contextTokens > 0
+      ? config.contextTokens - Math.ceil(config.contextTokens * 0.1) - inputTokens
+      : Number.POSITIVE_INFINITY;
 
   return Math.max(0, Math.min(wanted, room));
 }
@@ -1313,7 +1323,7 @@ async function buildReport(
       {
         model: params.config.answerModel,
         json: false,
-        maxTokens: maxTokensOf(params.config, content),
+        maxTokens: maxTokensOf(params.config, content, REPORT_SYSTEM),
         messages: [
           { role: 'system', content: REPORT_SYSTEM },
           { role: 'user', content },
@@ -1354,6 +1364,12 @@ async function buildReport(
 }
 
 export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
+  // Перечень — навигация, а не редактируемый исходник. Ограничиваем его отдельно,
+  // чтобы размер репозитория не вытеснил задачу и фактические цели правки.
+  params = {
+    ...params,
+    inventory: truncate(params.inventory, Math.floor(contextCharsOf(params.config) * 0.1)),
+  };
   const selection = await chooseFiles(params);
   const loaded = await loadSelectedSources(params.projectDir, params.source, selection);
   const material = renderMaterial(loaded.source, selection, budgetOf(params), params.config);

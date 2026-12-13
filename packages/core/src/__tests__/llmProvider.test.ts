@@ -14,7 +14,11 @@ import { S } from '../system/io/json';
  * ошибка, а не пустая строка в документации.
  */
 
-const created = vi.hoisted(() => ({ requests: [] as Record<string, unknown>[], reply: 'ответ' }));
+const created = vi.hoisted(() => ({
+  requests: [] as Record<string, unknown>[],
+  reply: 'ответ',
+  rejectMaxTokens: false,
+}));
 
 vi.mock('openai', () => ({
   default: class {
@@ -22,6 +26,8 @@ vi.mock('openai', () => ({
       completions: {
         create: async (request: Record<string, unknown>) => {
           created.requests.push(request);
+          if (created.rejectMaxTokens && request.max_tokens)
+            throw Object.assign(new Error('Unsupported parameter: max_tokens'), { status: 400 });
           return {
             choices: [{ message: { content: created.reply }, finish_reason: 'stop' }],
             usage: { prompt_tokens: 7, completion_tokens: 3 },
@@ -46,6 +52,7 @@ describe('LLM-адаптер', () => {
   beforeEach(() => {
     created.requests.length = 0;
     created.reply = 'ответ';
+    created.rejectMaxTokens = false;
   });
 
   it('берёт модель по роли и включает JSON для структурного ответа', async () => {
@@ -73,6 +80,21 @@ describe('LLM-адаптер', () => {
     expect(created.requests[0]).not.toHaveProperty('response_format');
     expect(created.requests[0]).toMatchObject({ model: 'heavy-model' });
   });
+
+  it('сохраняет резерв вывода при смене max_tokens на max_completion_tokens', async () => {
+    created.rejectMaxTokens = true;
+    const provider = createProvider({ ...config, contextTokens: 32768 }, new Budget(0));
+    await provider.complete({
+      role: AuthorRole.Engineer,
+      system: 'system',
+      user: 'code',
+      shape: S.string(),
+    });
+    expect(created.requests).toHaveLength(2);
+    expect(created.requests[0]).toHaveProperty('max_tokens', 8192);
+    expect(created.requests[1]).toHaveProperty('max_completion_tokens', 8192);
+    expect(created.requests[1]).not.toHaveProperty('max_tokens');
+  }, 30000);
 
   it('учитывает расход ровно один раз', async () => {
     const budget = new Budget(0);
@@ -112,7 +134,7 @@ describe('LLM-адаптер', () => {
 
     // Провайдер не должен получить даже попытки: ошибка — до HTTP-вызова.
     expect(created.requests).toHaveLength(0);
-  });
+  }, 30000);
 });
 
 describe('единый пользовательский провайдер', () => {

@@ -61,7 +61,7 @@ describe('встроенный провайдер', () => {
   it('отправляет запрос, который влезает', async () => {
     const llm = createLlm(config());
 
-    await expect(llm.complete({ model: 'm', messages: message('м'.repeat(1_000)) })).resolves.toBe(
+    await expect(llm.complete({ model: 'm', messages: message('м'.repeat(300)) })).resolves.toBe(
       'ответ',
     );
     expect(state.requests).toHaveLength(1);

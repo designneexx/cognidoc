@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from 'react';
+
 /**
  * Документация как данные.
  *
@@ -140,7 +142,6 @@ export function sourceUrl(relPath: string, line?: number): string | undefined {
   return `vscode://file${vscodePath}${line ? `:${line}` : ''}`;
 }
 
-
 /**
  * Документация. Появляется после `loadDocumentation()`; до этого —
  * `undefined`, и интерфейс честно показывает «не создана».
@@ -148,21 +149,51 @@ export function sourceUrl(relPath: string, line?: number): string | undefined {
 export let DOC: Documentation | undefined;
 
 let loading: Promise<void> | undefined;
+let refreshing: Promise<void> | undefined;
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** Обновляет подписи и ссылки после публикации анализа по вопросу. */
+export function useDocumentation(): Documentation | undefined {
+  return useSyncExternalStore(
+    subscribe,
+    () => DOC,
+    () => DOC,
+  );
+}
 
 /**
- * Загружает документацию один раз.
+ * Загружает документацию, объединяя одновременные запросы. После ответа
+ * refresh подхватывает новое поколение; неудачный запрос можно повторить.
  *
  * Ошибка загрузки не пробрасывается: отсутствие представления — штатное
  * состояние проекта, который ещё не разбирали, а не сбой приложения.
- * Показать пустой экран из-за этого было бы хуже, чем показать обзор
- * с подписью «документация не создана».
+ * Диалог остаётся доступным, пока генерация не опубликовала результат.
  */
-export function loadDocumentation(): Promise<void> {
+export function loadDocumentation(refresh = false): Promise<void> {
+  if (loading) {
+    if (!refresh) return loading;
+    // Запрос, начатый до публикации, может вернуть старое поколение.
+    refreshing ??= loading
+      .then(() => loadDocumentation(true))
+      .finally(() => {
+        refreshing = undefined;
+      });
+    return refreshing;
+  }
+  if (!refresh && DOC) return Promise.resolve();
   loading ??= (async () => {
     try {
       const response = await fetch(DOCUMENTATION_URL);
       if (!response.ok) return;
 
+      const doc = (await response.json()) as Documentation;
       const sourceRoot = response.headers.get('X-Source-Root');
       if (sourceRoot) {
         try {
@@ -172,11 +203,14 @@ export function loadDocumentation(): Promise<void> {
         }
       }
 
-      DOC = (await response.json()) as Documentation;
+      DOC = doc;
+      for (const listener of listeners) listener();
     } catch {
       // Сервис или база недоступны: интерфейс остаётся в состоянии «не создана».
     }
-  })();
+  })().finally(() => {
+    loading = undefined;
+  });
 
   return loading;
 }

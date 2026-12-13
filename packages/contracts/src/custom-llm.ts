@@ -21,6 +21,7 @@ export type CustomLlmMessage = {
 };
 
 export type CustomLlmRequest = {
+  signal?: AbortSignal;
   /** Готовый текст запроса: все сообщения через пустую строку. */
   text: string;
   /** Те же данные по ролям: системная установка, история, вопрос. */

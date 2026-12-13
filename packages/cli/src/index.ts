@@ -10,17 +10,17 @@ async function main(): Promise<void> {
       // Создаём RAG-порты, если база настроена — в окружении или в конфиге.
       const ragPorts = await createRagPorts(args.targetDir, args.settings?.rag ?? {});
 
-      await run({
-        targetDir: args.targetDir,
-        overrides: args.overrides,
-        help: args.help,
-        ports: ragPorts?.ports,
-        ...(args.settings?.core ? { settings: args.settings.core } : {}),
-      });
-
-      // После генерации закрываем соединение с базой
-      if (ragPorts) {
-        await ragPorts.index.close();
+      try {
+        await run({
+          targetDir: args.targetDir,
+          overrides: args.overrides,
+          help: args.help,
+          ports: ragPorts?.ports,
+          ...(args.settings?.core ? { settings: args.settings.core } : {}),
+        });
+      } finally {
+        // Ошибка генерации тоже должна освобождать пул соединений.
+        await ragPorts?.index.close();
       }
     },
     edit: runEdit,

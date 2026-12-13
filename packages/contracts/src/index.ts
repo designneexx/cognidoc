@@ -1,6 +1,12 @@
 // Расширения обязательны: в опубликованных декларациях путь без `.js`
 // не разрешится у потребителя с `moduleResolution: NodeNext`.
 export type { CachedResponse, ResponseCache } from './cache.js';
+export {
+  contextInputTokens,
+  contextReserveTokens,
+  estimateContextMessagesTokens,
+  estimateContextTokens,
+} from './context-window.js';
 export type {
   ChatMessage,
   ChatProvider,

@@ -20,6 +20,7 @@ export type ChatMessage = {
 };
 
 export type ChatRequest = {
+  signal?: AbortSignal;
   model: string;
   messages: ChatMessage[];
   /** Просить ответ объектом JSON. Провайдер волен проигнорировать. */

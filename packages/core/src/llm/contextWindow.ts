@@ -1,4 +1,4 @@
-import { estimateTokens } from '../system/io/budget';
+import { contextInputTokens, estimateContextMessagesTokens } from '@cognidoc/contracts';
 
 /**
  * Бюджет одного запроса к модели.
@@ -7,8 +7,8 @@ import { estimateTokens } from '../system/io/budget';
  * отвергает целиком, и ответа не будет вовсе. Поэтому до отправки считается
  * весь вход (system + user) и резервируется место под ответ.
  *
- * Оценка консервативная: 3 символа на токен, как в `estimateTokens`. Точный
- * токенизатор здесь недоступен, а промах наружу дороже промаха внутрь.
+ * Общий счётчик использует токенизаторы cl100k/o200k и запас для других
+ * семейств моделей; статистическая оценка расхода прогона от этого отделена.
  */
 
 const MIN_RESERVE_TOKENS = 2_000;
@@ -55,10 +55,13 @@ export function assertFitsWindow(request: WindowRequest): void {
   const { contextTokens } = request;
   if (!Number.isFinite(contextTokens) || contextTokens <= 0) return;
 
-  const input = estimateTokens(request.system) + estimateTokens(request.user);
+  const input = estimateContextMessagesTokens([
+    { content: request.system },
+    { content: request.user },
+  ]);
   const reserve = reserveFor(contextTokens);
 
-  if (input + reserve <= contextTokens) return;
+  if (input <= contextInputTokens(contextTokens)) return;
 
   throw new ContextWindowExceededError(explainOverflow(request, input, reserve));
 }
@@ -69,7 +72,7 @@ function explainOverflow(request: WindowRequest, input: number, reserve: number)
 
   return (
     `${where}запрос не влезает в окно модели${model}: ~${input} токенов входа, ` +
-    `резерв на ответ ${reserve}, окно ${request.contextTokens}. Запрос не отправлен. ` +
+    `резерв на ответ ${reserve}, запас токенизации ${Math.ceil(request.contextTokens * 0.1)}, окно ${request.contextTokens}. Запрос не отправлен. ` +
     `Уменьшите COGNIDOC_MAX_FILE_CHARS или COGNIDOC_CHUNK_CHARS либо поднимите ` +
     `COGNIDOC_CONTEXT_TOKENS, если модель поддерживает больше.`
   );

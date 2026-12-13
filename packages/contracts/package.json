@@ -31,5 +31,8 @@
     "tsc": "tsc",
     "yalc:publish": "yalc publish",
     "yalc:push": "yalc push"
+  },
+  "dependencies": {
+    "js-tiktoken": "^1.0.21"
   }
 }

@@ -1,0 +1,454 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createResearchControl, controlledLlm } from '../chat/control';
+import type { ChatEvent } from '../chat/events';
+import { loadRagConfig } from '../config';
+import type { RawPage } from '../corpus/types';
+import { createMemoryResearchStore } from '../index-store/research-store';
+import type { CompleteParams, Llm } from '../llm';
+import { createExplorer } from '../research/explore';
+import { createQuestionGuidance } from '../research/questions';
+
+const core = vi.hoisted(() => ({ analyse: vi.fn(), inspect: vi.fn() }));
+vi.mock('@cognidoc/core', () => ({
+  analyseSelectedFiles: core.analyse,
+  inspectSelectedFiles: core.inspect,
+}));
+const roots: string[] = [];
+const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
+const page = (path: string): RawPage => ({
+  relPath: path,
+  title: path,
+  purpose: 'Проверенный разбор',
+  nodes: [],
+});
+const decision = (input: Record<string, unknown>) =>
+  JSON.stringify({
+    read: [],
+    analyse: [],
+    list: [],
+    queries: [],
+    findings: [],
+    enough: false,
+    ...input,
+  });
+const config = loadRagConfig({ models: { router: 'test', answer: 'test', heavy: 'test' } });
+
+function llm(replies: Record<string, unknown>[]): Llm & { prompts: string[] } {
+  const prompts: string[] = [];
+  return {
+    prompts,
+    complete: vi.fn(async (params: CompleteParams) => {
+      prompts.push(params.messages.map((message) => message.content).join('\n'));
+      const reply = replies.shift();
+      if (!reply) throw new Error('Unexpected planning round');
+      return decision(reply);
+    }),
+    completeFull: vi.fn(),
+    stream: vi.fn(),
+  };
+}
+async function fixture(files: Record<string, string>) {
+  const rootDir = await mkdtemp(join(tmpdir(), 'adaptive-research-'));
+  roots.push(rootDir);
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(join(rootDir, path, '..'), { recursive: true });
+    await writeFile(join(rootDir, path), text);
+  }
+  const store = createMemoryResearchStore();
+  const events: ChatEvent[] = [];
+  const control = createResearchControl();
+  const options = { rootDir, store, settings: {} };
+  const run = async (model: Llm, question = 'Как устроен код?') =>
+    createExplorer(options)({
+      question,
+      llm: controlledLlm(model, control),
+      config,
+      control,
+      emit: (event) => events.push(event),
+    });
+  return { rootDir, store, events, control, options, run };
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  core.inspect.mockImplementation(async ({ rootDir, paths, contextPaths = [] }) => {
+    if (!paths.length) throw new Error('At least one selected file is required');
+    return {
+      fingerprints: Object.fromEntries(
+        await Promise.all(
+          [...paths, ...contextPaths].map(async (path: string) => [
+            path,
+            digest(await readFile(join(rootDir, path), 'utf8')),
+          ]),
+        ),
+      ),
+      configFingerprint: 'cfg',
+      rulesVersion: 'rules',
+    };
+  });
+  core.analyse.mockImplementation(async (params) => ({
+    ...(await core.inspect(params)),
+    pages: Object.fromEntries(params.paths.map((path: string) => [path, page(path)])),
+    complete: true,
+    failures: [],
+    usage: {},
+  }));
+});
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+describe('adaptive file research', () => {
+  it('первый шаг только с декомпозицией вопросов продолжается выбором материалов', async () => {
+    const f = await fixture({ 'a.ts': 'A' });
+    const model = llm([{ questions: ['Что делает a?'] }, { read: ['a.ts'] }, { enough: true }]);
+    const result = await f.run(model);
+    expect(result.paths).toEqual(['a.ts']);
+    expect(model.complete).toHaveBeenCalledTimes(3);
+    expect(result.limitation).toBeUndefined();
+  });
+  it('честно обозначает неисследованный фокус, полученный на последнем шаге', async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 11 }, (_, index) => [`part-${index}.ts`, `part ${index}`]),
+    );
+    const f = await fixture(files);
+    const guidance = createQuestionGuidance((event) => f.events.push(event));
+    const model = llm([
+      ...Object.keys(files).map((path, index) => ({
+        read: [path],
+        ...(index === 0 ? { questions: ['Исходный', 'Новый'] } : {}),
+      })),
+      { enough: true },
+    ]);
+    const complete = model.complete;
+    let calls = 0;
+    model.complete = async (params) => {
+      const value = await complete(params);
+      if (++calls === 12) guidance.focus(['q2'], 'Новая цель');
+      return value;
+    };
+    const result = await createExplorer(f.options)({
+      question: 'Исходный',
+      llm: controlledLlm(model, f.control),
+      config,
+      control: f.control,
+      guidance,
+      emit: (event) => f.events.push(event),
+    });
+    expect(result.limitation).toContain('Новый фокус получен');
+    expect(guidance.snapshot().accepting).toBe(false);
+    expect(calls).toBe(12);
+  });
+  it('публикует вопросы до первого чтения и применяет выбор к следующему шагу без старых действий', async () => {
+    const f = await fixture({ 'a.ts': 'A', 'b.ts': 'B' });
+    let selected = false;
+    const emit = (event: ChatEvent): void => {
+      f.events.push(event);
+      if (event.type === 'research-questions' && event.items.length && !selected) {
+        selected = true;
+        expect(f.events.some((item) => item.type === 'reading')).toBe(false);
+        guidance.focus(['q2'], 'Только второй пункт');
+      }
+    };
+    const guidance = createQuestionGuidance(emit);
+    const model = llm([
+      { questions: ['Первый пункт', 'Второй пункт'], read: ['a.ts'] },
+      { read: ['b.ts'] },
+      { enough: true },
+    ]);
+    const result = await createExplorer(f.options)({
+      question: 'Оба пункта',
+      llm: controlledLlm(model, f.control),
+      config,
+      control: f.control,
+      guidance,
+      emit,
+    });
+    expect(result.paths).toEqual(['b.ts']);
+    expect(model.prompts[1]).toContain('Только второй пункт');
+    expect(model.prompts[1]).toContain('"selectedIds":["q2"]');
+    expect(guidance.snapshot().accepting).toBe(false);
+  });
+
+  it('изменение фокуса пока модель отвечает отменяет устаревшее enough', async () => {
+    const f = await fixture({ 'a.ts': 'A', 'b.ts': 'B' });
+    const guidance = createQuestionGuidance((event) => f.events.push(event));
+    const replies = [
+      { questions: ['Первый', 'Второй'], read: ['a.ts'] },
+      { enough: true },
+      { read: ['b.ts'] },
+      { enough: true, resolvedQuestions: [{ id: 'q2', sources: ['b.ts'] }] },
+    ];
+    const model = llm(replies);
+    const complete = model.complete;
+    let calls = 0;
+    model.complete = async (params) => {
+      const value = await complete(params);
+      if (++calls === 2) guidance.focus(['q2'], 'Уточни второй');
+      return value;
+    };
+    const result = await createExplorer(f.options)({
+      question: 'Оба',
+      llm: controlledLlm(model, f.control),
+      config,
+      control: f.control,
+      guidance,
+      emit: (event) => f.events.push(event),
+    });
+    expect(result.paths).toEqual(['a.ts', 'b.ts']);
+    expect(calls).toBe(4);
+    expect(guidance.snapshot().items).toEqual([
+      { id: 'q1', text: 'Первый', status: 'open' },
+      { id: 'q2', text: 'Второй', status: 'resolved' },
+    ]);
+  });
+  it('emits a source link once and does not repeat unrelated graph edges on subsequent sources or findings', async () => {
+    const f = await fixture({
+      'index.ts': 'import { cli } from "./cli";',
+      'cli.ts': 'export const cli = 1;',
+      'config.ts': 'export default {};',
+    });
+    core.analyse.mockImplementationOnce(async (params) => ({
+      ...(await core.inspect(params)),
+      complete: true,
+      failures: [],
+      usage: {},
+      pages: {
+        'index.ts': { ...page('index.ts'), dependsOn: [{ relPath: 'cli.ts', purpose: 'CLI' }] },
+      },
+    }));
+    await f.run(llm([{ analyse: ['index.ts'] }, { enough: true }]));
+    f.events.length = 0;
+    await f.run(
+      llm([
+        { read: ['index.ts', 'cli.ts', 'config.ts'] },
+        {
+          enough: true,
+          findings: [{ text: 'Точка входа подключает CLI.', sources: ['index.ts', 'cli.ts'] }],
+        },
+      ]),
+    );
+    const events = f.events.filter((event) => event.type === 'research');
+    expect(events.filter((event) => event.kind === 'source')).toHaveLength(3);
+    expect(events.flatMap((event) => event.edges)).toEqual([
+      { from: 'index.ts', to: 'cli.ts', reason: 'Зависимость в разобранном исходнике' },
+    ]);
+    expect(
+      events
+        .filter((event) => event.kind === 'source')
+        .every((event) => event.paths.every((path) => !event.note.includes(path))),
+    ).toBe(true);
+    expect(events.find((event) => event.kind === 'finding')?.edges).toEqual([]);
+  });
+
+  it('answers a package question using only manifests, without a full or targeted code analysis', async () => {
+    const f = await fixture({
+      'package.json': '{"name":"root","workspaces":["packages/*"]}',
+      'packages/core/package.json': '{"name":"core","description":"Анализ кода"}',
+      'packages/core/expensive.ts': 'export const unrelated = true;',
+    });
+    const model = llm([
+      { read: ['package.json'], list: ['packages'] },
+      { list: ['packages/core/'] },
+      { read: ['packages/core/package.json'] },
+      {
+        enough: true,
+        findings: [{ text: 'Core анализирует код.', sources: ['packages/core/package.json'] }],
+      },
+    ]);
+    const result = await f.run(model, 'Какие пакеты есть и для чего они служат?');
+    expect(result.paths).toEqual(['package.json', 'packages/core/package.json']);
+    expect(core.analyse).not.toHaveBeenCalled();
+    expect(await f.store.getFile('packages/core/expensive.ts')).toBeUndefined();
+    expect(f.events).toContainEqual(
+      expect.objectContaining({ type: 'research', note: 'Core анализирует код.' }),
+    );
+  });
+
+  it('expands to a second file only after inspecting the first and preserves its source text', async () => {
+    const f = await fixture({
+      'a.ts': 'import { b } from "./b"; export const a = b();',
+      'b.ts': 'export const b = () => 42;',
+    });
+    const model = llm([{ read: ['a.ts'] }, { analyse: ['b.ts'] }, { enough: true }]);
+    const result = await f.run(model);
+    expect(model.prompts[1]).toContain('export const a = b()');
+    expect(core.analyse).toHaveBeenCalledWith(
+      expect.objectContaining({ paths: ['b.ts'], contextPaths: ['a.ts'] }),
+    );
+    expect(result.source.slice('b.ts', 1, 1)).toContain('42');
+    expect(result.source.lines('unread.ts')).toEqual([]);
+  });
+
+  it('reuses documentation across questions and server instances; changed context invalidates it', async () => {
+    const f = await fixture({ 'a.ts': 'export const a = 1;', 'b.ts': 'export const b = a;' });
+    const steps = () => [{ read: ['a.ts'] }, { analyse: ['b.ts'] }, { enough: true }];
+    await f.run(llm(steps()));
+    await f.run(llm(steps()));
+    expect(core.analyse).toHaveBeenCalledTimes(1);
+    await writeFile(join(f.rootDir, 'a.ts'), 'export const a = 2;');
+    await f.run(llm(steps()));
+    expect(core.analyse).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not persist a failed file analysis as ready', async () => {
+    const f = await fixture({ 'a.ts': 'export const a = 1;' });
+    core.analyse.mockResolvedValueOnce({
+      pages: { 'a.ts': page('a.ts') },
+      complete: false,
+      failures: ['critic failed'],
+    });
+    await expect(f.run(llm([{ analyse: ['a.ts'] }]))).rejects.toThrow(
+      'Не удалось получить исходники',
+    );
+    expect(await f.store.getFile('a.ts')).toBeUndefined();
+    await f.run(llm([{ analyse: ['a.ts'] }, { enough: true }]));
+    expect(core.analyse).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects paths outside the project and ungrounded progressive findings', async () => {
+    const f = await fixture({ 'package.json': '{"name":"fixture"}' });
+    const model = llm([
+      {
+        read: ['package.json', '../secret'],
+        findings: [{ text: 'invented', sources: ['secret'] }],
+      },
+      { enough: true },
+    ]);
+    const result = await f.run(model);
+    expect(result.paths).toEqual(['package.json']);
+    expect(f.events.some((event) => event.type === 'research' && event.note === 'invented')).toBe(
+      false,
+    );
+  });
+
+  it('stopping interrupts the active core call, schedules no next call and writes no unfinished document', async () => {
+    const f = await fixture({ 'a.ts': 'export const a = 1;' });
+    let active: AbortSignal | undefined;
+    core.analyse.mockImplementation(
+      ({ signal }) =>
+        new Promise((_resolve, reject) => {
+          active = signal;
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    );
+    const model = llm([{ analyse: ['a.ts'] }, { enough: true }]);
+    const pending = f.run(model);
+    const rejection = expect(pending).rejects.toThrow('Исследование остановлено');
+    await vi.waitFor(() => expect(active).toBeDefined());
+    f.control.stop();
+    await rejection;
+    expect(active?.aborted).toBe(true);
+    expect(model.complete).toHaveBeenCalledTimes(1);
+    expect(await f.store.getFile('a.ts')).toBeUndefined();
+  });
+
+  it('a refinement continues with previous files, and can select additional implementations', async () => {
+    const f = await fixture({ 'a.ts': 'export const a = 1;', 'b.ts': 'export const b = 2;' });
+    await f.run(llm([{ analyse: ['a.ts'] }, { enough: true }]));
+    const parent = {
+      id: 'id',
+      token: 'token',
+      question: 'Как устроен код?',
+      state: 'completed' as const,
+      answer: 'Ответ',
+      createdAt: '',
+      updatedAt: '',
+      trace: [{ paths: ['a.ts'] }],
+    };
+    const model = llm([{ questions: ['Уточни роль b'] }, { analyse: ['b.ts'] }, { enough: true }]);
+    const result = await createExplorer(f.options)({
+      question: 'Уточни роль b',
+      llm: controlledLlm(model, f.control),
+      config,
+      control: f.control,
+      emit: (event) => f.events.push(event),
+      parent,
+    });
+    expect(result.paths).toEqual(['a.ts', 'b.ts']);
+    expect(model.prompts[1]).toContain('a.ts (analysis)');
+    expect(core.analyse).toHaveBeenCalledTimes(2);
+  });
+
+  it('a refinement can read new files after its parent reached the file budget', async () => {
+    const inherited = Array.from({ length: 60 }, (_, index) => `part-${index}.ts`);
+    const f = await fixture(
+      Object.fromEntries([...inherited, 'new.ts'].map((path) => [path, `// ${path}`])),
+    );
+    const parent = {
+      id: 'id',
+      token: 'token',
+      question: 'Разбери код',
+      state: 'completed' as const,
+      answer: 'Не всё исследовано',
+      createdAt: '',
+      updatedAt: '',
+      trace: [{ paths: inherited }],
+    };
+    const model = llm([
+      { questions: ['Продолжи исследование'] },
+      { read: ['new.ts'] },
+      { enough: true },
+    ]);
+    const result = await createExplorer(f.options)({
+      question: 'Продолжи исследование',
+      llm: controlledLlm(model, f.control),
+      config,
+      control: f.control,
+      emit: (event) => f.events.push(event),
+      parent,
+    });
+    expect(result.paths).toHaveLength(61);
+    expect(result.source.lines('new.ts')).toEqual(['// new.ts']);
+    expect(result.limitation).toBeUndefined();
+  });
+
+  it('still discovers known paths when the semantic index is unavailable', async () => {
+    const f = await fixture({ 'handler.ts': 'export const handler = 42;' });
+    const model = llm([{ queries: ['handler'] }, { read: ['handler.ts'] }, { enough: true }]);
+    const search = vi.fn().mockRejectedValue(new Error('Index unavailable'));
+    const result = await createExplorer({ ...f.options, search })({
+      question: 'Как работает handler?',
+      llm: controlledLlm(model, f.control),
+      config,
+      control: f.control,
+      emit: (event) => f.events.push(event),
+    });
+    expect(model.prompts[1]).toContain('НАЙДЕННЫЕ ПУТИ:\nhandler.ts');
+    expect(result.paths).toEqual(['handler.ts']);
+  });
+
+  it('keeps every analysis action and lets the model select an earlier context file', async () => {
+    const paths = Array.from({ length: 12 }, (_, index) => `part-${index}.ts`);
+    const f = await fixture(
+      Object.fromEntries([...paths, 'target.ts'].map((path) => [path, `// ${path}`])),
+    );
+    const model = llm([
+      { read: paths, analyse: ['target.ts'], contexts: { 'target.ts': ['part-0.ts'] } },
+      { enough: true },
+    ]);
+    const result = await f.run(model);
+    expect(result.paths).toHaveLength(13);
+    expect(core.analyse).toHaveBeenCalledWith(
+      expect.objectContaining({ paths: ['target.ts'], contextPaths: ['part-0.ts'] }),
+    );
+    expect(result.limitation).toBeUndefined();
+  });
+
+  it('reads all context requested in a step before analysing its first file', async () => {
+    const f = await fixture({ 'a.ts': 'export const a = b;', 'b.ts': 'export const b = 42;' });
+    await f.run(
+      llm([
+        { read: ['a.ts', 'b.ts'], analyse: ['a.ts'], contexts: { 'a.ts': ['b.ts'] } },
+        { enough: true },
+      ]),
+    );
+    expect(core.analyse).toHaveBeenCalledOnce();
+    expect(core.analyse).toHaveBeenCalledWith(
+      expect.objectContaining({ paths: ['a.ts'], contextPaths: ['b.ts'] }),
+    );
+  });
+});

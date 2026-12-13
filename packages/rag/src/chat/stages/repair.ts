@@ -1,5 +1,7 @@
+import type { RagConfig } from '../../config';
 import type { CorpusSource } from '../../corpus/load';
 import type { ChatMessage } from '../../llm';
+import { contextMessages } from './budget';
 
 /**
  * Запрос на недостающий код, заявленный разделом.
@@ -94,11 +96,31 @@ export function withSupplement(
   messages: ChatMessage[],
   supplement: string,
   draft: string,
+  options?: { config: RagConfig; question: string },
 ): ChatMessage[] {
   if (!supplement && !draft) return messages;
 
   const last = messages[messages.length - 1];
   if (!last) return messages;
+
+  if (options)
+    return contextMessages({
+      system: messages
+        .filter((message) => message.role === 'system')
+        .map((message) => message.content)
+        .join('\n'),
+      question: `ВОПРОС: ${options.question}`,
+      config: options.config,
+      history: messages.slice(1, -1),
+      blocks: [
+        {
+          heading: 'ПРЕЖНИЙ МАТЕРИАЛ (сокращение не означает отсутствие кода):',
+          text: last.content,
+        },
+        { heading: 'ДОПОЛНИТЕЛЬНО ПРОЧИТАНО:', text: supplement },
+        { heading: 'ЧЕРНОВИК ОТВЕТА (перепиши целиком, дополнив недостающее):', text: draft },
+      ],
+    });
 
   const extra = [
     supplement,

@@ -62,6 +62,7 @@ export async function synthesizeCapabilities(
   );
 
   const roots = successes(results);
+  if (roots.length !== results.length) run.failures.push('synthesist: сбой этапа');
   info(`корней синтеза: ${roots.length}`);
   run.artifacts.write('07-synthesis', roots);
   return roots;

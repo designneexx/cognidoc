@@ -1,14 +1,18 @@
-import { Link } from 'react-router-dom';
 import type { FileDiff, FileReport, PlanResult, PlanStep } from '../ask/api';
+import type { ChatMode, RunCredentials } from '../ask/chat';
 import { fileLabel, toneOf } from '../ask/fileStatus';
 import type { ChatTurn, PlanDraft } from '../ask/turn';
-import { findPage, routeOf } from '../docs/doc';
+import { findPage } from '../docs/doc';
+import { AnswerActions } from './AnswerActions';
 import { AnswerSections } from './AnswerSections';
 import { CallTraceGraph } from './CallTraceGraph';
 import { DiffView } from './DiffView';
 import { MarkdownView } from './MarkdownView';
 import { PipelineGraph } from './PipelineGraph';
 import { ProcessPanel } from './ProcessPanel';
+import { ResearchProgress } from './ResearchProgress';
+import { ResearchQuestions } from './ResearchQuestions';
+import { SourceLink } from './SourceLink';
 
 /**
  * Представления диалога: реплика, источники, план, заставка.
@@ -19,22 +23,28 @@ import { ProcessPanel } from './ProcessPanel';
  */
 
 /**
- * Режимов два, а не три: разбор больше не отдельный экран, он подключается
- * сам, когда ответ не влезает в один вызов. Осталось то, что действительно
- * требует другого инструмента, — планировщик правок.
+ * Обычный чат используется по умолчанию; «Рассуждения» явно включают ответ
+ * по разделам. Короткий ответ остаётся отдельной настройкой разговора,
+ * а планировщик правок использует свой поток и свою историю.
  */
-export type Mode = 'ask' | 'plan' | 'askShort';
+export type Mode = 'ask' | 'reasoning' | 'plan' | 'askShort';
+
+export function chatModeOf(mode: Exclude<Mode, 'plan'>): ChatMode {
+  return mode === 'askShort' ? 'short' : mode === 'reasoning' ? 'reasoning' : 'chat';
+}
 
 export type AskExamples = readonly string[];
 
 export const MODE_LABELS: Record<Mode, string> = {
   ask: 'Спроси Вики',
+  reasoning: 'Рассуждения',
   plan: 'Планировщик правок',
   askShort: 'Спроси Вики (коротко)',
 };
 
 export const MODE_PLACEHOLDERS: Record<Mode, string> = {
   ask: 'Вопрос о проекте',
+  reasoning: 'Вопрос для подробного исследования',
   plan: 'Задача для планировщика',
   askShort: 'Спроси Вики (коротко)',
 };
@@ -54,9 +64,9 @@ export function Sources({ paths }: { paths: readonly string[] }) {
   return (
     <p className="ask__sources">
       {readable.map((path) => (
-        <Link key={path} to={routeOf(path)} className="ask__source" title={path}>
+        <SourceLink key={path} path={path} className="ask__source" title={path}>
           {findPage(path)?.name ?? path}
-        </Link>
+        </SourceLink>
       ))}
     </p>
   );
@@ -360,16 +370,50 @@ export function Bubble({
   message,
   processOpen,
   onToggleProcess,
+  actionsDisabled = false,
+  onRefine,
+  onFocusRefine,
 }: {
   message: ChatTurn;
   processOpen: boolean;
   onToggleProcess: () => void;
+  actionsDisabled?: boolean;
+  onRefine?: (question: string, parent: RunCredentials) => void;
+  onFocusRefine?: (question: string, parent: RunCredentials) => void;
 }) {
   const streaming = message.streaming === true && message.process?.working === true;
   const hasSections = (message.sections?.length ?? 0) > 0;
 
   return (
     <div className={`ask__turn ask__turn--${message.role}`}>
+      {message.questions ? (
+        <ResearchQuestions
+          board={message.questions}
+          run={message.run}
+          onRefine={onFocusRefine ?? onRefine}
+        />
+      ) : null}
+      {message.run?.state === 'paused' ? (
+        <p className="ask__run-status" role="status">
+          Исследование на паузе. Продолжение сохранит найденный контекст.
+        </p>
+      ) : null}
+      {message.run?.state === 'cancelled' ? (
+        <p className="ask__run-status" role="status">
+          Исследование остановлено. Ниже сохранён частичный результат.
+        </p>
+      ) : null}
+      {message.error ? (
+        <p className="ask__run-error" role="alert">
+          {message.error}
+        </p>
+      ) : null}
+      {message.summary ? (
+        <div className="answer__overview">
+          <div className="answer__overview-title">Кратко</div>
+          <MarkdownView markdown={message.summary} />
+        </div>
+      ) : null}
       {message.process ? (
         <ProcessPanel value={message.process} open={processOpen} onToggle={onToggleProcess} />
       ) : null}
@@ -396,8 +440,8 @@ export function Bubble({
       {hasSections ? (
         <AnswerSections
           sections={message.sections ?? []}
-          summary={message.summary}
           streaming={streaming}
+          showSummary={!message.summary}
         />
       ) : message.content ? (
         <div className={streaming ? 'ask__streaming' : undefined}>
@@ -405,9 +449,14 @@ export function Bubble({
         </div>
       ) : null}
 
+      <ResearchProgress findings={message.research ?? []} />
+
       {message.planDraft ? <PlanDraftView draft={message.planDraft} /> : null}
       {message.plan ? <PlanView plan={message.plan} /> : null}
       <Sources paths={message.sources ?? []} />
+      {message.run?.state === 'completed' && onRefine ? (
+        <AnswerActions run={message.run} disabled={actionsDisabled} onRefine={onRefine} />
+      ) : null}
     </div>
   );
 }
@@ -432,9 +481,8 @@ export function Intro({
   return (
     <div className="ask__intro">
       <p>
-        Вики отвечает только по сгенерированному представлению проекта и ссылается на страницы. Если
-        материала не хватит, он скажет, чего именно, и поищет ещё раз. Длинный ответ разбивается на
-        разделы сам — переключать режим не нужно.
+        Вики исследует исходники и готовую документацию, показывает найденные материалы и постепенно
+        формирует ответ. Исследование можно приостановить, продолжить или остановить.
       </p>
       <ul className="ask__examples">
         {examples.map((example) => (

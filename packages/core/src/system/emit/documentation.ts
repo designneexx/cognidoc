@@ -9,6 +9,7 @@ import type {
   SynthesisNode,
 } from '../../types';
 import type { ClaimMetrics } from '../claims';
+import type { GenerationMetadata } from '../orchestration/generation';
 import type { TracedBoundary } from '../orchestration/run/boundary';
 import { nodeKey } from './capabilities';
 import { buildCategories, rootCategories, type CategoryNode, type DocCategory } from './categories';
@@ -124,6 +125,7 @@ export type DocPage = {
 export type { DocCategory } from './categories';
 
 export type Documentation = {
+  generation?: GenerationMetadata;
   project: string;
   purpose: string;
   generatedAt: string;
@@ -145,6 +147,7 @@ export type Documentation = {
 };
 
 export type DocumentationInput = {
+  generation?: GenerationMetadata;
   documented: FileNode[];
   graph: DependencyGraph;
   /** Словарь возможностей: он задаёт категории и признак объединения. */
@@ -217,6 +220,7 @@ export function buildDocumentation(input: DocumentationInput): Documentation {
     .sort((left, right) => left.layer - right.layer || left.relPath.localeCompare(right.relPath));
 
   return {
+    ...(input.generation ? { generation: input.generation } : {}),
     project: input.projectName,
     purpose: input.purpose,
     generatedAt: new Date().toISOString(),

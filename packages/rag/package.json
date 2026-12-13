@@ -31,6 +31,7 @@
     "yalc:push": "yalc push"
   },
   "dependencies": {
+    "@cognidoc/core": "^0.1.0",
     "@cognidoc/apply": "^0.1.0",
     "@cognidoc/config": "^0.1.0",
     "@llamaindex/openai": "^0.4.20",

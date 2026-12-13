@@ -8,8 +8,10 @@
     "build": "node esbuild.config.mjs",
     "dev": "npm run build -- --watch",
     "start": "node dist/index.js generate --dir C:\\Users\\designexx\\Desktop\\first_project",
-    "pregenerate:jsdoc": "npm run build",
-    "generate:jsdoc": "npx --no -- philosophy-doc-gen generate --dir C:\\Users\\designexx\\Desktop\\js-doc-generator",
+    "pregenerate:jsdoc": "npm run build && npm run build --prefix ../config && npm run build --prefix ../apply && npm run build --prefix ../rag && npm run build --prefix ../cli",
+    "generate:jsdoc": "cognidoc-gen generate --dir ../.. --mode fast",
+    "pregenerate:jsdoc:full": "npm run pregenerate:jsdoc",
+    "generate:jsdoc:full": "cognidoc-gen generate --dir ../.. --mode full",
     "dry": "npm run build && node dist/main.js generate --dir . --dry",
     "tsc": "tsc",
     "yalc:publish": "yalc publish",
@@ -34,6 +36,7 @@
     "@cognidoc/contracts": "^0.1.0",
     "jsonrepair": "^3.15.0",
     "openai": "^7.4.0",
+    "proper-lockfile": "^4.1.2",
     "tree-sitter": "^0.25.1",
     "tree-sitter-c-sharp": "^0.24.0",
     "tree-sitter-cpp": "^0.23.4",
@@ -49,6 +52,7 @@
     "winston": "^3.17.0"
   },
   "devDependencies": {
+    "@types/proper-lockfile": "^4.1.4",
     "tsc-alias": "^1.9.1",
     "yalc": "^1.0.0-pre.53"
   }

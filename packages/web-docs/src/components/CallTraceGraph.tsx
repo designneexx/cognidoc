@@ -10,10 +10,9 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
 import type { CallFlowEdge, CallFlowNode } from '../ask/chat';
 import type { AnswerCallFlow } from '../ask/turn';
-import { routeOf } from '../docs/doc';
+import { sourceUrl } from '../docs/doc';
 
 /**
  * Дерево вызовов в ответе.
@@ -131,8 +130,10 @@ function Legend({ flow }: { flow: AnswerCallFlow }) {
 }
 
 export function CallTraceGraph({ flow }: { flow: AnswerCallFlow }) {
-  const navigate = useNavigate();
-  const functionNodes = useMemo(() => flow.nodes.filter((node) => node.kind === 'function'), [flow.nodes]);
+  const functionNodes = useMemo(
+    () => flow.nodes.filter((node) => node.kind === 'function'),
+    [flow.nodes],
+  );
   const functionIds = useMemo(() => new Set(functionNodes.map((node) => node.id)), [functionNodes]);
   const functionEdges = useMemo(
     () => flow.edges.filter((edge) => functionIds.has(edge.source) && functionIds.has(edge.target)),
@@ -142,16 +143,20 @@ export function CallTraceGraph({ flow }: { flow: AnswerCallFlow }) {
     () => ({ ...flow, nodes: functionNodes, edges: functionEdges }),
     [flow, functionNodes, functionEdges],
   );
-  const laid = useMemo(() => layout(functionFlow.nodes, functionFlow.edges), [functionFlow.nodes, functionFlow.edges]);
+  const laid = useMemo(
+    () => layout(functionFlow.nodes, functionFlow.edges),
+    [functionFlow.nodes, functionFlow.edges],
+  );
   if (flow.nodes.length === 0) return null;
   if (functionNodes.length === 0) return null;
 
-  /** Шаг — это место в коде: клик открывает страницу файла. */
+  /** Шаг — это место в коде: клик открывает исходник на нужной строке. */
   const open = (id: string): void => {
     const node = functionNodes.find((item) => item.id === id);
-        if (!node) return;
+    if (!node) return;
 
-    navigate(`${routeOf(node.relPath)}#node-${encodeURIComponent(node.name)}`);
+    const href = sourceUrl(node.relPath, node.fromLine);
+    if (href) window.location.assign(href);
   };
 
   return (

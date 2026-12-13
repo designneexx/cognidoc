@@ -7,6 +7,7 @@ import type { SymbolIndex } from '../being/symbolIndex';
 import { step } from '../io/logger';
 import { shouldEscalate } from './convergence';
 import { runPool, successes } from './scheduler';
+import { fitSourcePieces } from './sourceBudget';
 
 /**
  * SystemModel. Разбор одной компоненты Инженером (фаза 3).
@@ -139,7 +140,7 @@ export async function analyseComponent(
   const usedDeclarations = declarationsUsedBy(nodes, deps, USED_DECLARATIONS_LIMIT);
 
   // Куски: один файл целиком — один кусок, что и происходит в большинстве случаев.
-  const pieces: { label: string; text: string }[] = [];
+  let pieces: { label: string; text: string }[] = [];
   for (const node of nodes) {
     const loaded = deps.store.load(node);
     if (!loaded) continue;
@@ -156,6 +157,7 @@ export async function analyseComponent(
     }
   }
 
+  pieces = fitSourcePieces(pieces, ctx.config.contextTokens);
   if (pieces.length === 0) {
     throw new Error(`Компонента ${relPaths.join(', ')} не содержит читаемого текста`);
   }
@@ -196,7 +198,7 @@ export async function analyseComponent(
     if (parts.length === 0) throw new Error(`Ни одна часть ${relPaths.join(', ')} не разобрана`);
     if (parts.length === 1) return parts[0]!;
 
-    return consult(ctx, engineerMergeSpec, { relPath: relPaths.join(', '), parts });
+    return mergeParts(ctx, relPaths.join(', '), parts);
   };
 
   let result = await runEngineer([]);
@@ -245,4 +247,26 @@ export async function analyseComponent(
     ...result,
     escalated,
   };
+}
+
+/** Попарное сведение не отправляет все отчёты большого файла одним запросом. */
+async function mergeParts(
+  ctx: AuthorContext,
+  relPath: string,
+  parts: Omit<FileRepresentation, 'componentId' | 'relPaths'>[],
+): Promise<Omit<FileRepresentation, 'componentId' | 'relPaths'>> {
+  let current = parts;
+  while (current.length > 1) {
+    const next: typeof current = [];
+    for (let index = 0; index < current.length; index += 2) {
+      const pair = current.slice(index, index + 2);
+      next.push(
+        pair.length === 1
+          ? pair[0]!
+          : await consult(ctx, engineerMergeSpec, { relPath, parts: pair }),
+      );
+    }
+    current = next;
+  }
+  return current[0]!;
 }

@@ -109,6 +109,19 @@ export type CallFlowEdge = {
 };
 
 export type ChatEvent =
+  | ({ type: 'research-questions' } & import('../research/questions').QuestionsSnapshot)
+  | { type: 'research-focus'; selectedIds: string[]; note: string; revision: number }
+  | { type: 'run'; runId: string; controlToken: string }
+  | { type: 'run-state'; state: import('./control').RunState }
+  | {
+      type: 'research';
+      kind?: 'source' | 'finding';
+      round: number;
+      note: string;
+      paths: string[];
+      edges: { from: string; to: string; reason: string }[];
+      fingerprints: Record<string, string>;
+    }
   /** Что происходит прямо сейчас. Одна строка для индикатора. */
   | { type: 'stage'; stage: ChatStage; note: string }
   /** По каким словам ищем: видно, что система вообще поняла вопрос. */
@@ -195,6 +208,8 @@ export type ChatEvent =
     }
   /** Текст ответа. Один растущий поток, как в чате с моделью. */
   | { type: 'delta'; text: string; section?: number }
+  /** Окончательный одиночный ответ после дочитывания: заменяет накопленные delta. */
+  | { type: 'answer-done'; text: string }
   | { type: 'done'; sources: string[]; truncated: string[]; usage: ChatUsage }
   | { type: 'error'; message: string };
 

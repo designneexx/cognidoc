@@ -3,16 +3,16 @@ import { loadProjectConfig } from '@cognidoc/config';
 import type { ProjectSettings } from '@cognidoc/contracts';
 import { type ConfigOverrides } from '@cognidoc/core';
 import { watch as watchFiles } from 'chokidar';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { type EditOptions } from './edit';
 
 export const REPRESENTATION_DIR = 'philosophy-represenation';
 
 export const USAGE: string = `
-philosophy-doc-gen — представление о проекте, составленное командой авторских моделей
+cognidoc-gen — представление о проекте, составленное командой авторских моделей
 
-  philosophy-doc-gen generate --dir <каталог> [опции]
-  philosophy-doc-gen watch --dir <каталог> [опции]
+  cognidoc-gen generate --dir <каталог> [опции]
+  cognidoc-gen watch --dir <каталог> [опции]
 
 Команды:
   generate           разобрать проект и записать ${REPRESENTATION_DIR}/
@@ -20,6 +20,7 @@ philosophy-doc-gen — представление о проекте, соста�
 
 Опции:
   --dir <каталог>    проект для разбора (по умолчанию текущий каталог)
+  --mode <режим>     fast — быстрая подготовка; full — полный анализ (по умолчанию)
   --dry              прогнать весь конвейер на заглушках, без обращений к модели
   --no-cache         игнорировать кэш ответов
   --budget <N>       потолок в токенах на прогон (0 — без ограничения)
@@ -28,9 +29,8 @@ philosophy-doc-gen — представление о проекте, соста�
   -h, --help         эта справка
 
 Результат в корне разбираемого проекта:
-  ${REPRESENTATION_DIR}/main.md    полное представление, выстроенное как порядок изучения
-  ${REPRESENTATION_DIR}/index.md   справочник: каждый файл, его роль и чему он служит
-  ${REPRESENTATION_DIR}/details/   страница на каждый файл, структура повторяет проект
+  ${REPRESENTATION_DIR}/documentation.json  представление проекта для «Спроси Вики»
+  .cognidoc/run/                            след этапов генерации
 
 Окружение (.env):
   OPEN_AI_API_KEY    ключ
@@ -42,6 +42,7 @@ philosophy-doc-gen — представление о проекте, соста�
 type GenerateOptions = {
   dir?: string;
   config?: string;
+  mode?: 'fast' | 'full';
   dry?: boolean;
   cache?: boolean;
   budget?: string;
@@ -66,6 +67,12 @@ function addGenerateOptions(command: Command): Command {
   return command
     .option('--dir <каталог>', 'проект для разбора (по умолчанию текущий каталог)')
     .option('-c, --config <файл>', 'файл конфигурации cognidoc.config.*')
+    .addOption(
+      new Option(
+        '--mode <режим>',
+        'fast — быстрая подготовка; full — полный анализ (по умолчанию)',
+      ).choices(['fast', 'full']),
+    )
     .option('--dry', 'прогнать конвейер на заглушках, без обращений к модели')
     .option('--no-cache', 'игнорировать кэш ответов')
     .option('--budget <N>', 'потолок в токенах на прогон (0 — без ограничения)')
@@ -88,6 +95,7 @@ async function generateArgs(
   if (options.dir === '') throw new Error('--dir требует путь к каталогу');
 
   const overrides: ConfigOverrides = {};
+  if (options.mode !== undefined) overrides.mode = options.mode;
   if (options.dry) overrides.dryRun = true;
   if (options.cache === false) overrides.useCache = false;
   if (options.verbose) overrides.verbose = true;
@@ -225,17 +233,18 @@ async function watchProject(args: GenerateArgs, generate: Handlers['generate']):
   });
 }
 
+/** CLI генерации: без явного --mode ядро сохраняет полный анализ. */
 export function createProgram(handlers: Handlers): Command {
   const program = new Command();
   program
-    .name('philosophy-doc-gen')
+    .name('cognidoc-gen')
     .description('представление о проекте, составленное командой авторских моделей')
     .enablePositionalOptions()
     .argument('[каталог]', 'проект для разбора')
     .addHelpText(
       'after',
       `
-Результат: ${REPRESENTATION_DIR}/ в корне разбираемого проекта.
+Результат: ${REPRESENTATION_DIR}/documentation.json в корне разбираемого проекта.
 Окружение (.env): OPEN_AI_API_KEY, OPEN_AI_BASE_URL, LLM_MODEL_FAST, LLM_MODEL_HEAVY.
 `,
     );
@@ -261,6 +270,7 @@ export function createProgram(handlers: Handlers): Command {
     for (const key of [
       'dir',
       'config',
+      'mode',
       'dry',
       'cache',
       'budget',
@@ -279,7 +289,8 @@ export function createProgram(handlers: Handlers): Command {
     .argument('[каталог]', 'проект для разбора');
   addGenerateOptions(watch);
   watch.action(async (targetDir: string | undefined, options: GenerateOptions) => {
-    await watchProject(await generateArgs(targetDir, options), handlers.generate);
+    const mode = options.mode ?? program.opts<GenerateOptions>().mode;
+    await watchProject(await generateArgs(targetDir, { ...options, mode }), handlers.generate);
   });
 
   program
@@ -291,7 +302,7 @@ export function createProgram(handlers: Handlers): Command {
     .option('--allow-install', 'разрешить установку пакетов')
     .action(
       async (source: string, options: { dir?: string; yes?: boolean; allowInstall?: boolean }) => {
-        const rootOptionNames = ['dir', 'dry', 'cache', 'budget', 'concurrency', 'verbose'];
+        const rootOptionNames = ['dir', 'mode', 'dry', 'cache', 'budget', 'concurrency', 'verbose'];
         if (rootOptionNames.some((name) => program.getOptionValueSource(name) === 'cli')) {
           throw new Error('опции команды edit нужно указывать после edit');
         }

@@ -5,6 +5,7 @@ import {
   type ClaimOutcome,
 } from '../../authors/critic';
 import type { AuthorContext } from '../../authors/types';
+import { AuthorRole } from '../../config';
 import type { Being } from '../../types';
 import type { SyncFileReader } from '../being/fileStore';
 import { info, setUnits, warn } from '../io/logger';
@@ -87,6 +88,9 @@ export async function verifyAllClaims(
     );
 
   if (!canAfford(ctx.budget, selection.selected.length)) {
+    if (selection.selected.length > 0) {
+      ctx.onFailure?.(AuthorRole.Critic, new Error('Недостаточно бюджета на проверку'));
+    }
     warn('бюджета на смысловую проверку не хватило — отобранные останутся непроверенными');
     return [
       ...byMachine,

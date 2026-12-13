@@ -1,7 +1,7 @@
-import { Link } from 'react-router-dom';
 import { FILE_MARKS, fileLabel, toneOf } from '../ask/fileStatus';
 import type { ProcLine, Process, ReadMark } from '../ask/turn';
-import { findPage, routeOf } from '../docs/doc';
+import { findPage } from '../docs/doc';
+import { SourceLink } from './SourceLink';
 
 /**
  * Панель процесса: что делает система, что нашла и чего ей не хватило.
@@ -36,15 +36,15 @@ function PathChips({ paths, files }: { paths: readonly string[]; files?: readonl
         const mark = marks.get(path);
 
         return (
-          <Link
+          <SourceLink
             key={path}
-            to={routeOf(path)}
+            path={path}
             className={`proc__path${mark ? ` proc__path--${toneOf(mark)}` : ''}`}
             title={mark ? fileLabel(mark.status, mark.content) : path}
           >
             {findPage(path)?.name ?? path}
             {mark ? <span className="proc__path-mark">{FILE_MARKS[mark.status]}</span> : null}
-          </Link>
+          </SourceLink>
         );
       })}
     </span>
