@@ -70,6 +70,34 @@ afterEach(async () => {
 });
 
 describe('идентичность контекста общего анализа', () => {
+  it('обновляет обрезанные сведения старого source-кэша из полного абзаца без анализа модели', async () => {
+    const { research, store, rootDir } = await fixture();
+    await writeFile(
+      join(rootDir, 'README.md'),
+      '# Проект\n\nЯдро разбирает исходники,\nстроит документацию.\n',
+    );
+    await research('README.md', false, [], createResearchControl());
+    const saved = (await store.getFile('README.md'))!;
+    await store.putFile({
+      ...saved,
+      documentation: {
+        level: 'source',
+        page: { relPath: 'README.md', title: 'README.md', purpose: 'Ядро разбирает исходники,' },
+        annotation: 'Сохраняем дополнительные поля документа',
+      },
+    });
+    const legacy = await store.getFile('README.md');
+    const restarted = createFileResearch({ rootDir, store, settings: {} });
+    const refreshed = await restarted('README.md', false, [], createResearchControl());
+    expect(refreshed).toMatchObject({
+      level: 'source',
+      reused: true,
+      page: { purpose: 'Ядро разбирает исходники, строит документацию.' },
+    });
+    expect(await store.getFile('README.md')).toEqual(legacy);
+    expect(core.analyse).not.toHaveBeenCalled();
+  });
+
   it('не заменяет готовый анализ исходником после ограниченного окном расширения контекста', async () => {
     const { research, store, rootDir } = await fixture();
     const original = await research('entry.ts', true, [], createResearchControl());

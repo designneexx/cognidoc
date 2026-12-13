@@ -182,6 +182,7 @@ async function streamRun(params: StreamParams): Promise<void> {
       record.trace.push(event);
     if (
       event.type === 'research' ||
+      event.type === 'research-file' ||
       event.type === 'error' ||
       event.type === 'research-questions' ||
       event.type === 'research-focus'

@@ -15,6 +15,8 @@ const EXCLUDED = new Set([
 ]);
 const PRIVATE = ['.env', '.npmrc', '.netrc', 'credentials', 'id_rsa', 'id_ed25519'];
 const MAX_BYTES = 400_000;
+export const SOURCE_PENDING_PURPOSE =
+  'Исходник прочитан. Поведение следует из приведённого кода; подробный анализ ещё не выполнялся.';
 
 /** Нормализует модельный путь, не разрешая выход за корень или служебные файлы. */
 export function researchPath(input: string): string {
@@ -94,10 +96,38 @@ export async function listResearchDirectory(
     .slice(0, 500);
 }
 
+/** Первый содержательный абзац README целиком, включая переносы строк внутри него. */
+function readmePurpose(text: string): string {
+  const body = text
+    .replace(/^\uFEFF/, '')
+    .replace(/^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, '')
+    .replace(/^[^\r\n]+\r?\n[=-]{3,}[ \t]*$/gm, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+  const paragraph: string[] = [];
+  let fence = '';
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const marker = trimmed.match(/^(`{3,}|~{3,})/)?.[1];
+    if (marker) {
+      if (paragraph.length) break;
+      if (!fence) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = '';
+      continue;
+    }
+    if (fence) continue;
+    const decoration = /^#{1,6}(?:\s|$)|^\[?!\[|^[-=]{3,}$/.test(trimmed);
+    if (!trimmed || decoration) {
+      if (paragraph.length) break;
+      continue;
+    }
+    paragraph.push(trimmed);
+  }
+  return paragraph.join(' ') || 'README проекта';
+}
+
 /** Прямые факты из исходника. Семантика кода здесь не выдумывается. */
 export function sourcePage(file: ReadFile): RawPage {
-  let purpose =
-    'Исходник прочитан. Поведение следует из приведённого кода; подробный анализ ещё не выполнялся.';
+  let purpose = SOURCE_PENDING_PURPOSE;
   let title = basename(file.path);
   if (title === 'package.json') {
     try {
@@ -111,11 +141,7 @@ export function sourcePage(file: ReadFile): RawPage {
       /* Некорректный JSON остаётся исходником, а не проверенным манифестом. */
     }
   } else if (title.toLowerCase().startsWith('readme')) {
-    purpose =
-      file.text
-        .split('\n')
-        .find((line) => line.trim() && !line.startsWith('#'))
-        ?.slice(0, 400) ?? 'README проекта';
+    purpose = readmePurpose(file.text);
   }
   return { relPath: file.path, title, purpose, nodes: [], claims: [] };
 }

@@ -40,6 +40,8 @@ const CLEAN = {
   COGNIDOC_CONCURRENCY: undefined,
   COGNIDOC_TOKEN_BUDGET: undefined,
   COGNIDOC_CONTEXT_TOKENS: undefined,
+  COGNIDOC_RESPONSE_FORMAT: undefined,
+  COGNIDOC_MAX_RETRIES: undefined,
 };
 
 describe('значения по умолчанию', () => {
@@ -55,6 +57,8 @@ describe('значения по умолчанию', () => {
     expect(config.concurrency).toBe(4);
     expect(config.useCache).toBe(true);
     expect(config.contextTokens).toBe(0);
+    expect(config.responseFormat).toBe('json');
+    expect(config.maxRetries).toBe(3);
   });
 });
 
@@ -109,6 +113,26 @@ describe('настройки из конфига', () => {
 
     const fromEnv = withEnv({ ...CLEAN, COGNIDOC_CONTEXT_TOKENS: '16000' }, () => loadConfig());
     expect(fromEnv.contextTokens).toBe(16_000);
+  });
+
+  it('формат ответа включается явно, а конфиг важнее окружения', () => {
+    const fromEnv = withEnv({ ...CLEAN, COGNIDOC_RESPONSE_FORMAT: 'xtxt' }, () => loadConfig());
+    expect(fromEnv.responseFormat).toBe('xtxt');
+    const fromConfig = withEnv({ ...CLEAN, COGNIDOC_RESPONSE_FORMAT: 'json' }, () =>
+      loadConfig({}, { responseFormat: 'xtxt' }),
+    );
+    expect(fromConfig.responseFormat).toBe('xtxt');
+    const explicitJson = withEnv({ ...CLEAN, COGNIDOC_RESPONSE_FORMAT: 'xtxt' }, () =>
+      loadConfig({}, { responseFormat: 'json' }),
+    );
+    expect(explicitJson.responseFormat).toBe('json');
+  });
+
+  it('отвергает неизвестный формат из окружения без молчаливого возврата к JSON', () => {
+    withEnv({ ...CLEAN, COGNIDOC_RESPONSE_FORMAT: 'markdown' }, () => {
+      expect(() => loadConfig()).toThrow('COGNIDOC_RESPONSE_FORMAT');
+      expect(loadConfig({}, { responseFormat: 'xtxt' }).responseFormat).toBe('xtxt');
+    });
   });
 });
 

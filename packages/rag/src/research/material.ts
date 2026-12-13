@@ -2,6 +2,7 @@ import { renderPage } from '../corpus/render';
 import type { CorpusPage, CorpusSource } from '../corpus/types';
 import type { ResearchDecision } from '../schemas/research';
 import type { createFileResearch, ResearchFile } from './cache';
+import { describeResearchFile } from './descriptions';
 import { researchPath } from './files';
 import type { Exploration, ExploreRequest } from './types';
 
@@ -88,11 +89,16 @@ export async function readOne(
       truncated: false,
       source: { state: file.text ? 'ok' : 'empty', chars: file.text.length },
     });
+    request.emit(describeResearchFile(file, state.rounds));
     request.emit({
       type: 'research',
       kind: 'source',
       round: state.rounds,
-      note: file.reused ? 'Использую сохранённую документацию' : 'Материал сохранён',
+      note: file.reused
+        ? file.level === 'analysis'
+          ? 'Использую сохранённую документацию'
+          : 'Использую сохранённый материал'
+        : 'Материал сохранён',
       paths: [path],
       edges: newEdges,
       fingerprints: { [path]: file.fingerprint },

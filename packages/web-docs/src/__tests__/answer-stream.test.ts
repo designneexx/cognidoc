@@ -56,6 +56,45 @@ afterEach(() => {
 });
 
 describe('поток ответа и его жизненный цикл', () => {
+  it('сохраняет граф чтения и сгенерированное описание в готовом ответе', async () => {
+    const answer = startAnswer();
+    answer.send(
+      { type: 'run', ...run },
+      {
+        type: 'reading',
+        path: 'handler.ts',
+        chars: 10,
+        truncated: false,
+        source: { state: 'ok', chars: 10 },
+      },
+      {
+        type: 'research-file',
+        path: 'handler.ts',
+        round: 1,
+        stage: 'cache',
+        description: 'Обработчик из сохранённого анализа',
+        edges: [],
+      },
+      {
+        type: 'reading',
+        path: 'handler.ts',
+        chars: 10,
+        truncated: false,
+        source: { state: 'ok', chars: 10 },
+      },
+      done,
+    );
+    answer.close();
+    await answer.finished;
+    expect(answer.current().answerGraph?.nodes).toHaveLength(1);
+    expect(answer.current().answerGraph?.nodes[0]).toMatchObject({
+      path: 'handler.ts',
+      order: 1,
+      stage: 'cache',
+      description: 'Обработчик из сохранённого анализа',
+    });
+  });
+
   it('принимает вопросы, их закрытие и сводку обычного ответа через SSE', async () => {
     const answer = startAnswer();
     answer.send(

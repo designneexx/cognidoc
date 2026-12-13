@@ -4,6 +4,7 @@ import { abortable, throwIfAborted } from '../system/io/abort';
 import { Budget, estimateTokens } from '../system/io/budget';
 import { stubFromShape, type Shape } from '../system/io/json';
 import { step } from '../system/io/logger';
+import { serializeXtxt } from '../system/io/xtxt';
 import { assertFitsWindow, reserveFor } from './contextWindow';
 import { createOpenAiProvider } from './openaiProvider';
 
@@ -24,6 +25,8 @@ export type CompletionRequest = {
   maxTokens?: number;
   /** Ожидаемая форма ответа. Провайдеру нужна: по ней включается режим JSON. */
   shape: Shape;
+  /** Текстовый формат структуры. XTXT не включает режим JSON у провайдера. */
+  responseFormat?: 'json' | 'xtxt';
   /** Над чем работает автор: `src/llm/provider.ts`, «Инфраструктура», уровень 2. */
   label?: string;
 };
@@ -57,7 +60,7 @@ export function createProvider(
     const provider = config.provider;
     return {
       async complete(request) {
-        request = withOutputLimit(request, config.contextTokens);
+        request = prepareRequest(request, config);
         throwIfAborted(request.signal);
         budget.assertAvailable();
         assertFitsWindow({
@@ -73,7 +76,7 @@ export function createProvider(
           promptTokens: result.usage?.promptTokens ?? estimateTokens(request.system + request.user),
           completionTokens: result.usage?.completionTokens ?? estimateTokens(result.text),
         });
-        if (!result.text || !result.text.trim()) throw new Error('Модель вернула пустой ответ');
+        rejectEmptyProse(request, result.text);
         return result;
       },
     };
@@ -84,7 +87,7 @@ export function createProvider(
   if (external) {
     return {
       async complete(request): Promise<CompletionResult> {
-        request = withOutputLimit(request, config.contextTokens);
+        request = prepareRequest(request, config);
         throwIfAborted(request.signal);
         budget.assertAvailable();
         assertFitsWindow({
@@ -94,7 +97,7 @@ export function createProvider(
           label: describe(request),
           model: modelFor(config, request.role),
         });
-        const wantsJson = request.shape.kind !== 'string';
+        const wantsJson = wantsJsonResponse(request);
 
         const response = await abortable(
           external.complete({
@@ -117,9 +120,7 @@ export function createProvider(
           completionTokens: response.usage?.completionTokens ?? estimateTokens(response.text),
         });
 
-        if (!response.text || !response.text.trim()) {
-          throw new Error(`${request.role}: модель вернула пустой ответ`);
-        }
+        rejectEmptyProse(request, response.text);
 
         return {
           text: response.text,
@@ -165,10 +166,10 @@ export function createProvider(
 
   return {
     async complete(request): Promise<CompletionResult> {
-      request = withOutputLimit(request, config.contextTokens);
+      request = prepareRequest(request, config);
       throwIfAborted(request.signal);
       const provider = providerFor(request.role);
-      const wantsJson = request.shape.kind !== 'string';
+      const wantsJson = wantsJsonResponse(request);
 
       const response = await provider.complete({
         signal: request.signal,
@@ -180,6 +181,7 @@ export function createProvider(
         maxTokens: request.maxTokens,
         label: describe(request),
       });
+      rejectEmptyProse(request, response.text);
 
       return {
         text: response.text,
@@ -207,7 +209,7 @@ function describe(request: CompletionRequest): string {
 function createCustomProvider(config: Config, budget: Budget, custom: CustomLlmProvider): Provider {
   return {
     async complete(request): Promise<CompletionResult> {
-      request = withOutputLimit(request, config.contextTokens);
+      request = prepareRequest(request, config);
       throwIfAborted(request.signal);
       budget.assertAvailable();
       const model = modelFor(config, request.role);
@@ -229,7 +231,7 @@ function createCustomProvider(config: Config, budget: Budget, custom: CustomLlmP
             { role: 'user', content: request.user },
           ],
           model,
-          json: request.shape.kind !== 'string',
+          json: wantsJsonResponse(request),
           maxTokens: request.maxTokens,
           module: 'core',
           ...(request.label === undefined ? {} : { label: request.label }),
@@ -245,10 +247,24 @@ function createCustomProvider(config: Config, budget: Budget, custom: CustomLlmP
   };
 }
 
-function withOutputLimit(request: CompletionRequest, contextTokens: number): CompletionRequest {
-  const reserved = reserveFor(contextTokens);
-  if (!reserved) return request;
-  return { ...request, maxTokens: Math.min(request.maxTokens ?? reserved, reserved) };
+function prepareRequest(request: CompletionRequest, config: Config): CompletionRequest {
+  const reserved = reserveFor(config.contextTokens);
+  return {
+    ...request,
+    responseFormat: request.responseFormat ?? config.responseFormat ?? 'json',
+    ...(reserved ? { maxTokens: Math.min(request.maxTokens ?? reserved, reserved) } : {}),
+  };
+}
+
+function wantsJsonResponse(request: CompletionRequest): boolean {
+  return request.shape.kind !== 'string' && request.responseFormat !== 'xtxt';
+}
+
+/** Пустую структуру повторно запрашивает consult; прозу публиковать пустой нельзя. */
+function rejectEmptyProse(request: CompletionRequest, text: string): void {
+  if (request.shape.kind === 'string' && !text.trim()) {
+    throw new Error(`${request.role}: модель вернула пустой ответ`);
+  }
 }
 
 /** Учёт расхода и проверка ответа: общие для любого пользовательского пути. */
@@ -263,9 +279,7 @@ function customResult(
     completionTokens: response.usage?.completionTokens ?? estimateTokens(response.text),
   });
 
-  if (!response.text || !response.text.trim()) {
-    throw new Error(`${request.role}: модель вернула пустой ответ`);
-  }
+  rejectEmptyProse(request, response.text);
 
   return {
     text: response.text,
@@ -283,8 +297,12 @@ export function createDryProvider(): Provider {
   return {
     async complete(request) {
       step(`dry: ${describe(request)} (${request.user.length} симв. промпта)`);
+      const value = stubFromShape(request.shape, request.role);
       return {
-        text: JSON.stringify(stubFromShape(request.shape, request.role)),
+        text:
+          request.responseFormat === 'xtxt' && request.shape.kind !== 'string'
+            ? serializeXtxt(value, request.shape)
+            : JSON.stringify(value),
         finishReason: 'stop',
         model: 'dry',
       };

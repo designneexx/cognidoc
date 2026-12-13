@@ -57,6 +57,7 @@ export const coreSettingsSchema = z
     chunkChars: positiveInt.optional(),
     hardFileCharLimit: positiveInt.optional(),
     requestTimeoutMs: positiveInt.optional(),
+    responseFormat: z.enum(['json', 'xtxt']).optional(),
     maxRetries: positiveInt.optional(),
     useCache: z.boolean().optional(),
   })

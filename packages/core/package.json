@@ -49,7 +49,8 @@
     "tree-sitter-rust": "^0.24.0",
     "tree-sitter-typescript": "^0.23.2",
     "uuid": "^14.0.1",
-    "winston": "^3.17.0"
+    "winston": "^3.17.0",
+    "xtxt-js": "0.3.0"
   },
   "devDependencies": {
     "@types/proper-lockfile": "^4.1.4",

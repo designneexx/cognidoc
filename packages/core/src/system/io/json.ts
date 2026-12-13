@@ -10,6 +10,7 @@
  */
 
 import { jsonrepair } from 'jsonrepair';
+import { commentEnd, quoteEnd, repairObjectKeys, urlEnd } from './jsonKeys';
 
 export type Shape =
   | { kind: 'string'; optional?: boolean; hint?: string }
@@ -49,45 +50,33 @@ export const S = {
  * обрезан). Это разные болезни с разным лечением, и сообщать о них надо разное.
  */
 function findBalanced(text: string): { balanced: string } | { unterminated: boolean } {
-  const openers: Record<string, string> = { '{': '}', '[': ']' };
-  let sawOpener = false;
-
-  for (let start = 0; start < text.length; start++) {
-    const opener = text[start];
-    if (opener !== '{' && opener !== '[') continue;
-    sawOpener = true;
-
-    const closer = openers[opener]!;
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-
-    for (let i = start; i < text.length; i++) {
-      const ch = text[i]!;
-
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (ch === '\\') {
-        if (inString) escaped = true;
-        continue;
-      }
-      if (ch === '"') {
-        inString = !inString;
-        continue;
-      }
-      if (inString) continue;
-
-      if (ch === opener) depth++;
-      else if (ch === closer) {
-        depth--;
-        if (depth === 0) return { balanced: text.slice(start, i + 1) };
-      }
+  const start = Math.min(...[text.indexOf('{'), text.indexOf('[')].filter((index) => index >= 0));
+  if (!Number.isFinite(start)) return { unterminated: false };
+  const stack: string[] = [];
+  for (let index = start; index < text.length; index++) {
+    const ch = text[index]!;
+    const url = urlEnd(text, index);
+    if (url !== undefined) {
+      index = url - 1;
+      continue;
+    }
+    const comment = commentEnd(text, index);
+    if (comment !== undefined) {
+      index = comment - 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '“' || ch === '”') {
+      const end = quoteEnd(text, index);
+      if (end < 0) return { unterminated: true };
+      index = end;
+    } else if (ch === '{' || ch === '[') stack.push(ch === '{' ? '}' : ']');
+    else if (ch === '}' || ch === ']') {
+      if (stack.pop() !== ch) return { unterminated: true };
+      if (!stack.length) return { balanced: text.slice(start, index + 1) };
     }
   }
-
-  return { unterminated: sawOpener };
+  // Нельзя выдавать вложенный объект за целый ответ при незакрытом корне.
+  return { unterminated: true };
 }
 
 /**
@@ -150,11 +139,16 @@ export function extractJson(raw: string): unknown {
   let unterminated = false;
   let unparsable = false;
 
-  for (const candidate of [withoutFences, raw]) {
+  // Ограждения внутри корректного строкового значения принадлежат данным.
+  const candidates = [raw, withoutFences];
+  // Сначала прежний разбор/починка. Нормализация ключей — только запасной путь.
+  for (let index = 0; index < candidates.length; index++) {
+    const candidate = candidates[index]!;
     const found = findBalanced(candidate);
 
     if (!('balanced' in found)) {
       unterminated = unterminated || found.unterminated;
+      if (index < 2) addKeyRepair(candidate, candidates);
       continue;
     }
 
@@ -179,10 +173,22 @@ export function extractJson(raw: string): unknown {
     }
 
     unparsable = true;
+    if (index < 2) addKeyRepair(candidate, candidates);
   }
 
   if (unparsable) throw new JsonExtractionError('unparsable', raw);
   throw new JsonExtractionError(unterminated ? 'unterminated' : 'no-json', raw);
+}
+
+function addKeyRepair(candidate: string, candidates: string[]): void {
+  const start = Math.min(
+    ...[candidate.indexOf('{'), candidate.indexOf('[')].filter((index) => index >= 0),
+  );
+  if (!Number.isFinite(start)) return;
+  // Кавычки в прозе до корня (например Here's JSON) не являются строками JSON.
+  const structure = candidate.slice(start);
+  const repaired = repairObjectKeys(structure);
+  if (repaired !== structure && !candidates.includes(repaired)) candidates.push(repaired);
 }
 
 // ─────────────────────────────────────────────────────────────── валидация ──

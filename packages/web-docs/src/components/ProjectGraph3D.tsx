@@ -7,6 +7,8 @@ import entityIcon from 'lucide-static/icons/code-2.svg?raw';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DOC, nodeAnchor, routeOf, type DocPage } from '../docs/doc';
+import type { AnswerResearchGraph } from '../ask/researchGraph';
+import { AnswerGraphScene } from './AnswerGraphScene';
 
 type NodeKind = 'project' | 'package' | 'file' | 'entity';
 type ProjectNode = {
@@ -303,7 +305,15 @@ function buildVisibleGraph(activeId: string, packages: PackageGroup[], pages: Do
   return { nodes, links };
 }
 
-export function ProjectGraph3D() {
+/** Use the answer trace when supplied; otherwise show the existing project overview. */
+export function ProjectGraph3D({ answerGraph, onUnavailable = () => undefined }: {
+  answerGraph?: AnswerResearchGraph;
+  onUnavailable?: () => void;
+} = {}) {
+  return answerGraph ? <AnswerGraphScene graph={answerGraph} onUnavailable={onUnavailable} /> : <ProjectStructureGraph3D />;
+}
+
+function ProjectStructureGraph3D() {
   const navigate = useNavigate();
   const sectionRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);

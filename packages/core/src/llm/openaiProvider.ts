@@ -147,10 +147,9 @@ export function createOpenAiProvider(config: ProviderConfig, budget: Budget): Ll
           completionTokens: completion.usage?.completion_tokens ?? estimateTokens(content ?? ''),
         });
 
-        if (!content || !content.trim()) throw new Error('Модель вернула пустой ответ');
-
         return {
-          text: content,
+          // Разборщик автора решает, как повторить пустой структурный ответ.
+          text: content ?? '',
           finishReason: choice?.finish_reason ?? 'unknown',
           model: config.model,
           ...(wantsJson && !jsonMode ? { jsonModeRefused: true } : {}),

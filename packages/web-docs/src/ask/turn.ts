@@ -109,6 +109,8 @@ export type ChatTurn = {
   content: string;
   run?: RunCredentials & { state: RunState };
   research?: ResearchFinding[];
+  /** Только прочитанные материалы этого ответа, в порядке первого чтения. */
+  answerGraph?: import('./researchGraph').AnswerResearchGraph;
   questions?: ResearchQuestions;
   error?: string;
   sources?: readonly string[];

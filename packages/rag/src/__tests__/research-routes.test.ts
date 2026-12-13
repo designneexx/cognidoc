@@ -79,6 +79,38 @@ const completed: ChatEvent = {
 };
 
 describe('HTTP управление исследованиями', () => {
+  it('сохраняет описание файла до окончания ответа и без других событий исследования', async () => {
+    let finish!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const description: ChatEvent = {
+      type: 'research-file',
+      path: 'src/a.ts',
+      round: 2,
+      stage: 'source',
+      descriptionKind: 'research',
+      description: 'Разбирает ответ модели и проверяет схему.',
+      edges: [],
+    };
+    const { base, research } = await setup(async (_question, emit) => {
+      emit(description);
+      await waiting;
+      emit(completed);
+    });
+    const current = await start(base);
+    try {
+      await vi.waitFor(async () => {
+        const saved = await research.getRun(current.run.runId);
+        expect(saved?.trace).toContainEqual(description);
+        expect(saved?.state).toBe('running');
+      });
+    } finally {
+      finish();
+      await current.done;
+    }
+  });
+
   it('возвращает JSON 503 при отказе базы во время поиска завершённого исследования для focus', async () => {
     const research = createMemoryResearchStore();
     vi.spyOn(research, 'getRun').mockRejectedValue(new Error('storage unavailable'));
@@ -162,6 +194,14 @@ describe('HTTP управление исследованиями', () => {
   it('сохраняет граф и ответ, принимает оценку и передаёт родителя уточнения после завершения', async () => {
     const chat = vi.fn<Wiki['chat']>(async (_question, emit) => {
       emit({
+        type: 'research-file',
+        path: 'src/a.ts',
+        round: 1,
+        stage: 'documentation',
+        description: 'Сгенерированное описание файла',
+        edges: [],
+      });
+      emit({
         type: 'research',
         round: 1,
         note: 'Read',
@@ -179,7 +219,13 @@ describe('HTTP управление исследованиями', () => {
     expect(await research.getRun(initial.run.runId)).toMatchObject({
       answer: 'Actual answer',
       state: 'completed',
-      trace: expect.arrayContaining([expect.objectContaining({ type: 'research' })]),
+      trace: expect.arrayContaining([
+        expect.objectContaining({ type: 'research' }),
+        expect.objectContaining({
+          type: 'research-file',
+          description: 'Сгенерированное описание файла',
+        }),
+      ]),
     });
     const feedback = await post(base, `/api/chat/${initial.run.runId}/feedback`, {
       token: initial.run.controlToken,

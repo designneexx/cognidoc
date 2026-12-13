@@ -1,32 +1,29 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { streamChatAnswer } from '../ask/answerStream';
 import { planTask, type PlanEvent } from '../ask/api';
 import { controlRun, type RunAction, type RunCredentials } from '../ask/chat';
 import { historyOf, withRunState } from '../ask/lifecycle';
+import { withPlanHistory } from '../ask/planConversation';
 import { pushLine, withStage } from '../ask/process';
+import { chatActions, registerChatDisposer, type ChatSession } from '../ask/sessions';
 import type { ChatTurn, PlanDraft, Process } from '../ask/turn';
 
-import { Bubble, chatModeOf, Intro, MODE_LABELS, MODE_PLACEHOLDERS, type Mode } from './AskParts';
+import { Bubble, chatModeOf, Intro, MODE_PLACEHOLDERS, type Mode } from './AskParts';
 import { CustomSelect } from './CustomSelect';
 import { RunControls } from './RunControls';
 
 /** Поле ввода растёт под текст до этого предела, дальше прокручивается. */
 const MAX_INPUT_HEIGHT = 160;
 
-type Thread = ChatTurn[];
-
-export function AskWiki() {
-  const [mode, setMode] = useState<Mode>('ask');
+export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: boolean }) {
+  const navigate = useNavigate();
+  const mode = chat.mode;
   const [suggestions, setSuggestions] = useState<string[]>([]);
-  const [threads, setThreads] = useState<Record<Mode, Thread>>({
-    ask: [],
-    reasoning: [],
-    plan: [],
-    askShort: [],
-  });
   const [queuedFocus, setQueuedFocus] = useState<{ question: string; parent: RunCredentials }>();
   const queuedFocusRef = useRef(false);
-  const [draft, setDraft] = useState('');
+  const draft = chat.draft;
+  const setDraft = (value: string): void => chatActions.setDraft(chat.id, value);
   const [pending, setPending] = useState(false);
   const [controlPending, setControlPending] = useState(false);
   const [controlError, setControlError] = useState('');
@@ -36,7 +33,7 @@ export function AskWiki() {
   const activeRun = useRef<RunCredentials | undefined>(undefined);
   const controlInFlight = useRef<RunCredentials | undefined>(undefined);
   const pendingRef = useRef(false);
-  const messages = threads[mode];
+  const messages = chat.messages;
   const currentState = messages.at(-1)?.run?.state;
 
   useEffect(() => {
@@ -46,21 +43,29 @@ export function AskWiki() {
     void send(queuedFocus.question, queuedFocus.parent);
   }, [pending, queuedFocus]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const dispose = (): void => {
+      const run = activeRun.current;
+      activeRun.current = undefined;
+      if (run) void controlRun(run, 'stop').catch(() => undefined);
       abortRef.current?.abort();
-    },
-    [],
-  );
+    };
+    const unregister = registerChatDisposer(chat.id, dispose);
+    return () => {
+      unregister();
+      dispose();
+    };
+  }, [chat.id]);
 
   useEffect(() => {
-    let active = true;
+    if (!active) return;
+    let listening = true;
 
     void fetch('/api/suggestions')
       .then((response) => (response.ok ? response.json() : undefined))
       .then((data: unknown) => {
         if (
-          active &&
+          listening &&
           typeof data === 'object' &&
           data !== null &&
           'suggestions' in data &&
@@ -74,9 +79,9 @@ export function AskWiki() {
       .catch(() => undefined);
 
     return () => {
-      active = false;
+      listening = false;
     };
-  }, []);
+  }, [active]);
 
   useLayoutEffect(() => {
     const input = inputRef.current;
@@ -87,16 +92,15 @@ export function AskWiki() {
     const height = Math.min(input.scrollHeight, MAX_INPUT_HEIGHT);
     input.style.height = `${height}px`;
     input.style.overflowY = input.scrollHeight > MAX_INPUT_HEIGHT ? 'auto' : 'hidden';
-  }, [draft]);
+  }, [draft, active]);
 
   /** Правка последней реплики ассистента: поток дописывает её на месте. */
   function updateLast(update: (message: ChatTurn) => ChatTurn): void {
-    setThreads((current) => {
-      const thread = current[mode];
+    chatActions.updateMessages(chat.id, (thread) => {
       const last = thread[thread.length - 1];
-      if (!last) return current;
+      if (!last) return thread;
 
-      return { ...current, [mode]: [...thread.slice(0, -1), update(last)] };
+      return [...thread.slice(0, -1), update(last)];
     });
   }
 
@@ -117,6 +121,7 @@ export function AskWiki() {
         update: updateLast,
         onRun: (run) => {
           activeRun.current = run;
+          if (controller.signal.aborted) void controlRun(run, 'stop').catch(() => undefined);
         },
       });
     } finally {
@@ -277,33 +282,30 @@ export function AskWiki() {
     setControlError('');
     const history = historyOf(messages);
 
-    setThreads((current) => ({
+    chatActions.updateMessages(chat.id, (current) => [
       ...current,
-      [mode]: [
-        ...current[mode],
-        { role: 'user', content: question },
-        {
-          role: 'assistant',
-          content: '',
-          ...(mode !== 'plan'
-            ? { questions: { items: [], selectedIds: [], revision: -1, accepting: true } }
-            : {}),
-        },
-      ],
-    }));
+      { role: 'user', content: question },
+      {
+        role: 'assistant',
+        content: '',
+        ...(mode !== 'plan'
+          ? { questions: { items: [], selectedIds: [], revision: -1, accepting: true } }
+          : {}),
+      },
+    ]);
     setDraft('');
     setPending(true);
-    setOpenProcess(threads[mode].length + 1);
+    setOpenProcess(messages.length + 1);
 
     try {
       if (mode === 'plan') {
-        await streamPlan(question);
+        await streamPlan(withPlanHistory(question, messages));
       } else {
         await streamAnswer(question, history, parent);
       }
     } catch (error) {
       const text = error instanceof Error ? error.message : 'Неизвестная ошибка';
-      updateLast(() => ({ role: 'assistant', content: `⚠️ ${text}` }));
+      updateLast((message) => ({ ...message, streaming: false, error: text }));
     } finally {
       abortRef.current = null;
       setPending(false);
@@ -364,17 +366,18 @@ export function AskWiki() {
     setQueuedFocus({ question, parent });
   }
 
+  if (!active) return null;
+
   return (
     <section className="ask">
-      <h1>{MODE_LABELS[mode]}</h1>
+      <h1>{chat.title}</h1>
       <label htmlFor="ask-mode">Режим:</label>{' '}
       <CustomSelect
         id="ask-mode"
         value={mode}
-        disabled={pending || !!queuedFocus}
         onChange={(value) => {
-          setMode(value as Mode);
-          setDraft('');
+          const id = chatActions.switchMode(value as Mode);
+          navigate(`/ask/${encodeURIComponent(id)}`);
         }}
         options={[
           { value: 'ask', label: 'Спроси Вики' },
@@ -396,6 +399,7 @@ export function AskWiki() {
           <Bubble
             key={`${mode}:${index}`}
             message={message}
+            showAnswerGraph={mode !== 'plan'}
             processOpen={openProcess === index}
             onToggleProcess={() => toggleProcess(index)}
             actionsDisabled={pending}

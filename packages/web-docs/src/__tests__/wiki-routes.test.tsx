@@ -22,13 +22,19 @@ describe('единственная страница приложения', () =>
     },
   );
 
-  it('оставляет в навигации только ссылку на вопросы', () => {
+  it('показывает создание чата, отдельные режимы и действия над разговором', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(html.match(/href="[^"]*"/g)).toEqual(['href="/ask"']);
+    expect(html).toMatch(/href="\/ask\/[^"]+"/);
+    expect(html).toContain('Новый чат');
+    expect(html).toContain('Режим нового чата');
+    expect(html).toContain('Закрепить чат');
+    expect(html).toContain('Удалить чат');
+    expect(html).toContain('Рассуждения');
+    expect(html).toContain('Планировщик правок');
     expect(html).toContain('Спроси Вики');
     expect(html).not.toContain('Обзор проекта');
     expect(html).not.toContain('Поиск по возможностям');

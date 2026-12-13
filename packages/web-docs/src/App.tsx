@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom';
+import { chatActions, useChats } from './ask/sessions';
 import { AskWiki } from './components/AskWiki';
 import { DisplaySettings } from './components/DisplaySettings';
 import { Sidebar } from './components/Sidebar';
@@ -19,11 +20,23 @@ const THEMES = [
 type Theme = (typeof THEMES)[number]['value'];
 
 export function WikiRoutes() {
-  // Старые закладки тоже открывают единственную страницу приложения.
+  const { chats, activeId } = useChats();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const requested = pathname.startsWith('/ask/') ? pathname.slice('/ask/'.length) : undefined;
+  const selected = chats.find((chat) => chat.id === requested)?.id ?? activeId;
+  useEffect(() => {
+    chatActions.select(selected);
+    if (pathname !== `/ask/${selected}`) navigate(`/ask/${selected}`, { replace: true });
+  }, [selected, pathname, navigate]);
+  // Контроллер потока остаётся смонтированным при переключении разговора.
+  // Только активный чат рисует интерфейс и граф; удаление размонтирует его.
   return (
-    <Routes>
-      <Route path="*" element={<AskWiki />} />
-    </Routes>
+    <>
+      {chats.map((chat) => (
+        <AskWiki key={chat.id} chat={chat} active={chat.id === selected} />
+      ))}
+    </>
   );
 }
 

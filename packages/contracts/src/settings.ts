@@ -40,6 +40,9 @@ export type CoreSettings = {
   chunkChars?: number;
   hardFileCharLimit?: number;
   requestTimeoutMs?: number;
+  /** Формат ответа авторов: JSON по умолчанию, XTXT — явное включение текстовой структуры. */
+  responseFormat?: 'json' | 'xtxt';
+  /** Число попыток получить ответ нужной формы, включая первую. По умолчанию 3. */
   maxRetries?: number;
   /** Ложь — не читать и не писать кэш ответов. */
   useCache?: boolean;

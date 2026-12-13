@@ -1,0 +1,88 @@
+.ask__thread > .ask__turn {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.answer-graph {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 1.25rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.answer-graph h3 {
+  margin: 0 0 0.65rem;
+}
+.answer-graph__hint,
+.answer-graph__empty,
+.answer-graph__stage {
+  color: var(--text-muted, #8b949e);
+  font-size: 0.85rem;
+}
+.answer-graph__toolbar,
+.answer-graph__legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 0.6rem;
+  font-size: 0.85rem;
+}
+.answer-graph__toolbar {
+  justify-content: space-between;
+}
+.answer-graph__toolbar button {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: inherit;
+  padding: 0.35rem 0.65rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.answer-graph__legend span:first-child {
+  color: #58a6ff;
+}
+.answer-graph__legend span:last-child {
+  color: #a371f7;
+}
+.answer-graph__canvas {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  contain: inline-size;
+  height: 340px;
+  min-height: 240px;
+}
+.answer-graph__canvas > div,
+.answer-graph__canvas canvas {
+  max-width: 100%;
+}
+.answer-graph__files {
+  margin-top: 0.75rem;
+}
+.answer-graph__files summary {
+  cursor: pointer;
+}
+.answer-graph__files ol {
+  padding-left: 1.8rem;
+}
+.answer-graph__files li {
+  margin-top: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.answer-graph__stage {
+  display: block;
+  margin-top: 0.2rem;
+}
+@media (max-width: 650px) {
+  .answer-graph {
+    padding: 0.65rem;
+  }
+  .answer-graph__canvas {
+    height: 270px;
+  }
+}

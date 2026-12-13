@@ -102,6 +102,70 @@ afterEach(async () => {
 });
 
 describe('adaptive file research', () => {
+  it('получает описания из текущего шага, включая enough, без повторного чтения и анализа', async () => {
+    const f = await fixture({ 'a.ts': 'export const a = 1;', 'b.ts': 'export const b = 2;' });
+    const description =
+      'Экспортирует константу a со значением 1. Она используется как начальное значение.';
+    const model = llm([
+      {
+        read: ['a.ts'],
+        fileDescriptions: [{ path: 'a.ts', description: 'До чтения не доверяем' }],
+      },
+      { read: ['b.ts'], fileDescriptions: [{ path: './a.ts', description }] },
+      {
+        enough: true,
+        fileDescriptions: [
+          { path: 'a.ts', description },
+          { path: 'b.ts', description: 'Экспортирует константу b со значением 2.' },
+          { path: 'unknown.ts', description: 'Непрочитанный путь' },
+          { path: '../outside.ts', description: 'За пределами проекта' },
+        ],
+      },
+    ]);
+    const result = await f.run(model);
+    const descriptions = f.events.filter((event) => event.type === 'research-file');
+    expect(descriptions.filter((event) => event.descriptionKind === 'research')).toEqual([
+      expect.objectContaining({ path: 'a.ts', description, round: 2, stage: 'source' }),
+      expect.objectContaining({
+        path: 'b.ts',
+        description: 'Экспортирует константу b со значением 2.',
+        round: 3,
+      }),
+    ]);
+    expect(descriptions[0]).toMatchObject({ descriptionKind: 'pending', description: '' });
+    expect(f.events.filter((event) => event.type === 'reading').map((event) => event.path)).toEqual(
+      ['a.ts', 'b.ts'],
+    );
+    expect(model.prompts[1]).toContain('export const a = 1;');
+    expect(model.prompts[2]).toContain('описание для графа: готово');
+    expect(result.source.pages[0]?.raw).toBe('export const a = 1;');
+    expect((await f.store.getFile('a.ts'))?.documentation).toMatchObject({ level: 'source' });
+    expect(model.complete).toHaveBeenCalledTimes(3);
+    expect(core.analyse).not.toHaveBeenCalled();
+  });
+
+  it('передаёт графу описания анализа и кеша только после успешного чтения', async () => {
+    const f = await fixture({ 'a.ts': 'export const a = 1;', 'b.ts': 'export const b = 2;' });
+    await f.run(llm([{ read: ['b.ts'], analyse: ['a.ts'] }, { enough: true }]));
+    const first = f.events.filter((event) => event.type === 'research-file');
+    expect(first.map((event) => [event.path, event.stage])).toEqual([
+      ['b.ts', 'source'],
+      ['a.ts', 'documentation'],
+    ]);
+    expect(first[1]?.description).toContain('Проверенный разбор');
+    expect(first.map((event) => event.descriptionKind)).toEqual(['pending', 'analysis']);
+    f.events.length = 0;
+    await f.run(llm([{ read: ['a.ts', 'b.ts', 'missing.ts'] }, { enough: true }]));
+    const reused = f.events.filter((event) => event.type === 'research-file');
+    expect(reused.map((event) => [event.path, event.stage])).toEqual([
+      ['a.ts', 'cache'],
+      ['b.ts', 'cache'],
+    ]);
+    expect(reused[0]?.description).toBe(first[1]?.description);
+    expect(reused.map((event) => event.descriptionKind)).toEqual(['analysis', 'pending']);
+    expect(core.analyse).toHaveBeenCalledTimes(1);
+  });
+
   it('первый шаг только с декомпозицией вопросов продолжается выбором материалов', async () => {
     const f = await fixture({ 'a.ts': 'A' });
     const model = llm([{ questions: ['Что делает a?'] }, { read: ['a.ts'] }, { enough: true }]);

@@ -113,6 +113,16 @@ export type ChatEvent =
   | { type: 'research-focus'; selectedIds: string[]; note: string; revision: number }
   | { type: 'run'; runId: string; controlToken: string }
   | { type: 'run-state'; state: import('./control').RunState }
+  /** Материал конкретного ответа: описание получено при чтении или из проверенного кеша. */
+  | {
+      type: 'research-file';
+      path: string;
+      round: number;
+      stage: 'source' | 'documentation' | 'cache';
+      description: string;
+      descriptionKind?: 'pending' | 'metadata' | 'analysis' | 'research';
+      edges: { from: string; to: string; reason: string }[];
+    }
   | {
       type: 'research';
       kind?: 'source' | 'finding';

@@ -19,6 +19,15 @@ export type ResearchFinding = {
   edges?: { from: string; to: string; reason: string }[];
 };
 
+export type ResearchFile = {
+  path: string;
+  round: number;
+  stage: 'source' | 'documentation' | 'cache';
+  description: string;
+  descriptionKind?: 'pending' | 'metadata' | 'analysis' | 'research';
+  edges: { from: string; to: string; reason: string }[];
+};
+
 /**
  * Клиент разговора.
  *
@@ -106,6 +115,7 @@ export type CallFlowEvent = {
 export type ChatEvent =
   | ({ type: 'run' } & RunCredentials)
   | { type: 'run-state'; state: RunState }
+  | ({ type: 'research-file' } & ResearchFile)
   | ({ type: 'research' } & ResearchFinding)
   | ({ type: 'research-questions' } & ResearchQuestions)
   | { type: 'stage'; stage: ChatStage; note: string }

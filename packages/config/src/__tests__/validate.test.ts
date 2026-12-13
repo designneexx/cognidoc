@@ -46,6 +46,23 @@ describe('валидация', () => {
     await expect(loadProjectConfig({ start: dir })).rejects.toThrow('core.concurrency');
   });
 
+  it.each(['json', 'xtxt'])('сохраняет явно выбранный формат ответа %s', async (responseFormat) => {
+    const dir = withConfig(
+      'cognidoc.config.mjs',
+      `export default { core: { responseFormat: '${responseFormat}', maxRetries: 3 } };`,
+    );
+    const { settings } = await loadProjectConfig({ start: dir });
+    expect(settings.core).toEqual({ responseFormat, maxRetries: 3 });
+  });
+
+  it('отвергает неподдерживаемый формат с указанием поля', async () => {
+    const dir = withConfig(
+      'cognidoc.config.mjs',
+      "export default { core: { responseFormat: 'markdown' } };",
+    );
+    await expect(loadProjectConfig({ start: dir })).rejects.toThrow('core.responseFormat');
+  });
+
   it('отвергает провайдера без нужного метода', async () => {
     const dir = withConfig(
       'cognidoc.config.mjs',

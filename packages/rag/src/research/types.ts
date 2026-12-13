@@ -47,6 +47,8 @@ export type Exploration = {
   attempts: Set<string>;
   queries: Set<string>;
   findings: { text: string; sources: string[] }[];
+  /** Заметки текущего вопроса; не заменяют универсальную документацию файла. */
+  fileDescriptions?: Map<string, string>;
   excerpts: Map<
     string,
     { path: string; fromLine: number; toLine: number; text: string; fullyShown?: boolean }

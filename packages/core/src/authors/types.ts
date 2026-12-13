@@ -11,6 +11,7 @@ import {
   type Shape,
 } from '../system/io/json';
 import { step, warn } from '../system/io/logger';
+import { describeXtxt, extractXtxt, XtxtExtractionError } from '../system/io/xtxt';
 import { fitAuthorInput } from './inputBudget';
 
 /**
@@ -55,7 +56,11 @@ const JSON_CONTRACT = [
   'Строго по этой схеме (комментарии /* */ — подсказки, в ответ их не включай):',
 ].join('\n');
 
-function systemPrompt(spec: AuthorSpec<unknown, unknown>): string {
+function systemPrompt(
+  spec: AuthorSpec<unknown, unknown>,
+  format: Config['responseFormat'],
+): string {
+  if (format === 'xtxt') return `${spec.system}\n${describeXtxt(spec.shape)}`;
   return `${spec.system}\n${JSON_CONTRACT}\n${describeShape(spec.shape)}`;
 }
 
@@ -93,7 +98,8 @@ async function consultWithRetry<In, Out>(
   spec: AuthorSpec<In, Out>,
   input: In,
 ): Promise<Out> {
-  const system = systemPrompt(spec as AuthorSpec<unknown, unknown>);
+  const format = ctx.config.responseFormat ?? 'json';
+  const system = systemPrompt(spec as AuthorSpec<unknown, unknown>, format);
   const fitted = fitAuthorInput(
     input,
     spec.buildPrompt,
@@ -149,6 +155,7 @@ async function consultWithRetry<In, Out>(
       system,
       user: request,
       shape: spec.shape,
+      responseFormat: format,
       ...(label ? { label } : {}),
     });
     throwIfAborted(ctx.signal);
@@ -157,10 +164,11 @@ async function consultWithRetry<In, Out>(
 
     let parsed: unknown;
     try {
-      parsed = extractJson(completion.text);
+      parsed =
+        format === 'xtxt' ? extractXtxt(completion.text, spec.shape) : extractJson(completion.text);
     } catch (error) {
       lastErrors = [describeExtractionFailure(error)];
-      request = repairPrompt(user, lastErrors);
+      request = repairPrompt(user, lastErrors, format);
       warn(
         `${who}: ${await explainExtractionFailure(error, completion, ctx, spec, attempt)} ` +
           nextStep(attemptsLeft, attempt, ctx.config.maxRetries),
@@ -171,9 +179,9 @@ async function consultWithRetry<In, Out>(
     const result = validate<unknown>(parsed, spec.shape);
     if (!result.ok) {
       lastErrors = result.errors;
-      request = repairPrompt(user, lastErrors);
+      request = repairPrompt(user, lastErrors, format);
       warn(
-        `${who}: JSON разобран, но форма не та — ${result.errors.slice(0, 3).join('; ')}. ` +
+        `${who}: ${format.toUpperCase()} разобран, но форма не та — ${result.errors.slice(0, 3).join('; ')}. ` +
           `Это значит, модель ответила структурой другого вида, чем требует схема роли. ` +
           nextStep(attemptsLeft, attempt, ctx.config.maxRetries),
       );
@@ -195,6 +203,7 @@ async function consultWithRetry<In, Out>(
 
 /** Короткая формулировка для промпта починки: модели нужен диагноз, не рассказ. */
 function describeExtractionFailure(error: unknown): string {
+  if (error instanceof XtxtExtractionError) return error.message;
   if (error instanceof JsonExtractionError) {
     switch (error.reason) {
       case 'empty':
@@ -222,7 +231,7 @@ async function explainExtractionFailure<In, Out>(
   spec: AuthorSpec<In, Out>,
   attempt: number,
 ): Promise<string> {
-  if (!(error instanceof JsonExtractionError)) {
+  if (!(error instanceof JsonExtractionError) && !(error instanceof XtxtExtractionError)) {
     return `ответ не разобран (${error instanceof Error ? error.message : String(error)}).`;
   }
 
@@ -238,7 +247,7 @@ async function explainExtractionFailure<In, Out>(
   if (completion.jsonModeRefused) {
     parts.push('Режим JSON этим эндпоинтом не поддерживается, форму держит только промпт.');
   }
-  if (error.reason === 'no-json' && error.excerpt) {
+  if (error instanceof JsonExtractionError && error.reason === 'no-json' && error.excerpt) {
     parts.push(`Ответ начинается так: «${error.excerpt.slice(0, 80)}».`);
   }
 
@@ -256,7 +265,11 @@ function nextStep(attemptsLeft: number, attempt: number, maxRetries: number): st
   return `Переспрашиваю с перечислением ошибок (попытка ${attempt + 1} из ${maxRetries}).`;
 }
 
-function repairPrompt(original: string, errors: string[]): string {
+function repairPrompt(
+  original: string,
+  errors: string[],
+  format: Config['responseFormat'],
+): string {
   return [
     original,
     '',
@@ -268,7 +281,9 @@ function repairPrompt(original: string, errors: string[]): string {
       .join('\n')
       .slice(0, 1000),
     '',
-    'Повтори ответ, строго соблюдая схему. Только JSON.',
+    format === 'xtxt'
+      ? 'Повтори весь ответ в блоках XTXT по указанным полям и типам. Заверши строкой @complete.'
+      : 'Повтори ответ, строго соблюдая схему. Только JSON.',
   ].join('\n');
 }
 

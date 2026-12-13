@@ -94,7 +94,11 @@ export function createFileResearch(options: CacheOptions) {
       ) {
         await checkpoint();
         await assertSnapshot(options, file, previous.dependencies, signal);
-        return { ...file, ...ready, dependencies: { ...previous.dependencies }, reused: true };
+        // Старый кэш мог содержать обрезанный абзац README. Прямые сведения дёшево
+        // обновляются в ответе из того же снимка. Запись здесь могла бы затереть
+        // авторскую документацию параллельно завершившегося анализа.
+        const refreshed = ready.level === 'source' ? { ...ready, page: sourcePage(file) } : ready;
+        return { ...file, ...refreshed, dependencies: { ...previous.dependencies }, reused: true };
       }
       await assertSnapshot(options, file, requested, signal);
       const document = analyse

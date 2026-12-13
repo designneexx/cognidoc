@@ -2,6 +2,7 @@ import type { ResearchRun } from '../index-store/research-store';
 import type { ResearchDecision } from '../schemas/research';
 import { createFileResearch } from './cache';
 import { decide } from './decision';
+import { reportFileDescriptions } from './descriptions';
 import { listResearchDirectory } from './files';
 import { inspectLines } from './inspect';
 import { readOne, reportFindings, sourceOf } from './material';
@@ -34,6 +35,7 @@ export function createExplorer(
       attempts: new Set(),
       queries: new Set(),
       findings: [],
+      fileDescriptions: new Map(),
       excerpts: new Map(),
       enough: false,
       discoveries: [],
@@ -47,6 +49,8 @@ export function createExplorer(
         if (
           !event ||
           typeof event !== 'object' ||
+          // Описание для визуализации повторяет зависимости; подсказки берём из research.
+          ('type' in event && event.type === 'research-file') ||
           !('edges' in event) ||
           !Array.isArray(event.edges)
         )
@@ -90,6 +94,7 @@ export function createExplorer(
         new Set(state.files.keys()),
       );
       latestDecisionRevision = decisionRevision;
+      reportFileDescriptions(decision, state, request);
       reportFindings(decision, state, request);
       if (guidance.snapshot().revision !== decisionRevision) continue;
       if (decision.enough && state.files.size > 0) {

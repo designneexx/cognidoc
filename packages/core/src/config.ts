@@ -121,7 +121,9 @@ export type Config = {
   concurrency: number;
   /** Таймаут одного запроса, мс. */
   requestTimeoutMs: number;
-  /** Сколько раз повторять запрос при сетевой ошибке или битом JSON. */
+  /** Формат ответа авторов; XTXT включается явно вместо JSON. */
+  responseFormat: NonNullable<CoreSettings['responseFormat']>;
+  /** Число попыток получить ответ нужной формы, включая первую. По умолчанию 3. */
   maxRetries: number;
 
   /** Файл крупнее — режется на чанки. Символы, не токены: считаем дёшево. */
@@ -173,6 +175,12 @@ function pick<T>(value: T | undefined, fallback: T): T {
   return value === undefined ? fallback : value;
 }
 
+function readResponseFormat(value: unknown): Config['responseFormat'] {
+  if (value === undefined) return 'json';
+  if (value === 'json' || value === 'xtxt') return value;
+  throw new Error('core.responseFormat / COGNIDOC_RESPONSE_FORMAT: ожидается json или xtxt');
+}
+
 /**
  * Собирает конфигурацию прогона.
  *
@@ -198,6 +206,7 @@ export function loadConfig(overrides: ConfigOverrides = {}, settings: CoreSettin
     contextTokens: pick(settings.contextTokens, intEnv('COGNIDOC_CONTEXT_TOKENS', 0)),
     concurrency: pick(settings.concurrency, intEnv('COGNIDOC_CONCURRENCY', 4)),
     requestTimeoutMs: pick(settings.requestTimeoutMs, intEnv('COGNIDOC_TIMEOUT_MS', 120_000)),
+    responseFormat: readResponseFormat(settings.responseFormat ?? env('COGNIDOC_RESPONSE_FORMAT')),
     maxRetries: pick(settings.maxRetries, intEnv('COGNIDOC_MAX_RETRIES', 3)),
 
     maxFileChars: pick(settings.maxFileChars, intEnv('COGNIDOC_MAX_FILE_CHARS', 24_000)),

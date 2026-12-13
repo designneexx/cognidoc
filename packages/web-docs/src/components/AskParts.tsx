@@ -1,9 +1,11 @@
 import type { FileDiff, FileReport, PlanResult, PlanStep } from '../ask/api';
-import type { ChatMode, RunCredentials } from '../ask/chat';
+import type { RunCredentials } from '../ask/chat';
 import { fileLabel, toneOf } from '../ask/fileStatus';
+import type { Mode } from '../ask/modes';
 import type { ChatTurn, PlanDraft } from '../ask/turn';
 import { findPage } from '../docs/doc';
 import { AnswerActions } from './AnswerActions';
+import { AnswerGraph3D } from './AnswerGraph3D';
 import { AnswerSections } from './AnswerSections';
 import { CallTraceGraph } from './CallTraceGraph';
 import { DiffView } from './DiffView';
@@ -27,27 +29,9 @@ import { SourceLink } from './SourceLink';
  * по разделам. Короткий ответ остаётся отдельной настройкой разговора,
  * а планировщик правок использует свой поток и свою историю.
  */
-export type Mode = 'ask' | 'reasoning' | 'plan' | 'askShort';
-
-export function chatModeOf(mode: Exclude<Mode, 'plan'>): ChatMode {
-  return mode === 'askShort' ? 'short' : mode === 'reasoning' ? 'reasoning' : 'chat';
-}
+export { chatModeOf, MODE_LABELS, MODE_PLACEHOLDERS, type Mode } from '../ask/modes';
 
 export type AskExamples = readonly string[];
-
-export const MODE_LABELS: Record<Mode, string> = {
-  ask: 'Спроси Вики',
-  reasoning: 'Рассуждения',
-  plan: 'Планировщик правок',
-  askShort: 'Спроси Вики (коротко)',
-};
-
-export const MODE_PLACEHOLDERS: Record<Mode, string> = {
-  ask: 'Вопрос о проекте',
-  reasoning: 'Вопрос для подробного исследования',
-  plan: 'Задача для планировщика',
-  askShort: 'Спроси Вики (коротко)',
-};
 
 /**
  * Источники кликабельны: ответ без возможности проверить его — половина ответа.
@@ -373,6 +357,7 @@ export function Bubble({
   actionsDisabled = false,
   onRefine,
   onFocusRefine,
+  showAnswerGraph = true,
 }: {
   message: ChatTurn;
   processOpen: boolean;
@@ -380,12 +365,19 @@ export function Bubble({
   actionsDisabled?: boolean;
   onRefine?: (question: string, parent: RunCredentials) => void;
   onFocusRefine?: (question: string, parent: RunCredentials) => void;
+  showAnswerGraph?: boolean;
 }) {
   const streaming = message.streaming === true && message.process?.working === true;
   const hasSections = (message.sections?.length ?? 0) > 0;
 
   return (
     <div className={`ask__turn ask__turn--${message.role}`}>
+      {showAnswerGraph && message.role === 'assistant' && !message.plan && !message.planDraft ? (
+        <AnswerGraph3D
+          graph={message.answerGraph}
+          working={message.streaming || message.questions?.accepting}
+        />
+      ) : null}
       {message.questions ? (
         <ResearchQuestions
           board={message.questions}

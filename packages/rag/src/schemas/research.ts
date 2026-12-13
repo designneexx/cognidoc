@@ -43,6 +43,10 @@ const decision = z.object({
     .default([]),
   enough: z.boolean().default(false),
   note: z.string().default(''),
+  fileDescriptions: z
+    .array(z.object({ path: z.string().min(1), description: z.string().trim().min(1).max(2000) }))
+    .max(18)
+    .default([]),
   findings: z
     .array(z.object({ text: z.string().max(3000), sources: z.array(z.string()).min(1).max(12) }))
     .max(5)

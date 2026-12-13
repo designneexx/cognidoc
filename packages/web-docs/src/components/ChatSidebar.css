@@ -1,0 +1,133 @@
+.chat-sidebar {
+  padding: 18px 12px 32px;
+}
+.chat-sidebar__header {
+  display: flex;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.chat-sidebar__header h2 {
+  font-size: 18px;
+  margin: 0 8px;
+  font-weight: 650;
+}
+.chat-sidebar__new {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+.chat-sidebar__new label {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 0 8px;
+}
+.chat-sidebar__new select,
+.chat-sidebar__create,
+.chat-sidebar__error button {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface);
+}
+.chat-sidebar__create {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+  background: var(--accent-soft);
+}
+.chat-sidebar__create:hover {
+  border-color: var(--accent);
+}
+.chat-sidebar__group {
+  margin: 20px 0;
+}
+.chat-sidebar__group h3 {
+  margin: 0 8px 8px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.chat-sidebar__group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.chat-sidebar__item {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 8px;
+}
+.chat-sidebar__item:hover {
+  background: var(--code-bg);
+}
+.chat-sidebar__item--active {
+  background: var(--accent-soft);
+}
+.chat-sidebar__link {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 8px;
+  color: var(--text);
+  text-decoration: none;
+}
+.chat-sidebar__item--active .chat-sidebar__link {
+  color: var(--accent);
+}
+.chat-sidebar__title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.chat-sidebar__state {
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.chat-sidebar__actions {
+  display: flex;
+  padding-right: 3px;
+}
+.chat-sidebar__actions button {
+  cursor: pointer;
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  border-radius: 5px;
+  width: 26px;
+  height: 30px;
+  font: inherit;
+  font-size: 17px;
+}
+.chat-sidebar__actions button:hover,
+.chat-sidebar__actions button:focus-visible {
+  background: var(--surface);
+  color: var(--text);
+}
+.chat-sidebar__actions button[aria-pressed='true'] {
+  color: var(--accent);
+}
+.chat-sidebar__hint {
+  margin: 24px 8px 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.chat-sidebar__error {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.chat-sidebar__error p {
+  margin: 0 0 8px;
+}

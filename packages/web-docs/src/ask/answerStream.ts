@@ -12,6 +12,7 @@ import {
 } from './chat';
 import { applyResearchEvent, isTerminal, withRunState } from './lifecycle';
 import { pushLine, withStage } from './process';
+import { recordResearchGraph } from './researchGraph';
 import type { AnswerCallFlow, AnswerPipeline, AnswerSection, ChatTurn, Process } from './turn';
 
 const FLUSH_MS = 100;
@@ -138,7 +139,18 @@ export function streamChatAnswer({
     )
       return;
     if (event.type === 'research') {
-      update((message) => ({ ...applyResearchEvent(message, event), process }));
+      update((message) => ({
+        ...applyResearchEvent(message, event),
+        answerGraph: recordResearchGraph(message.answerGraph, event),
+        process,
+      }));
+      return;
+    }
+    if (event.type === 'research-file') {
+      update((message) => ({
+        ...message,
+        answerGraph: recordResearchGraph(message.answerGraph, event),
+      }));
       return;
     }
     if (event.type === 'research-questions') {
@@ -266,6 +278,10 @@ export function streamChatAnswer({
     }
 
     if (event.type === 'reading') {
+      update((message) => ({
+        ...message,
+        answerGraph: recordResearchGraph(message.answerGraph, event),
+      }));
       process = pushLine(process, {
         kind: 'reading',
         paths: [event.path],
