@@ -17,6 +17,7 @@ export type GenerationIdentity = {
 
 /** Публикуется вместе с документом: незавершённый прогон не становится готовым. */
 export type GenerationMetadata = GenerationIdentity & {
+  nodeGraph?: true;
   fileFingerprints?: Record<string, string>;
   mode: GenerationMode;
   complete: boolean;
@@ -61,10 +62,23 @@ export function generationIdentity(
   store: SyncFileReader,
   config: Config,
 ): GenerationIdentity {
+  return { sourceFingerprint: sourceFingerprint(being, store), ...analysisIdentity(config) };
+}
+
+/** Проверка настроек опубликованного графа без повторного сканирования исходников. */
+export function inspectNodeGraphConfig(
+  settings: CoreSettings,
+  mode: GenerationMode = 'full',
+): Omit<GenerationIdentity, 'sourceFingerprint'> {
+  return analysisIdentity(loadConfig({ nodeGraph: true, mode }, settings));
+}
+
+function analysisIdentity(config: Config) {
   const executionOptions = new Set([
     'apiKey',
     'provider',
     'mode',
+    ...(config.nodeGraph ? ['tokenBudget'] : []),
     'dryRun',
     'useCache',
     'verbose',
@@ -76,9 +90,8 @@ export function generationIdentity(
       .sort(([left], [right]) => left.localeCompare(right)),
   );
   return {
-    sourceFingerprint: sourceFingerprint(being, store),
     configFingerprint: digest(analysisConfig),
-    rulesVersion: GENERATION_RULES_VERSION,
+    rulesVersion: config.nodeGraph ? 'node-graph.v1' : GENERATION_RULES_VERSION,
   };
 }
 

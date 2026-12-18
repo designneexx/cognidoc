@@ -1,3 +1,4 @@
+import type { NodeGraph } from '@cognidoc/contracts';
 import type {
   Capability,
   Component,
@@ -61,6 +62,7 @@ export type DocNeighbour = { relPath: string; purpose: string };
  * Прошла машинную проверку ссылки на строки — иначе её бы здесь не было.
  */
 export type DocNode = {
+  id?: string;
   name: string;
   kind: string;
   description: string;
@@ -125,6 +127,7 @@ export type DocPage = {
 export type { DocCategory } from './categories';
 
 export type Documentation = {
+  nodeGraph?: NodeGraph;
   generation?: GenerationMetadata;
   project: string;
   purpose: string;
@@ -147,6 +150,7 @@ export type Documentation = {
 };
 
 export type DocumentationInput = {
+  nodeGraph?: NodeGraph;
   generation?: GenerationMetadata;
   documented: FileNode[];
   graph: DependencyGraph;
@@ -207,6 +211,7 @@ export function buildDocumentation(input: DocumentationInput): Documentation {
     .map((file) =>
       describePage({
         file,
+        ...(input.nodeGraph ? { nodeGraph: true } : {}),
         graph: input.graph,
         representations: input.representations,
         verdicts: input.verdicts,
@@ -221,6 +226,7 @@ export function buildDocumentation(input: DocumentationInput): Documentation {
 
   return {
     ...(input.generation ? { generation: input.generation } : {}),
+    ...(input.nodeGraph ? { nodeGraph: input.nodeGraph } : {}),
     project: input.projectName,
     purpose: input.purpose,
     generatedAt: new Date().toISOString(),

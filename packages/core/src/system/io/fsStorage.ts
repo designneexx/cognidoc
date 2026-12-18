@@ -119,6 +119,7 @@ export function createFsStorage(rootDir: string): StorageProvider {
     async delete(projectId: string, id: string): Promise<boolean> {
       // Ищем снимок во всех kind (id должен быть уникален)
       const kinds = [
+        'node-syntax',
         'inventory',
         'graph',
         'representations',
@@ -149,6 +150,7 @@ export function createFsStorage(rootDir: string): StorageProvider {
 
     async updateStatus(projectId: string, id: string, status: SnapshotStatus): Promise<void> {
       const kinds = [
+        'node-syntax',
         'inventory',
         'graph',
         'representations',

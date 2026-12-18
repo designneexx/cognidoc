@@ -97,11 +97,6 @@ export function usagesOf(
     .slice(0, limit);
 }
 
-/** Сколько разных файлов задействуют узел: грубая мера его распространённости. */
-export function reachOf(usages: NodeUsage[]): number {
-  return new Set(usages.map((usage) => usage.relPath)).size;
-}
-
 /** Одна и та же сущность: файл, имя и диапазон совпадают. */
 function isSameEntity(left: EntityNode, right: EntityNode): boolean {
   return (

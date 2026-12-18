@@ -249,6 +249,7 @@ export type EntityRelation = {
  * узел, которого в коде нет, отбрасывается вместе со своим описанием.
  */
 export type EntityNode = {
+  id?: string;
   name: string;
   /**
    * Класс, которому принадлежит метод.
@@ -296,16 +297,6 @@ export type EntityNode = {
   selfDescriptveness: number; // 0-1, насколько описание самодостаточно: 0 — без контекста не понять, 1 — всё ясно из описания
 };
 
-/** Направленная связь между сущностями и подтверждающий участок кода. */
-export type EntityEdge = {
-  from: EntityNode;
-  to: EntityNode;
-  kind: string;
-  evidence: Evidence;
-  /** Заполнено, только если связь пересекает границу пакета или сервиса. */
-  boundary?: CrossBoundaryRelation;
-};
-
 /** Что Программист-инженер понял про один файл (или про один цикл). */
 export type FileRepresentation = {
   componentId: string;
@@ -350,23 +341,6 @@ export type EpistemicVerdict = {
   kind: 'foundation' | 'contract' | 'mechanism' | 'composition' | 'periphery';
   reason: string;
   presupposes: string[];
-};
-
-export type Group = {
-  name: string;
-  rationale: string;
-  /** Имя более общей группы. Пусто у верхнеуровневых. */
-  parent?: string;
-  /**
-   * Компоненты группы. Один компонент может входить в несколько групп:
-   * часть системы нередко служит нескольким назначениям сразу, и выбор
-   * одного из них был бы произволом, а не классификацией.
-   */
-  componentIds: string[];
-};
-
-export type Classification = {
-  groups: Group[];
 };
 
 /**

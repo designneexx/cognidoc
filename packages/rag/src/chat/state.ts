@@ -85,11 +85,6 @@ export function materialPages(state: ChatState): CorpusPage[] {
     .map((item) => item.page);
 }
 
-/** Сколько знаков займёт материал целиком: по нему решается форма ответа. */
-export function materialChars(pages: CorpusPage[]): number {
-  return pages.reduce((total, page) => total + page.text.length, 0);
-}
-
 /** Учёт стоимости: одно обращение к модели и его контекст. */
 export function account(state: ChatState, messages: { content: string }[]): void {
   state.calls += 1;

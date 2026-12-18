@@ -23,8 +23,6 @@ export const logMessages = {
   info: (message: string): string => `   ${message}`,
   step: (message: string): string => `   · ${message}`,
   warn: (message: string): string => `   ! ${message}`,
-  debug: (label: string, payload: unknown): string =>
-    `   · ${label}: ${JSON.stringify(payload).slice(0, 400)}`,
   project: (rootDir: string): string => `\nПроект: ${rootDir}`,
   dryRun: 'Режим: сухой прогон, обращений к модели не будет',
   models: (fast: string, heavy: string): string => `Модели: ${fast} (разбор) / ${heavy} (синтез)`,

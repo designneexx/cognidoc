@@ -18,6 +18,7 @@ import {
   withSupplement,
   type CodeGap,
 } from './repair';
+import { renderResearchEvidence, researchEvidenceSize } from './researchEvidence';
 
 /**
  * Ответ одним вызовом.
@@ -35,6 +36,17 @@ import {
  * не приведены» — при том что файл лежал рядом и открывался одной операцией.
  */
 
+const AUTHORING_POLICY = [
+  'По просьбе написать документацию, инструкцию, README, SKILL.md или пример кода',
+  'верни готовый текст прямо в ответе. Для подготовки текста переход в Планировщик не нужен.',
+  'Если запрошены материалы для нескольких пакетов, подготовь материал для каждого:',
+  'сохрани названные пакеты и запрошенный формат, не заменяй результат советом продолжить исследование.',
+  'Конкретные факты проверяй по материалам; недостающие сведения уточняй через блок дочитывания.',
+  'Направляй в Планировщик правок, только если пользователь просит применить изменения,',
+  'создать, сохранить или удалить файлы в репозитории. Само чтение кода для подготовки ответа',
+  'не требует Планировщика. Не утверждай, что файлы записаны или изменения применены.',
+].join('\n');
+
 const SYSTEM = [
   'Ты — Вики, помощник по этому проекту. Ты рассказываешь, как всё устроено.',
   'Тебе дают ПЕРЕЧЕНЬ исследованных единиц документации, ПОДРОБНОСТИ с описаниями',
@@ -50,10 +62,7 @@ const SYSTEM = [
   '  внутреннее устройство, только когда оно нужно для ответа или явно запрошено;',
   '- поясняй причину решения, только если она подтверждается документацией;',
   '',
-  'Это помощник по документации, а не инструмент правок. Если читатель просит',
-  'что-то ИЗМЕНИТЬ или ПРОЧИТАТЬ КОД для правки — не составляй план и не описывай,',
-  'какие строки менять: скажи одной фразой, что для этого есть Планировщик правок,',
-  'и коротко — что он умеет. Объяснять устройство при этом можно и нужно.',
+  AUTHORING_POLICY,
   '',
   'Отвечай по тому, что тебе дали, и используй всё, что дали.',
   'Если в исходнике есть команда, строка скрипта, значение параметра — приводи их',
@@ -88,12 +97,15 @@ const SYSTEM = [
   '',
   'Обычно достаточно 3–7 коротких абзацев или компактного списка: ответ должен быстро читаться',
   'и раскрывать важные условия, связи и ограничения. На простой вопрос отвечай короче;',
-  'не растягивай ответ ради объёма. Ссылайся на источники, называя путь в обратных кавычках.',
+  'не растягивай ответ ради объёма. Явно запрошенные формат и полнота результата важнее обычной краткости:',
+  'готовые документы и несколько материалов не сокращай до общего обзора.',
+  'Ссылайся на источники, называя путь в обратных кавычках.',
   'Отвечай по-русски, markdown-ом.',
 ].join('\n');
 
 const SHORT_SYSTEM = [
   'Ты — Вики, помощник по документации этого проекта.',
+  AUTHORING_POLICY,
   'Резюме показывается отдельно: не вставляй в ответ блок «Коротко» или отдельную сводку.',
   'Ответь прямо на вопрос, сухо и по делу, без вступления и воды.',
   'Используй только предоставленные материалы; не додумывай отсутствующие факты.',
@@ -105,6 +117,7 @@ const SHORT_SYSTEM = [
   'Блок будет прочитан, и ответ переписан. Краткость — не повод остановиться на «не прочитано».',
   'Не пиши вместо блока «не показано», «тела нет»: назови путь в блоке — его прочтут.',
   'Обычно достаточно одного-двух предложений. Не составляй разделы и списки, если без них можно ответить.',
+  'Если явно запрошены готовые документы или несколько материалов, сохрани их формат и полноту.',
   'Ссылайся на источники, называя путь в обратных кавычках. Отвечай по-русски, markdown-ом.',
 ].join('\n');
 
@@ -143,10 +156,13 @@ const MIN_SOURCE_CHARS = 1_200;
  * за отведённое ей место. Поэтому пол соблюдается за счёт описания, а когда
  * не хватает и на пол — всё достаётся исходнику.
  */
-function split(budget: number): { description: number; source: number } {
+function split(budget: number, sourceLength?: number): { description: number; source: number } {
   const description = Math.min(DESCRIPTION_CAP, Math.floor(budget * 0.4));
   const source = budget - description;
 
+  // У небольшого узла исходник целиком умещается, а свидетельства бывают длиннее кода.
+  if (sourceLength !== undefined && sourceLength <= source)
+    return { description: Math.min(DESCRIPTION_CAP, budget - sourceLength), source: sourceLength };
   if (source >= MIN_SOURCE_CHARS) return { description, source };
 
   return {
@@ -159,7 +175,7 @@ function renderUnit(
   page: CorpusPage,
   budget: number,
   question: string,
-): { text: string; truncated: boolean } {
+): { text: string; truncated: boolean; sourceComplete: boolean } {
   const raw = page.raw ?? '';
   const description = page.text;
   const boilerplate = page.summary
@@ -170,11 +186,12 @@ function renderUnit(
   if (!raw) {
     const text = [boilerplate, notice, description].filter(Boolean).join('\n');
 
-    return { text: text.slice(0, budget), truncated: text.length > budget };
+    return { text: text.slice(0, budget), truncated: text.length > budget, sourceComplete: false };
   }
 
   const { description: descriptionShare, source: sourceShare } = split(
     Math.max(0, budget - boilerplate.length - 80),
+    page.nodeEvidence ? raw.length : undefined,
   );
 
   const shown = description.slice(0, descriptionShare);
@@ -191,7 +208,15 @@ function renderUnit(
     '```',
   ].join('\n');
 
-  return { text: truncate(text, budget), truncated: descriptionCut || raw.length > sourceShare };
+  return {
+    text: truncate(text, budget),
+    truncated: descriptionCut || raw.length > sourceShare,
+    sourceComplete:
+      raw.length <= sourceShare &&
+      text.length <= budget &&
+      page.rawMode !== 'fragment' &&
+      (!page.rawState || page.rawState === 'ok'),
+  };
 }
 
 function renderDetails(
@@ -200,7 +225,7 @@ function renderDetails(
   config: RagConfig,
   allSelected = false,
   question = '',
-): { text: string; truncated: string[]; shown: CorpusPage[] } {
+): { text: string; truncated: string[]; complete: string[] } {
   /**
    * К подробным добавляются мелкие единицы, даже если они не попали в первые
    * четыре. Корневой `package.json` — это три килобайта, в которых лежит
@@ -259,13 +284,8 @@ function renderDetails(
       budget,
     ),
     truncated: rendered.filter((item) => item.truncated).map((item) => item.path),
-    shown: detailed,
+    complete: rendered.filter((item) => item.sourceComplete).map((item) => item.path),
   };
-}
-
-/** Сколько единиц показать подробно: остальные идут кратко. */
-export function detailedPaths(pages: CorpusPage[]): string[] {
-  return pages.slice(0, DETAILED_UNITS).map((page) => page.path);
 }
 
 /** Поток без служебного блока: хвост, похожий на его начало, придерживается. */
@@ -401,13 +421,15 @@ export async function writeSingle(params: {
   params.emit({ type: 'shape', kind: 'single', why: '' });
 
   let truncated: string[] = [];
+  let present: string[] = [];
   const question = promptQuestion(params.state);
   const messages = contextMessages({
     system: params.mode === 'short' ? SHORT_SYSTEM : SYSTEM,
     question: `Вопрос: ${question}`,
     history: params.history,
     config: params.config,
-    cap: params.config.fastContextChars,
+    // Короткий ответ не означает повторное урезание уже исследованного материала.
+    cap: params.allSelected ? undefined : params.config.fastContextChars,
     blocks: [
       {
         heading: 'ПЕРЕЧЕНЬ ИССЛЕДОВАННЫХ ЕДИНИЦ ДОКУМЕНТАЦИИ (может быть сокращён):',
@@ -417,15 +439,25 @@ export async function writeSingle(params: {
         heading: 'МАТЕРИАЛ:',
         text: params.pages.map((page) => page.raw || page.text).join('\n'),
         render: (limit) => {
+          const [evidenceLimit] = allocateByNeed(
+            [researchEvidenceSize(params.source.research), Number.MAX_SAFE_INTEGER],
+            limit,
+          );
+          const evidence = renderResearchEvidence(
+            params.source.research,
+            evidenceLimit ?? 0,
+            question,
+          );
           const material = renderDetails(
             params.pages,
-            limit,
+            Math.max(0, limit - evidence.length - (evidence ? 2 : 0)),
             params.config,
             params.allSelected,
             question,
           );
           truncated = material.truncated;
-          return material.text;
+          present = material.complete;
+          return [evidence, material.text].filter(Boolean).join('\n\n');
         },
       },
     ],
@@ -455,7 +487,7 @@ export async function writeSingle(params: {
     messages,
     state: params.state,
     source: params.source,
-    present: params.pages.map((page) => page.path),
+    present,
     llm: params.llm,
     config: params.config,
     emit: params.emit,

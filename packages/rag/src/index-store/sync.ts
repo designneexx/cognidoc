@@ -3,11 +3,11 @@ import type { BaseEmbedding } from 'llamaindex';
 import type pg from 'pg';
 import type { CorpusPage } from '../corpus/types';
 import { embeddedNodes, type SplitOptions } from './chunks';
-import type { IndexStoreConfig } from './config';
+import { indexIdentity, type IndexStoreConfig } from './config';
 import { hasDocumentation } from './documentation';
 import { toIndexedDocuments } from './documents';
 import { info } from './log';
-import { publish, retire } from './publish';
+import { publish, retire, retireLexical } from './publish';
 
 /**
  * Синхронизация индекса поколениями.
@@ -24,6 +24,7 @@ import { publish, retire } from './publish';
  */
 
 export type SyncOptions = {
+  nodeGraph?: true;
   config: IndexStoreConfig;
   pool: pg.Pool;
   pages: CorpusPage[];
@@ -36,7 +37,7 @@ export type SyncOptions = {
   documentation: string;
   splitOptions: SplitOptions;
   /** Модель эмбеддингов передаётся снаружи, чтобы тесты не ходили в сеть. */
-  emitter: BaseEmbedding;
+  emitter?: BaseEmbedding;
   /**
    * Переиндексировать принудительно, даже если это поколение уже опубликовано.
    *
@@ -186,7 +187,7 @@ export function adapterStore(store: {
 
 /** Активное поколение собрано из того же артефакта той же моделью. */
 function isCurrent(current: IndexState | undefined, generation: string, options: SyncOptions) {
-  const { embedding } = options.config;
+  const embedding = indexIdentity(options.config);
 
   return (
     current?.activeGeneration === generation &&
@@ -207,7 +208,10 @@ export async function syncIndex(
   deps: SyncDeps,
 ): Promise<SyncResult | undefined> {
   const { config, pool } = options;
-  const generation = generationOf(config.projectId, options.generatedAt);
+  const generation =
+    generationOf(config.projectId, options.generatedAt) +
+    (options.nodeGraph ? ':node-graph' : '') +
+    (config.searchMode === 'lexical' ? ':lexical' : '');
 
   return withProjectLock(pool, config.projectId, async () => {
     const current = await activeState(pool, config.projectId);
@@ -240,6 +244,21 @@ async function publishNewGeneration(
     throw new Error('Индекс не синхронизирован: корпус пуст — документация не сгенерирована.');
   }
 
+  if (options.config.searchMode === 'lexical') {
+    await publish(options, generation);
+    if (current?.embedModel === 'cognidoc-lexical-v1' && current.activeGeneration !== generation)
+      await retireLexical(options, current.activeGeneration);
+    // Векторные коллекции прежнего режима не трогаем: их модель/таблица могут
+    // отличаться. Их наличие не мешает лексическому поиску по документации.
+    info(`поколение ${generation}: документов ${documents.length}, поиск без эмбеддингов`);
+    return {
+      generation,
+      documents: documents.length,
+      chunks: 0,
+      replaced: current?.activeGeneration,
+    };
+  }
+  if (!options.emitter) throw new Error('Семантическому индексу нужен провайдер эмбеддингов.');
   const nodes = await embeddedNodes(documents, options.emitter, options.splitOptions);
 
   /**

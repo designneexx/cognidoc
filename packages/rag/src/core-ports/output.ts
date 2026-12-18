@@ -95,6 +95,10 @@ export async function syncPreparedDocumentation(
   { retainFull = true, force = false }: { retainFull?: boolean; force?: boolean } = {},
 ): Promise<SyncResult | undefined> {
   const incoming = parseDocumentation(content).generation;
+  if (incoming?.nodeGraph && incoming.dryRun) {
+    process.stderr.write('[output] пробный граф сохранён только на диске, индексация пропущена\n');
+    return;
+  }
   if (
     retainFull &&
     !force &&
@@ -107,6 +111,7 @@ export async function syncPreparedDocumentation(
     if (
       active &&
       ready?.mode === 'full' &&
+      ready.nodeGraph === incoming.nodeGraph &&
       ready.complete &&
       !ready.dryRun &&
       !ready.customProvider &&

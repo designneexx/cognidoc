@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { contextCharsOf, loadRagConfig, type RagConfig } from '../config';
 import { describeFailure, isContextOverflow } from '../llm';
-import { fitToBudget } from '../retrieve/budget';
 
 /**
  * Переполнение окна контекста проверяется по причине, а не по симптому.
@@ -89,18 +88,6 @@ describe('бюджет контекста', () => {
 
   it('окно в один токен не превращается в NaN и не обещает места', () => {
     expect(contextCharsOf(config({ contextTokens: 1, contextCharBudget: 1_000_000 }))).toBe(0);
-  });
-
-  it('лимит на единицу не обходит общий бюджет', () => {
-    const units = [
-      { path: 'a', text: 'м'.repeat(10_000) },
-      { path: 'b', text: 'м'.repeat(10_000) },
-    ];
-
-    const fitted = fitToBudget(units, 1_000, 48_000);
-    const total = fitted.reduce((sum, unit) => sum + unit.text.length, 0);
-
-    expect(total).toBeLessThanOrEqual(1_000);
   });
 });
 

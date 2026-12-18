@@ -35,8 +35,8 @@ const decision = z.object({
           toLine: z.number().int().min(1),
         })
         .refine(
-          (range) => range.toLine >= range.fromLine && range.toLine - range.fromLine < 200,
-          'За один раз можно просмотреть до 200 строк',
+          (range) => range.toLine >= range.fromLine && range.toLine - range.fromLine < 600,
+          'За один раз можно просмотреть до 600 строк',
         ),
     )
     .max(6)

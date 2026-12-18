@@ -59,7 +59,7 @@ export type LanguageAdapter = {
  */
 type Scanned = { code: string; strings: [number, number][] };
 
-function scanCLike(source: string): Scanned {
+export function scanCLike(source: string, preserveLines: boolean = false): Scanned {
   let code = '';
   const strings: [number, number][] = [];
 
@@ -80,6 +80,7 @@ function scanCLike(source: string): Scanned {
       continue;
     }
     if (inBlock) {
+      if (preserveLines && ch === '\n') code += ch;
       if (ch === '*' && next === '/') {
         inBlock = false;
         i++;
@@ -127,7 +128,7 @@ function insideString(strings: [number, number][], index: number): boolean {
   return strings.some(([from, to]) => index >= from && index < to);
 }
 
-function stripHashComments(source: string): string {
+export function stripHashComments(source: string): string {
   return source
     .split('\n')
     .map((line) => {
@@ -399,11 +400,6 @@ export function extractImportsDetailed(
   if (index) return fromParsed(index.get(file, content));
 
   return fromLegacy(file, content);
-}
-
-/** Совместимый контракт: тем, кому статус не нужен, список остаётся списком. */
-export function extractImports(file: FileNode, content: string, index?: SyntaxIndex): RawImport[] {
-  return extractImportsDetailed(file, content, index).imports;
 }
 
 export function knownExtensions(): string[] {

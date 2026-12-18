@@ -8,41 +8,11 @@ import { type EditOptions } from './edit';
 
 export const REPRESENTATION_DIR = 'philosophy-represenation';
 
-export const USAGE: string = `
-cognidoc-gen — представление о проекте, составленное командой авторских моделей
-
-  cognidoc-gen generate --dir <каталог> [опции]
-  cognidoc-gen watch --dir <каталог> [опции]
-
-Команды:
-  generate           разобрать проект и записать ${REPRESENTATION_DIR}/
-  watch              создать документацию и обновлять её при изменениях файлов
-
-Опции:
-  --dir <каталог>    проект для разбора (по умолчанию текущий каталог)
-  --mode <режим>     fast — быстрая подготовка; full — полный анализ (по умолчанию)
-  --dry              прогнать весь конвейер на заглушках, без обращений к модели
-  --no-cache         игнорировать кэш ответов
-  --budget <N>       потолок в токенах на прогон (0 — без ограничения)
-  --concurrency <N>  сколько запросов к модели одновременно
-  -v, --verbose      подробный след работы
-  -h, --help         эта справка
-
-Результат в корне разбираемого проекта:
-  ${REPRESENTATION_DIR}/documentation.json  представление проекта для «Спроси Вики»
-  .cognidoc/run/                            след этапов генерации
-
-Окружение (.env):
-  OPEN_AI_API_KEY    ключ
-  OPEN_AI_BASE_URL   адрес совместимого с OpenAI API
-  LLM_MODEL_FAST     модель для разбора по файлам (по умолчанию gpt-5.4-nano)
-  LLM_MODEL_HEAVY    модель для синтеза, сверки и письма (по умолчанию = FAST)
-`;
-
 type GenerateOptions = {
   dir?: string;
   config?: string;
   mode?: 'fast' | 'full';
+  nodeGraph?: boolean;
   dry?: boolean;
   cache?: boolean;
   budget?: string;
@@ -73,6 +43,7 @@ function addGenerateOptions(command: Command): Command {
         'fast — быстрая подготовка; full — полный анализ (по умолчанию)',
       ).choices(['fast', 'full']),
     )
+    .option('--node-graph', 'исследовать узлы кода и связи между ними')
     .option('--dry', 'прогнать конвейер на заглушках, без обращений к модели')
     .option('--no-cache', 'игнорировать кэш ответов')
     .option('--budget <N>', 'потолок в токенах на прогон (0 — без ограничения)')
@@ -96,6 +67,7 @@ async function generateArgs(
 
   const overrides: ConfigOverrides = {};
   if (options.mode !== undefined) overrides.mode = options.mode;
+  if (options.nodeGraph) overrides.nodeGraph = true;
   if (options.dry) overrides.dryRun = true;
   if (options.cache === false) overrides.useCache = false;
   if (options.verbose) overrides.verbose = true;
@@ -139,7 +111,12 @@ async function watchProject(args: GenerateArgs, generate: Handlers['generate']):
   const rootDir = resolve(args.targetDir);
   const watcher = watchFiles(rootDir, {
     ignoreInitial: true,
-    ignored: (path) => shouldIgnoreWatchPath(rootDir, path),
+    ignored: (path) =>
+      shouldIgnoreWatchPath(rootDir, path) ||
+      (args.overrides.nodeGraph === true &&
+        relative(rootDir, path)
+          .split(sep)
+          .some((part) => part === '.cognidoc' || part === '.token-optimizer')),
   });
 
   let ready = false;
@@ -251,7 +228,7 @@ export function createProgram(handlers: Handlers): Command {
   addGenerateOptions(program);
 
   program.action(async (targetDir: string | undefined, options: GenerateOptions) => {
-    if (!targetDir && !options.dir) {
+    if (!targetDir && !options.dir && !options.nodeGraph) {
       program.outputHelp();
       return;
     }
@@ -263,24 +240,28 @@ export function createProgram(handlers: Handlers): Command {
     .description(`разобрать проект и записать ${REPRESENTATION_DIR}/`)
     .argument('[каталог]', 'проект для разбора');
   addGenerateOptions(generate);
-  generate.action(async (targetDir: string | undefined, options: GenerateOptions) => {
-    // Опции до команды принадлежат корневой команде, после неё — generate.
+  function mergedOptions(command: Command, options: GenerateOptions): GenerateOptions {
+    // Опции до команды принадлежат корневой команде, после неё — подкоманде.
     const rootOptions = program.opts<GenerateOptions>();
     const merged: GenerateOptions = {};
     for (const key of [
       'dir',
       'config',
       'mode',
+      'nodeGraph',
       'dry',
       'cache',
       'budget',
       'concurrency',
       'verbose',
     ] as const) {
-      const value = generate.getOptionValueSource(key) === 'cli' ? options[key] : rootOptions[key];
+      const value = command.getOptionValueSource(key) === 'cli' ? options[key] : rootOptions[key];
       if (value !== undefined) Object.assign(merged, { [key]: value });
     }
-    await handlers.generate(await generateArgs(targetDir, merged));
+    return merged;
+  }
+  generate.action(async (targetDir: string | undefined, options: GenerateOptions) => {
+    await handlers.generate(await generateArgs(targetDir, mergedOptions(generate, options)));
   });
 
   const watch = program
@@ -290,7 +271,14 @@ export function createProgram(handlers: Handlers): Command {
   addGenerateOptions(watch);
   watch.action(async (targetDir: string | undefined, options: GenerateOptions) => {
     const mode = options.mode ?? program.opts<GenerateOptions>().mode;
-    await watchProject(await generateArgs(targetDir, { ...options, mode }), handlers.generate);
+    const nodeGraph = options.nodeGraph ?? program.opts<GenerateOptions>().nodeGraph;
+    await watchProject(
+      await generateArgs(
+        targetDir,
+        nodeGraph ? mergedOptions(watch, options) : { ...options, mode },
+      ),
+      handlers.generate,
+    );
   });
 
   program
@@ -302,7 +290,16 @@ export function createProgram(handlers: Handlers): Command {
     .option('--allow-install', 'разрешить установку пакетов')
     .action(
       async (source: string, options: { dir?: string; yes?: boolean; allowInstall?: boolean }) => {
-        const rootOptionNames = ['dir', 'mode', 'dry', 'cache', 'budget', 'concurrency', 'verbose'];
+        const rootOptionNames = [
+          'dir',
+          'mode',
+          'nodeGraph',
+          'dry',
+          'cache',
+          'budget',
+          'concurrency',
+          'verbose',
+        ];
         if (rootOptionNames.some((name) => program.getOptionValueSource(name) === 'cli')) {
           throw new Error('опции команды edit нужно указывать после edit');
         }

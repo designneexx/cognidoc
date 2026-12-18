@@ -24,6 +24,7 @@ import type { DocClaim, DocConnection, DocEvidence, DocNeighbour, DocPage } from
  */
 
 export type PageInput = {
+  nodeGraph?: boolean;
   file: FileNode;
   graph: DependencyGraph;
   representations: Map<string, FileRepresentation>;
@@ -114,14 +115,19 @@ export function describePage(input: PageInput): DocPage {
   const verdict = component ? input.verdicts.get(component.id) : undefined;
   const answered = (representation?.resolved ?? []).filter((item) => item.answered);
   const nodes = attachBoundaries(
-    (representation?.nodes ?? []).map((node) => ({
-      ...node,
-      tags: node.tags ?? [],
-      capabilities: node.capabilities ?? [],
-    })),
+    (representation?.nodes ?? [])
+      .filter((node) => !input.nodeGraph || node.relPath === file.relPath)
+      .map((node) => ({
+        ...node,
+        tags: node.tags ?? [],
+        capabilities: node.capabilities ?? [],
+      })),
     input.boundaries,
   );
 
+  const local = input.nodeGraph
+    ? nodes.map((node) => node.name + ' — ' + node.description)
+    : undefined;
   return {
     relPath: file.relPath,
     name: file.name,
@@ -129,9 +135,11 @@ export function describePage(input: PageInput): DocPage {
     groups: categoriesOfPage(input.categories, file.relPath, nodes),
     kind: verdict?.kind ?? 'unknown',
     layer: input.layerOfFile.get(file.id) ?? 0,
-    purpose: representation?.purpose ?? '',
-    responsibilities: representation?.responsibilities ?? [],
-    entities: representation?.entities ?? [],
+    purpose: local
+      ? local.slice(0, 3).join('\n') || 'В структурном графе. Самостоятельные описания не выбраны.'
+      : (representation?.purpose ?? ''),
+    responsibilities: local ?? representation?.responsibilities ?? [],
+    entities: local ? nodes.map((node) => node.name) : (representation?.entities ?? []),
     nodes,
     whyDepends: representation?.whyDepends,
     howUsed: representation?.howUsed,

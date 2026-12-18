@@ -1,4 +1,12 @@
 import { defineConfig } from '@cognidoc/config';
+import { createLocalLlm } from './integrations/local-llm.ts';
+
+const localModel = 'gpt-4o-mini';
+const localLlm = createLocalLlm({
+  baseURL: 'http://localhost:3000',
+  model: localModel,
+  timeoutMs: 120_000,
+});
 
 /**
  * Настройки cognidoc для этого репозитория.
@@ -8,23 +16,25 @@ import { defineConfig } from '@cognidoc/config';
  * и Node при нативном импорте `.ts` ругался бы предупреждением о типе модуля
  * перед каждым запуском. `.mts` задаёт ESM явно и не шумит.
  *
- * Секретов здесь нет и быть не должно: файл лежит в репозитории и попадает
- * в историю. Ключ, адрес API и строка подключения к базе остаются в `.env`
- * (`OPEN_AI_API_KEY`, `OPEN_AI_BASE_URL`, `COGNIDOC_DATABASE_URL`).
+ * Все запросы к модели идут через локальный сервер: /complete и /stream.
+ * Ключ провайдера хранится на сервере; Cognidoc его не передаёт.
+ * Строка подключения к PostgreSQL остаётся в COGNIDOC_DATABASE_URL.
  *
  * Порядок источников: флаги CLI → этот файл → окружение → встроенные значения.
- * Модели поэтому здесь не заданы: их место — `.env` (`LLM_MODEL_FAST`,
- * `LLM_MODEL_HEAVY`), и задание их тут отключило бы эту возможность.
+ * Модель задана явно, чтобы прежние LLM_MODEL_* / RAG_* из окружения
+ * не отправляли локальному серверу имя другой модели.
  */
 export default defineConfig({
   /** Относительный путь считается от каталога конфига, не от текущего каталога процесса. */
   projectDir: '.',
 
   core: {
+    llm: localLlm.core,
+    models: { fast: localModel, heavy: localModel },
     /** Окно одного запроса; часть оставляется ответу и служебному запасу. */
     contextTokens: 32_768,
     /** Сколько запросов к модели идёт одновременно. */
-    concurrency: 50,
+    concurrency: 25,
     /** Файл крупнее — режется на куски по `chunkChars`. */
     maxFileChars: 12_000,
     chunkChars: 6_000,
@@ -40,6 +50,8 @@ export default defineConfig({
   },
 
   rag: {
+    // provider: localLlm.rag,
+    // models: { router: localModel, answer: localModel, heavy: localModel },
     /** Каждый этап исследования и ответа укладывается в окно 32K. */
     contextTokens: 32_768,
     /** Сколько страниц отдавать ответчику. Больше — дороже и шумнее. */
@@ -53,6 +65,8 @@ export default defineConfig({
     requestTimeoutMs: 120_000,
 
     database: {
+      /** Запасной режим без векторов: лексика + выбор маршрутов чат-моделью в Вики. */
+      // searchMode: 'lexical',
       /**
        * Адрес базы не задан намеренно — он с паролем, его место в `.env`
        * (`COGNIDOC_DATABASE_URL`). Без него индекс выключен, и ядро работает

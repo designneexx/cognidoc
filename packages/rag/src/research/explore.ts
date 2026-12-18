@@ -1,11 +1,13 @@
 import type { ResearchRun } from '../index-store/research-store';
 import type { ResearchDecision } from '../schemas/research';
+import { createAssistedDiscovery } from './assisted';
 import { createFileResearch } from './cache';
 import { decide } from './decision';
 import { reportFileDescriptions } from './descriptions';
 import { listResearchDirectory } from './files';
 import { inspectLines } from './inspect';
 import { readOne, reportFindings, sourceOf } from './material';
+import { createNodeResearch } from './nodeGraph';
 import { createQuestionGuidance } from './questions';
 import type { Edge, Exploration, ExploreOptions, ExploreRequest, Explored } from './types';
 
@@ -19,6 +21,7 @@ export function createExplorer(
   options: ExploreOptions,
 ): (request: ExploreRequest) => Promise<Explored> {
   const read = createFileResearch(options);
+  const graph = createNodeResearch(options);
   return async (initialRequest) => {
     const guidance = initialRequest.guidance ?? createQuestionGuidance(initialRequest.emit);
     const request = { ...initialRequest, guidance };
@@ -42,6 +45,8 @@ export function createExplorer(
       newFiles: 0,
     };
     await directory('.', state, options, request);
+    const discover = createAssistedDiscovery(options, request, state);
+    const nodes = graph?.(state);
     const routes = request.parent ? [request.parent] : (request.approved ?? []);
     const hints = routeHints(routes);
     const routeEdges = routes.flatMap((run) =>
@@ -71,7 +76,16 @@ export function createExplorer(
       await request.control.checkpoint();
       state.rounds = round;
       const revision = guidance.snapshot().revision;
-      const decision = await decide(state, hints, request, routeEdges);
+      await discover();
+      await request.control.checkpoint();
+      if (guidance.snapshot().revision !== revision) continue;
+      const routes = nodes?.hints(guidance.question(request.question));
+      const decision = await decide(
+        state,
+        routes ? [...routes, ...hints] : hints,
+        request,
+        routeEdges,
+      );
       await request.control.checkpoint();
       if (guidance.snapshot().revision !== revision) continue;
       const initializedRevision = guidance.initialize(decision.questions, request.question);
@@ -136,8 +150,9 @@ export function createExplorer(
     await request.control.checkpoint();
     if (!state.files.size)
       throw new Error(`Не удалось получить исходники для ответа. ${state.errors.join('; ')}`);
+    const source = sourceOf(state.files, state);
     return {
-      source: sourceOf(state.files),
+      source: nodes?.answer(source) ?? source,
       paths: [...state.files.keys()],
       rounds: state.rounds,
       calls: state.calls,

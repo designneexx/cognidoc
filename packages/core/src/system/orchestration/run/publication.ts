@@ -1,3 +1,4 @@
+import type { NodeGraph } from '@cognidoc/contracts';
 import { describeOutcomes } from '../../../authors/critic';
 import { curriculumSpec, type Curriculum } from '../../../authors/curriculum';
 import { consult, consultProse } from '../../../authors/types';
@@ -176,6 +177,7 @@ function projectStats(run: RunContext, structure: ProjectStructure, metrics: Cla
 }
 
 type PublicationInput = {
+  nodeGraph?: NodeGraph;
   representations: Representations;
   enrichment: Enrichment;
   verification: Verification;
@@ -217,6 +219,7 @@ function emitInput(
     generation: publicationGeneration(run, structure, input),
     being: run.being,
     topology: structure.topology,
+    nodeGraph: input.nodeGraph,
     graph: structure.graph,
     representations: input.representations,
     verdicts: input.enrichment.verdicts,
@@ -240,6 +243,7 @@ function publicationGeneration(
     .every((component) => input.representations.has(component.id));
   return {
     ...run.generation,
+    ...(input.nodeGraph ? { nodeGraph: true as const } : {}),
     fileFingerprints: Object.fromEntries(
       run.being.files.flatMap((file) => {
         const loaded = run.store.load(file);

@@ -68,4 +68,35 @@ describe('strict on-demand publication', () => {
     await syncPreparedDocumentation(index, changed, '.');
     expect(sync).toHaveBeenLastCalledWith(expect.objectContaining({ documentation: changed }));
   });
+
+  it('не заменяет активную документацию пробным графом даже при принудительной индексации', async () => {
+    const doc = JSON.parse(document(true).content);
+    Object.assign(doc.generation, { nodeGraph: true, dryRun: true });
+    const sync = vi.fn();
+    const index = { sync } as unknown as DocIndex;
+    await syncPreparedDocumentation(index, JSON.stringify(doc), '.', { force: true });
+    expect(sync).not.toHaveBeenCalled();
+  });
+
+  it('не подменяет поколение другого режима даже при совпадении всех остальных метаданных', async () => {
+    const mark = (content: string) => {
+      const doc = JSON.parse(content);
+      doc.generation.nodeGraph = true;
+      return JSON.stringify(doc);
+    };
+    const full = document(true).content;
+    const fast = document(true, 'fast').content;
+    const sync = vi.fn();
+    const documentation = vi
+      .fn()
+      .mockResolvedValueOnce({ content: full })
+      .mockResolvedValueOnce({ content: mark(full) });
+    const index = { documentation, sync } as unknown as DocIndex;
+    await syncPreparedDocumentation(index, mark(fast), '.');
+    expect(sync).toHaveBeenLastCalledWith(
+      expect.objectContaining({ documentation: mark(fast), nodeGraph: true }),
+    );
+    await syncPreparedDocumentation(index, fast, '.');
+    expect(sync).toHaveBeenLastCalledWith(expect.objectContaining({ documentation: fast }));
+  });
 });

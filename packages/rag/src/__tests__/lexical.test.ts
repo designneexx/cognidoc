@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CorpusPage } from '../corpus/types';
-import { applyQuota, lexicalScores, stemsOf } from '../retrieve/lexical';
+import { lexicalScores, stemsOf } from '../retrieve/lexical';
 
 /**
  * Отбор по словам проверяется на тех свойствах, из-за которых его пришлось
@@ -79,40 +79,47 @@ describe('отбор по словам', () => {
     expect(lexicalScores(name, [one])[0]?.score).toBe(24);
   });
 
-  it('оставляет страницу рядом с возможностью, а не за ней', () => {
-    const scored = lexicalScores('модели проверка', pages);
-    const top = applyQuota(scored, { category: 1, page: 2, overview: 0 });
-
-    expect(top.map((item) => item.kind)).toContain('category');
-    expect(top.map((item) => item.kind)).toContain('page');
-  });
-
   it('возвращает пусто, если совпадений нет: решает вызывающий, а не догадка', () => {
     expect(lexicalScores('совершенно посторонние слова', pages)).toEqual([]);
   });
 });
 
-describe('квота по видам', () => {
-  it('не позволяет возможностям занять всю выборку', () => {
-    const scored = [
-      ...[1, 2, 3, 4].map((index) => ({ page: category(`Возможность ${index}`), score: 100 })),
-      { page: page({ path: 'src/a.ts' }), score: 10 },
-    ];
+describe('технические имена в лексическом поиске', () => {
+  function named(path: string, name: string): CorpusPage {
+    return page({
+      path,
+      nodes: [{ name, relPath: path, kind: 'function', description: '', fromLine: 1, toLine: 2 }],
+    });
+  }
 
-    const selected = applyQuota(scored, { category: 1, page: 2, overview: 0 });
-
-    expect(selected.map((item) => item.kind).sort()).toEqual(['category', 'page']);
+  it('точное имя отличается от других create* даже без подробной документации', () => {
+    const unrelated = named('src/index.ts', 'createIndex');
+    const expected = named('src/wiki.ts', 'createWiki');
+    const hits = lexicalScores('Что делает createWiki?', [unrelated, expected]);
+    expect(hits[0]?.page).toBe(expected);
+    expect(hits[0]!.score).toBeGreaterThan(hits.find((hit) => hit.page === unrelated)?.score ?? 0);
   });
 
-  it('сохраняет порядок релевантности внутри вида', () => {
-    const scored = [
-      { page: page({ path: 'src/high.ts' }), score: 50 },
-      { page: page({ path: 'src/low.ts' }), score: 10 },
-    ];
+  it('находит часть camelCase и PascalCase, сохраняя полное имя', () => {
+    const expected = named('src/settings.ts', 'requestTimeoutMs');
+    expect(lexicalScores('timeout', [expected])[0]?.page).toBe(expected);
+    expect(lexicalScores('requestTimeoutMs', [expected])[0]?.page).toBe(expected);
+    const client = named('src/client.ts', 'HTTPServer');
+    expect(lexicalScores('server', [client])[0]?.page).toBe(client);
+    expect(lexicalScores('HTTP', [client])[0]?.page).toBe(client);
+  });
 
-    expect(applyQuota(scored, { category: 0, page: 2, overview: 0 }).map((p) => p.path)).toEqual([
-      'src/high.ts',
-      'src/low.ts',
+  it('не смешивает английские слова с общими первыми пятью буквами', () => {
+    const expected = page({ path: 'a.ts', text: 'classification' });
+    const unrelated = page({ path: 'b.ts', text: 'classroom' });
+    expect(lexicalScores('classification', [unrelated, expected]).map((hit) => hit.page)).toEqual([
+      expected,
     ]);
+  });
+
+  it('сохраняет русские словоформы и имена с подчёркиваниями', () => {
+    const expected = page({ path: 'src/start.ts', text: 'Запуск генератора. request_timeout_ms' });
+    expect(lexicalScores('Как запустить?', [expected])[0]?.page).toBe(expected);
+    expect(lexicalScores('timeout', [expected])[0]?.page).toBe(expected);
   });
 });

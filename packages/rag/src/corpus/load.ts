@@ -1,3 +1,4 @@
+import { documentNodes, indexedNode } from './nodeGraph';
 import { renderBrief, renderCategory, renderPage } from './render';
 import { describeSourceRoot, resolveSourceRoot } from './root';
 import { readSource, type SourceCache } from './source';
@@ -109,7 +110,6 @@ export function toPages(
   projectDir: string,
   sources: SourceCache = new Map(),
 ): CorpusPage[] {
-
   const overview: CorpusPage = {
     path: OVERVIEW_PATH,
     title: doc.project,
@@ -143,17 +143,25 @@ export function toPages(
     kind: 'category',
   }));
 
+  const records = documentNodes(doc);
   const pages: CorpusPage[] = Object.values(doc.pages)
     .filter((page) => !isNoise(page.relPath))
     .map((page) => {
-      const nodes = page.nodes ?? [];
+      const nodes = records
+        ? (page.nodes ?? []).map((node) => indexedNode(node, records))
+        : (page.nodes ?? []);
       const capabilities = [...new Set([...(page.groups ?? []), ...capabilitiesOfNodes(nodes)])];
+      const hypotheses =
+        records &&
+        nodes.flatMap((node) =>
+          node.id ? (records.get(node.id)?.notes.flatMap((item) => item.link ?? []) ?? []) : [],
+        );
 
       return {
         path: page.relPath,
         title: page.title ?? page.relPath,
         summary: `${(page.groups ?? []).length > 0 ? `[${(page.groups ?? []).join(', ')}] ` : ''}${page.purpose ?? ''}`,
-        text: renderPage(page),
+        text: renderPage(records ? { ...page, nodes } : page),
         brief: renderBrief(page.title ?? page.relPath, page.purpose ?? '', capabilities, nodes),
         get raw(): string {
           return readSource(projectDir, page.relPath, sources).text;
@@ -162,6 +170,7 @@ export function toPages(
           return readSource(projectDir, page.relPath, sources).status;
         },
         nodes,
+        ...(hypotheses?.length ? { hypotheses } : {}),
         dependsOn: (page.dependsOn ?? []).map((neighbour) => neighbour.relPath),
         usedBy: (page.usedBy ?? []).map((neighbour) => neighbour.relPath),
         capabilities,
@@ -223,7 +232,7 @@ export function corpusOf(doc: RawDocumentation | undefined, projectDir: string):
 export function syncInputOf(
   text: string,
   projectDir: string,
-): { documentation: string; generatedAt: string; pages: CorpusPage[] } {
+): { documentation: string; generatedAt: string; pages: CorpusPage[]; nodeGraph?: true } {
   const doc = parseDocumentation(text);
   if (!doc.generatedAt) {
     throw new Error('в документации нет generatedAt — перегенерируй её');
@@ -233,7 +242,12 @@ export function syncInputOf(
   // попадают в векторы текстом, и неверный корень молча лишал бы их содержимого.
   const root = resolveSourceRoot(projectDir, doc).root;
 
-  return { documentation: text, generatedAt: doc.generatedAt, pages: toPages(doc, root) };
+  return {
+    documentation: text,
+    generatedAt: doc.generatedAt,
+    pages: toPages(doc, root),
+    ...(doc.generation?.nodeGraph ? { nodeGraph: true } : {}),
+  };
 }
 
 /** Перечень всего, что есть в корпусе, без описаний: дёшево и снимает «этого нет в проекте». */

@@ -24,6 +24,7 @@ export type ChunkMetadata = {
   /** Есть только у сущностей: по ним фрагмент относится к странице-родителю. */
   name?: string;
   nodeKind?: string;
+  nodeId?: string;
   relPath?: string;
   fromLine?: number;
   toLine?: number;
@@ -55,6 +56,7 @@ const EMBED_EXCLUDED = [
   'capabilities',
   'name',
   'nodeKind',
+  'nodeId',
   'relPath',
   'fromLine',
   'toLine',
@@ -183,7 +185,9 @@ function nodeDocument(
   index: number,
 ): IndexedDocument {
   return {
-    id: `${projectId}:${page.path}#${node.relPath}:${node.owner ?? ''}:${node.name}:${index}`,
+    id: node.id
+      ? `${projectId}:node:${node.id}`
+      : `${projectId}:${page.path}#${node.relPath}:${node.owner ?? ''}:${node.name}:${index}`,
     text: nodeText(node),
     metadata: {
       projectId,
@@ -193,6 +197,7 @@ function nodeDocument(
       capabilities: [...new Set([...(node.capabilities ?? []), ...(page.capabilities ?? [])])],
       name: nodeName(node),
       nodeKind: node.kind,
+      ...(node.id ? { nodeId: node.id } : {}),
       relPath: node.relPath,
       fromLine: node.fromLine,
       toLine: node.toLine,

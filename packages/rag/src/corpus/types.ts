@@ -1,3 +1,5 @@
+import type { NodeGraph } from '@cognidoc/contracts';
+
 /**
  * Форма опубликованной документации и страницы корпуса.
  *
@@ -8,6 +10,7 @@
  */
 
 export type Usage = { relPath: string; line: number; text: string };
+export type HypothesisLink = { from: string; to: string; via: string; confidence: number };
 
 /** Сторона перехода через границу: адрес в коде. */
 export type RawBoundarySide = {
@@ -52,6 +55,8 @@ export type EntityRelation = {
 };
 
 export type RawNode = {
+  /** Постоянный адрес сущности в узловом снимке. */
+  id?: string;
   name: string;
   /** Класс метода: `Bench` для `Bench.run`. У прочих сущностей пусто. */
   owner?: string;
@@ -130,7 +135,9 @@ export type RawCategory = {
 
 export type RawDocumentation = {
   project: string;
+  nodeGraph?: NodeGraph;
   generation?: {
+    nodeGraph?: true;
     mode: 'fast' | 'full';
     complete: boolean;
     dryRun: boolean;
@@ -207,6 +214,10 @@ export type CorpusPage = {
    */
   readonly dependsOn?: string[];
   readonly usedBy?: string[];
+  /** В тексте уже есть отобранные пояснения и свидетельства для текущего вопроса. */
+  readonly nodeEvidence?: true;
+  /** Гипотезы из узлового снимка используются для навигации отдельно от импортов. */
+  readonly hypotheses?: HypothesisLink[];
   /** Возможности, которым служит эта единица корпуса. */
   readonly capabilities: string[];
   readonly kind: CorpusKind;
@@ -223,8 +234,20 @@ export type CorpusKind = 'overview' | 'category' | 'page';
  */
 export type SourceStatus = 'ok' | 'empty' | 'missing' | 'unreadable' | 'capped';
 
+/** Материал текущего исследования; заметки модели не заменяют проверку по исходнику. */
+export type ResearchEvidence = {
+  /** Выводы исследователя с путями использованных источников. */
+  findings: { text: string; sources: string[] }[];
+  /** Описания для текущего вопроса, отдельно от сохранённой документации. */
+  fileDescriptions: { path: string; description: string }[];
+  /** Адресно выбранные строки снимка, которые нельзя потерять при новом отборе текста. */
+  excerpts: { path: string; fromLine: number; toLine: number; text: string }[];
+};
+
 export type CorpusSource = {
   pages: CorpusPage[];
+  /** Передача материала от исследователя ответчику без повторного анализа файлов. */
+  research?: ResearchEvidence;
   /** Строки файла по пути: одно чтение на файл за прогон. */
   lines(relPath: string): string[];
   /** Участок кода по номерам строк, 1-based включительно. */

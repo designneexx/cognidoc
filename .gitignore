@@ -15,3 +15,7 @@ philosophy-represenation/
 # правило, шесть исходников не отслеживались git и не попадали в разбор.
 /docs/
 jsons/
+yalc.lock
+.yalc/
+docs/
+virtual/

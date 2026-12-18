@@ -7,8 +7,8 @@ import type { Llm } from '../llm';
 import type { QuestionGuidance } from '../research/questions';
 import { createWiki } from '../wiki';
 
-const mocks = vi.hoisted(() => ({ explore: vi.fn(), answer: vi.fn() }));
-vi.mock('../research/explore', () => ({ createExplorer: () => mocks.explore }));
+const mocks = vi.hoisted(() => ({ explore: vi.fn(), factory: vi.fn(), answer: vi.fn() }));
+vi.mock('../research/explore', () => ({ createExplorer: mocks.factory }));
 vi.mock('../chat/session', () => ({ runChat: mocks.answer }));
 const prepared = {
   source: { pages: [], lines: () => [], slice: () => '' },
@@ -30,10 +30,12 @@ const run = (id: string, question: string, parentRunId?: string): ResearchRun =>
 });
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.factory.mockReturnValue(mocks.explore);
   mocks.explore.mockResolvedValue(prepared);
 });
-async function fixture() {
+async function fixture(searchMode?: 'lexical' | 'semantic') {
   const index = {
+    ...(searchMode ? { config: { searchMode } } : {}),
     documentation: vi.fn(async () => undefined),
     generation: vi.fn(async () => undefined),
     searcher: { search: vi.fn(), invalidate: vi.fn() },
@@ -43,6 +45,20 @@ async function fixture() {
   return { wiki, research };
 }
 describe('Wiki adaptive integration', () => {
+  it.each([
+    ['lexical', true],
+    ['semantic', false],
+    [undefined, false],
+  ] as const)(
+    'enables assisted discovery only for lexical index mode (%s)',
+    async (mode, expected) => {
+      const { wiki } = await fixture(mode);
+      await wiki.chat('Как приостановить исследование?', vi.fn());
+      expect(mocks.factory).toHaveBeenCalledWith(
+        expect.objectContaining({ assistedSearch: expected }),
+      );
+    },
+  );
   it('передаёт выбранные пункты и уточнение в окончательный ответ, закрывая редактирование', async () => {
     const { wiki } = await fixture();
     let guidance!: QuestionGuidance;

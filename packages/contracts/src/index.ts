@@ -36,6 +36,15 @@ export type {
 } from './file-source.js';
 export type { LlmProvider, LlmRequest, LlmResponse, LlmUsage } from './llm.js';
 export type {
+  AtomicNode,
+  ExplicitRelation,
+  NodeDocument,
+  NodeEvidence,
+  NodeGraph,
+  NodeGraphSettings,
+  NodeHypothesis,
+} from './node-graph.js';
+export type {
   DocumentationReceipt,
   FailureDump,
   OutputSink,

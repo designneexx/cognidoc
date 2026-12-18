@@ -43,6 +43,27 @@ const llmProviderSchema = z.custom<object>(hasMethods(['complete']), {
 
 export const coreSettingsSchema = z
   .object({
+    nodeGraph: z
+      .object({
+        projectId: z.string().trim().min(1).optional(),
+        documentAll: z.boolean().optional(),
+        retainStructure: z.boolean().optional(),
+        maxDepth: nonNegativeInt.optional(),
+        maxIterations: nonNegativeInt.optional(),
+        projects: z
+          .array(
+            z
+              .object({
+                projectId: z.string().trim().min(1),
+                graph: z.string().trim().min(1).optional(),
+                contracts: z.array(z.string().trim().min(1)).optional(),
+              })
+              .strict(),
+          )
+          .optional(),
+      })
+      .strict()
+      .optional(),
     models: z
       .object({ fast: z.string().min(1).optional(), heavy: z.string().min(1).optional() })
       .strict()
@@ -79,6 +100,7 @@ export const ragSettingsSchema = z
     embedding: embeddingProviderSchema.optional(),
     database: z
       .object({
+        searchMode: z.enum(['semantic', 'lexical']).optional(),
         url: z.string().min(1).optional(),
         projectId: z.string().min(1).optional(),
         chunkSize: positiveInt.optional(),

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { makeProject } from '../../__tests__/fixture';
 import { FileStore } from '../../system/being/fileStore';
 import { scanBeing } from '../../system/being/fsScanner';
-import { methodsOf } from '../../system/being/methods';
 import { extractImportsDetailed } from '../../system/graph/adapters';
 import { buildDependencyGraph } from '../../system/graph/importGraph';
 import type { Being } from '../../types';
@@ -69,31 +68,6 @@ describe('интеграция Tree-sitter', () => {
 
     expect(second).toBe(first);
     expect(index.stats().parsed).toBe(1);
-  });
-
-  it('отдаёт методы класса из того же разбора', () => {
-    const index = createSyntaxIndex();
-    const entities = entitiesOf({ files: [file('src/index.ts')], store, index });
-    const bench = entities.find((item) => item.name === 'Bench');
-
-    expect(bench).toMatchObject({ kind: 'класс', fromLine: 3, toLine: 5 });
-
-    const nodes = [
-      {
-        name: 'Bench',
-        kind: 'класс',
-        description: 'класс',
-        relPath: 'src/index.ts',
-        fromLine: 3,
-        toLine: 5,
-        declaration: 'class Bench',
-        selfDescriptveness: 0,
-        dependencies: [],
-        dependents: [],
-      },
-    ];
-
-    expect(methodsOf(nodes, being, store, index).map((item) => item.name)).toEqual(['run']);
   });
 
   it('не превращает текст в строке в импорт и сообщает статус', () => {

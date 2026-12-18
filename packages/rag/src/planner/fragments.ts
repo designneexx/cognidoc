@@ -95,11 +95,6 @@ export function splitSource(source: string, limit: number, overlapLines: number)
   return fragments;
 }
 
-/** Нужна ли нарезка: короткий текст отдаётся одним куском без швов. */
-export function needsSplit(source: string, limit: number): boolean {
-  return source.length > limit;
-}
-
 /**
  * Заголовок фрагмента для модели.
  *

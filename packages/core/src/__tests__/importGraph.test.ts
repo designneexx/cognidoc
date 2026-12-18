@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { createSyntaxIndex, type SyntaxIndex } from '../syntax/index';
 import { FileStore } from '../system/being/fileStore';
 import { scanBeing } from '../system/being/fsScanner';
-import { extractImports, extractImportsDetailed } from '../system/graph/adapters';
+import { extractImportsDetailed } from '../system/graph/adapters';
 import { buildDependencyGraph } from '../system/graph/importGraph';
 import type { Being, DependencyGraph, FileNode } from '../types';
 import { makeProject } from './fixture';
@@ -248,7 +248,7 @@ describe('buildDependencyGraph — пакеты монорепо', () => {
   });
 });
 
-describe('extractImports', () => {
+describe('extractImportsDetailed: список импортов', () => {
   const node = (relPath: string, ext: string): FileNode => ({
     id: 'x',
     relPath,
@@ -260,12 +260,17 @@ describe('extractImports', () => {
   });
 
   it('не падает на файле неизвестного типа, а возвращает пусто', () => {
-    expect(extractImports(node('a.zig', '.zig'), 'const std = @import("std");')).toEqual([]);
+    expect(
+      extractImportsDetailed(node('a.zig', '.zig'), 'const std = @import("std");').imports,
+    ).toEqual([]);
   });
 
   it('не считает импортом текст внутри строки', () => {
-    const found = extractImports(node('a.ts', '.ts'), `const s = "import x from './fake'";`);
-    expect(found).toEqual([]);
+    const found = extractImportsDetailed(
+      node('a.ts', '.ts'),
+      `const s = "import x from './fake'";`,
+    );
+    expect(found.imports).toEqual([]);
   });
 });
 

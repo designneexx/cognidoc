@@ -202,13 +202,6 @@ export function classifyNode(params: {
   };
 }
 
-/** Служебная группа для остатка: сущности, которым оснований не хватило. */
-export const UNGROUPED = 'Прочее';
-
-export function fallbackCategory(assignment: Assignment): string {
-  return assignment.category ?? UNGROUPED;
-}
-
 /** Узел с проставленной категорией. Поля те же, что публикуются на странице. */
 export type Categorized<T extends ClassifiedNode & { capabilities?: string[] }> = T & {
   category?: string;

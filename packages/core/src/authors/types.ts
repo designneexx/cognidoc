@@ -88,6 +88,8 @@ export async function consult<In, Out>(
 }
 
 function ensureAuthorEnabled(ctx: AuthorContext, role: AuthorRole): void {
+  // В узловой ветке fast ограничивает размер контекста и глубину вопросов.
+  if (ctx.config.nodeGraph && (role === 'engineer' || role === 'resolver')) return;
   if (ctx.config.mode === 'fast' && !FAST_AUTHORS.includes(role)) {
     throw new Error(`Автор ${role} не участвует в быстром прогоне`);
   }
@@ -114,6 +116,8 @@ async function consultWithRetry<In, Out>(
     const error = new Error(
       `context-limited: ${who}: контекст сокращён до окна модели; анализ неполный`,
     );
+    // При сокращении могли исчезнуть процитированные строки или опровержение.
+    if (ctx.config.nodeGraph && (spec.role === 'resolver' || spec.role === 'critic')) throw error;
     ctx.onFailure?.(spec.role, error);
     warn(error.message);
   }

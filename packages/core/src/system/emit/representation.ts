@@ -1,5 +1,5 @@
 import { dirname } from 'node:path';
-import type { OutputSink, PublishedDocumentation } from '@cognidoc/contracts';
+import type { NodeGraph, OutputSink, PublishedDocumentation } from '@cognidoc/contracts';
 import type {
   Being,
   Capability,
@@ -31,6 +31,7 @@ import { renderDocumentation } from './documentation';
  */
 
 export type EmitInput = {
+  nodeGraph?: NodeGraph;
   generation?: GenerationMetadata;
   being: Being;
   topology: Topology;
@@ -103,6 +104,7 @@ export function renderRepresentation(input: EmitInput): RenderedRepresentation {
   }
 
   const content = renderDocumentation({
+    nodeGraph: input.nodeGraph,
     generation: input.generation,
     documented,
     graph: input.graph,

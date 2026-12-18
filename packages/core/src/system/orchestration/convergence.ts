@@ -57,12 +57,6 @@ export function canAfford(
   return budget.remaining > expectedCalls * avgTokensPerCall;
 }
 
-/** Сколько групп запрашивать у классификатора: слишком мелкое дробление ломает синтез. */
-export function targetGroupCount(itemCount: number): number {
-  if (itemCount <= 4) return Math.max(1, itemCount);
-  return Math.max(3, Math.min(12, Math.round(Math.sqrt(itemCount))));
-}
-
 export type ClaimCandidate = {
   claim: Claim;
   componentId: string;

@@ -1,4 +1,5 @@
 import type { FileNode } from '../types';
+import type { SyntaxNode } from './node';
 import { parseContent } from './parse';
 import type { ParsedFile } from './types';
 
@@ -22,15 +23,16 @@ export type SyntaxIndex = {
   stats(): { parsed: number; failed: number; partial: number; unsupported: number };
 };
 
-export function createSyntaxIndex(): SyntaxIndex {
-  const cache = new Map<string, ParsedFile>();
-
+export function createSyntaxIndex(
+  inspect?: (root: SyntaxNode, file: ParsedFile, content: string) => void,
+  cache: Map<string, ParsedFile> = new Map(),
+): SyntaxIndex {
   return {
     get(file: FileNode, content: string): ParsedFile {
       const known = cache.get(file.id);
       if (known) return known;
 
-      const parsed = parseContent({ relPath: file.relPath, ext: file.ext, content });
+      const parsed = parseContent({ relPath: file.relPath, ext: file.ext, content, inspect });
       cache.set(file.id, parsed);
 
       return parsed;

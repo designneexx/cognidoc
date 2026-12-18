@@ -195,8 +195,3 @@ export function step(message: string): void {
 export function warn(message: string): void {
   logger().warn(logMessages.warn(message));
 }
-
-export function debug(label: string, payload: unknown): void {
-  if (!verbose) return;
-  logger().debug(logMessages.debug(label, payload));
-}

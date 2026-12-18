@@ -29,6 +29,42 @@ afterEach(() => {
 });
 
 describe('валидация', () => {
+  it('разрешает ограничить исследование узлов, но запрещает включать его из конфига', async () => {
+    const nodeGraph = {
+      projectId: 'app',
+      maxDepth: 0,
+      maxIterations: 2,
+      documentAll: false,
+      retainStructure: true,
+      projects: [{ projectId: 'api', contracts: ['api.yaml'] }],
+    };
+    const dir = withConfig(
+      'cognidoc.config.mjs',
+      'export default ' + JSON.stringify({ core: { nodeGraph } }),
+    );
+    expect((await loadProjectConfig({ start: dir })).settings.core?.nodeGraph).toEqual(nodeGraph);
+    for (const value of [{ enabled: true }, { maxDepth: -1 }, { projects: [{ projectId: '' }] }]) {
+      const invalid = withConfig(
+        'cognidoc.config.mjs',
+        'export default ' + JSON.stringify({ core: { nodeGraph: value } }),
+      );
+      await expect(loadProjectConfig({ start: invalid })).rejects.toThrow('nodeGraph');
+    }
+  });
+  it('принимает лексический режим базы и отклоняет опечатки в нём', async () => {
+    const dir = withConfig(
+      'cognidoc.config.mjs',
+      "export default { rag: { database: { searchMode: 'lexical' } } };",
+    );
+    expect((await loadProjectConfig({ start: dir })).settings.rag?.database?.searchMode).toBe(
+      'lexical',
+    );
+    const invalid = withConfig(
+      'cognidoc.config.mjs',
+      "export default { rag: { database: { searchMode: 'lexcial' } } };",
+    );
+    await expect(loadProjectConfig({ start: invalid })).rejects.toThrow('rag.database.searchMode');
+  });
   it('отвергает неизвестный ключ и называет путь до него', async () => {
     const dir = withConfig('cognidoc.config.mjs', 'export default { core: { concurrancy: 4 } };');
 

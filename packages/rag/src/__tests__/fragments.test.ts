@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { needsSplit, splitSource } from '../planner/fragments';
+import { splitSource } from '../planner/fragments';
 import { demoteWholeWrites } from '../planner/merge';
 
 /**
@@ -16,7 +16,6 @@ const file = (lines: number): string =>
 
 describe('нарезка на фрагменты', () => {
   it('короткий файл не режется', () => {
-    expect(needsSplit('a\nb\nc', 10_000)).toBe(false);
     expect(splitSource('a\nb\nc', 10_000, 2)).toHaveLength(1);
   });
 

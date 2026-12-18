@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { indexIdentity } from './config';
 import { deleteDocumentation, writeDocumentation } from './documentation';
 import { warn } from './log';
 import type { SyncDeps, SyncOptions } from './sync';
@@ -20,6 +21,7 @@ import type { SyncDeps, SyncOptions } from './sync';
  */
 export async function publish(options: SyncOptions, generation: string): Promise<void> {
   const { config } = options;
+
   const client = await options.pool.connect();
 
   try {
@@ -46,6 +48,7 @@ async function switchPointer(
   generation: string,
 ): Promise<void> {
   const { config } = options;
+  const identity = indexIdentity(config);
 
   await client.query(
     `INSERT INTO cognidoc_index_state
@@ -57,13 +60,7 @@ async function switchPointer(
        embed_model = EXCLUDED.embed_model,
        dimensions = EXCLUDED.dimensions,
        updated_at = now()`,
-    [
-      config.projectId,
-      generation,
-      options.generatedAt,
-      config.embedding.model,
-      config.embedding.dimensions,
-    ],
+    [config.projectId, generation, options.generatedAt, identity.model, identity.dimensions],
   );
 }
 
@@ -78,6 +75,15 @@ export async function retire(
 ): Promise<void> {
   try {
     await deps.clear(generation);
+    await deleteDocumentation(options.pool, options.config.projectId, generation);
+  } catch (error) {
+    warn(`старое поколение ${generation} не удалено: ${String(error)}`);
+  }
+}
+
+/** Удаляет только старую документацию лексического поколения, без доступа к pgvector. */
+export async function retireLexical(options: SyncOptions, generation: string): Promise<void> {
+  try {
     await deleteDocumentation(options.pool, options.config.projectId, generation);
   } catch (error) {
     warn(`старое поколение ${generation} не удалено: ${String(error)}`);

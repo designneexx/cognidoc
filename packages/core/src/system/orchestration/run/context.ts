@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import type { CorePorts, OutputSink, SnapshotKind, StorageProvider } from '@cognidoc/contracts';
 import type { AuthorContext } from '../../../authors/types';
 import type { Config } from '../../../config';
@@ -6,6 +7,7 @@ import { createSyntaxIndex, type SyntaxIndex } from '../../../syntax/index';
 import type { ArchitectView, Being } from '../../../types';
 import type { SyncFileReader } from '../../being/fileStore';
 import { beingOf, createFsFileSource, preloadReader } from '../../being/fsFileSource';
+import { renderTree } from '../../being/fsScanner';
 import { Budget } from '../../io/budget';
 import { Cache, RunArtifacts } from '../../io/cache';
 import { createFsCache } from '../../io/fsCache';
@@ -13,6 +15,7 @@ import { createFsOutputSink } from '../../io/fsOutputSink';
 import { createFsStorage } from '../../io/fsStorage';
 import { configureProgress, phase } from '../../io/logger';
 import { createFingerprint, createSnapshot } from '../../io/snapshots';
+import { prepareNodeSyntax } from '../../nodeGraph/structureCache';
 import {
   generationIdentity,
   type GenerationIdentity,
@@ -77,12 +80,35 @@ export async function openRun(
   const provider = config.dryRun
     ? createDryProvider()
     : createProvider(config, budget, ports.llm, ports.customLlm);
-  configureProgress(PHASE_WEIGHTS);
+  configureProgress(
+    config.nodeGraph ? [1, 2, 4, 70, 10, 0, 0, 0, 0, 5, 2, 0, 2, 3, 1] : PHASE_WEIGHTS,
+  );
 
   phase(0, 'Бытие: файловая структура');
   const fileSource = ports.files ?? createFsFileSource(config.maxFileChars, config.chunkChars);
   const scanned = await fileSource.scan(rootDir, { hardFileCharLimit: config.hardFileCharLimit });
   const being = beingOf(scanned);
+  if (config.nodeGraph) {
+    // У внешних документов есть свой projectId, даже если их положили в рабочий каталог.
+    const pathKey = (path: string) => {
+      const absolute = resolve(being.rootDir, path);
+      return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+    };
+    const external = new Set(
+      (config.nodeOptions?.projects ?? []).flatMap((peer) =>
+        [...(peer.graph ? [peer.graph] : []), ...(peer.contracts ?? [])].map(pathKey),
+      ),
+    );
+    const inputs = being.files.filter(
+      (file) =>
+        !file.relPath.split('/').includes('.token-optimizer') &&
+        !external.has(pathKey(file.relPath)),
+    );
+    if (inputs.length !== being.files.length) {
+      being.files = inputs;
+      being.tree = renderTree(inputs);
+    }
+  }
   const store = await preloadReader(fileSource, being);
 
   const cache = new Cache(ports.cache ?? createFsCache(being.rootDir, config.useCache));
@@ -113,7 +139,9 @@ export async function openRun(
     storage,
     being,
     store,
-    syntax: createSyntaxIndex(),
+    syntax: config.nodeGraph
+      ? await prepareNodeSyntax(being, store, storage, config.useCache)
+      : createSyntaxIndex(),
   };
 }
 

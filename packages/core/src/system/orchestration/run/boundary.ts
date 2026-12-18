@@ -175,8 +175,19 @@ export function confidenceOf(
   described: boolean,
   verdict: ClaimVerdict,
 ): { value: number; because: string[] } {
-  const ceiling = CEILINGS[candidate.basis];
+  const score = confidenceForBasis(candidate.basis, described, verdict);
   const because = reasonsOf(candidate, described);
+  return { value: score.value, because: [...because, ...score.because] };
+}
+
+/** Единые потолки и ограничения проверки для переходов и узловых гипотез. */
+export function confidenceForBasis(
+  basis: RelationBasis,
+  described: boolean,
+  verdict: ClaimVerdict,
+): { value: number; because: string[] } {
+  const ceiling = CEILINGS[basis];
+  const because: string[] = [];
   let value = described ? ceiling : Math.min(ceiling, 0.4);
 
   if (verdict.status === 'unverified') {

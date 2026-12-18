@@ -141,7 +141,7 @@ function entryOf(manifest: Record<string, unknown>): string {
   return '';
 }
 
-function readPackage(content: string): { name: string; info: PackageInfo } | undefined {
+export function readPackage(content: string): { name: string; info: PackageInfo } | undefined {
   let parsed: unknown;
 
   try {

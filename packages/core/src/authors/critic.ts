@@ -183,6 +183,7 @@ export async function verifyOneClaim(
   claim: Claim,
   being: Being,
   store: SyncFileReader,
+  reportProgress = true,
 ): Promise<ClaimOutcome> {
   throwIfAborted(ctx.signal);
   const where = whereOf(claim);
@@ -190,7 +191,8 @@ export async function verifyOneClaim(
 
   const mechanical = checkEvidence(claim, being, store);
   if (!mechanical.ok) {
-    itemFailed(where, `${STATUS_LABELS[mechanical.status]}: ${mechanical.reason}`);
+    if (reportProgress)
+      itemFailed(where, `${STATUS_LABELS[mechanical.status]}: ${mechanical.reason}`);
     return {
       claim,
       verdict: { status: mechanical.status, reason: mechanical.reason, checkedBy: 'machine' },
@@ -203,7 +205,8 @@ export async function verifyOneClaim(
       excerpts: mechanical.excerpts,
     });
 
-    itemDone(where, Date.now() - startedAt, verdict.supported ? 'подтверждено' : 'отвергнуто');
+    if (reportProgress)
+      itemDone(where, Date.now() - startedAt, verdict.supported ? 'подтверждено' : 'отвергнуто');
 
     return {
       claim,
@@ -217,7 +220,7 @@ export async function verifyOneClaim(
     throwIfAborted(ctx.signal);
     if (isAbortError(error)) throw error;
     const reason = error instanceof Error ? error.message : String(error);
-    itemFailed(where, `проверка не состоялась: ${reason}`);
+    if (reportProgress) itemFailed(where, `проверка не состоялась: ${reason}`);
     return { claim, verdict: { status: 'unverified', reason, checkedBy: 'critic' } };
   }
 }

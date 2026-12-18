@@ -286,6 +286,7 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
       store: research,
       settings: coreSettings,
       initial: snapshot.documentation,
+      assistedSearch: index.config?.searchMode === 'lexical',
       search: async (query, signal) => {
         signal?.throwIfAborted();
         return (await abortable(index.searcher.search(query, 12), signal)).pages.map(
@@ -337,15 +338,17 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
 
   const documentation = async (): Promise<StoredDocumentation | undefined> => {
     const stored = await index.documentation();
+    const snapshot = stored && parseDocumentation(stored.content);
+    // Граф, адреса узлов и их доказательства имеют общее происхождение.
+    // Нельзя заменить его страницы результатами отдельного файлового анализа.
+    if (snapshot?.generation?.nodeGraph) return stored;
     const files = await research.listFiles();
     if (!files.length) return stored;
-    const doc: RawDocumentation = stored
-      ? parseDocumentation(stored.content)
-      : {
-          project: projectDir.split(/[\\/]/).at(-1) ?? 'Проект',
-          rootDir: projectDir,
-          pages: {},
-        };
+    const doc: RawDocumentation = snapshot ?? {
+      project: projectDir.split(/[\\/]/).at(-1) ?? 'Проект',
+      rootDir: projectDir,
+      pages: {},
+    };
     const pages = { ...doc.pages };
     for (const file of files) {
       const data = file.documentation as { page?: RawPage } | undefined;

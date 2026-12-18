@@ -62,7 +62,7 @@ export function renderSourceExcerpt(
   ranks.sort((left, right) => right.score - left.score || left.index - right.index);
   const selected = new Set<number>();
   let used = 0;
-  const note = `[Показаны отдельные строки из диапазона ${fromLine}–${fromLine + lines.length - 1}; недостающие строки запроси через inspect.]`;
+  const note = `[Показаны отдельные строки из диапазона ${fromLine}–${fromLine + lines.length - 1}; остальные строки не показаны.]`;
   for (const item of ranks) {
     const size = (numbered[item.index]?.length ?? 0) + 4;
     if (used + size + note.length + 1 > limit) continue;

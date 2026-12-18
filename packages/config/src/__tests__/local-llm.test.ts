@@ -1,0 +1,197 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createLocalLlm } from '../../../../integrations/local-llm.ts';
+
+const servers: Server[] = [];
+type RequestBody = Record<string, unknown>;
+type Handler = (body: RequestBody, request: IncomingMessage, response: ServerResponse) => void;
+
+async function fixture(handle: Handler, timeoutMs = 1000) {
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += String(chunk);
+    handle(JSON.parse(body) as RequestBody, request, response);
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('No test address');
+  return createLocalLlm({
+    baseURL: `http://127.0.0.1:${address.port}`,
+    model: 'local-test',
+    timeoutMs,
+  });
+}
+
+function completion(response: ServerResponse, text: string, finish = 'stop') {
+  response.setHeader('Content-Type', 'application/json');
+  response.end(
+    JSON.stringify({
+      model: 'served-model',
+      choices: [{ message: { content: text }, finish_reason: finish }],
+      usage: { prompt_tokens: 10, completion_tokens: 4 },
+    }),
+  );
+}
+
+afterEach(async () => {
+  await Promise.all(
+    servers.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    ),
+  );
+});
+
+describe('локальный complete/stream транспорт', () => {
+  it('передаёт core промпты, JSON, лимит и возвращает расход и причину остановки', async () => {
+    const provider = await fixture((body, request, response) => {
+      expect(request.method).toBe('POST');
+      expect(request.url).toBe('/complete');
+      expect(request.headers['content-type']).toBe('application/json');
+      expect(body).toEqual({
+        userPrompt: 'Исходник',
+        systemPrompt: 'Системный',
+        model: 'local-test',
+        max_tokens: 120,
+        response_format: { type: 'json_object' },
+      });
+      completion(response, '{"a":1}', 'length');
+    });
+    expect(
+      await provider.core.complete({
+        role: 'engineer',
+        tier: 'fast',
+        system: 'Системный',
+        user: 'Исходник',
+        json: true,
+        maxTokens: 120,
+      }),
+    ).toEqual({
+      text: '{"a":1}',
+      model: 'served-model',
+      finishReason: 'length',
+      usage: { promptTokens: 10, completionTokens: 4 },
+    });
+  });
+
+  it('сохраняет историю RAG с ролями и не включает JSON для обычного текста', async () => {
+    const provider = await fixture((body, request, response) => {
+      expect(request.url).toBe('/complete');
+      expect(body).toEqual({
+        model: 'chat-model',
+        systemPrompt: 'Первый\n\nВторой',
+        userPrompt: 'USER:\nВопрос\n\nASSISTANT:\nОтвет\n\nUSER:\nУточнение',
+      });
+      completion(response, 'Продолжение');
+    });
+    const result = await provider.rag.complete({
+      model: 'chat-model',
+      messages: [
+        { role: 'system', content: 'Первый' },
+        { role: 'user', content: 'Вопрос' },
+        { role: 'assistant', content: 'Ответ' },
+        { role: 'system', content: 'Второй' },
+        { role: 'user', content: 'Уточнение' },
+      ],
+    });
+    expect(result).toEqual({ text: 'Продолжение', stop: 'stop' });
+  });
+
+  it('собирает SSE из разделённых байтов UTF-8, CRLF, комментариев и многострочного data', async () => {
+    const provider = await fixture((body, request, response) => {
+      expect(request.url).toBe('/stream');
+      expect(body.userPrompt).toBe('Привет');
+      response.setHeader('Content-Type', 'text/event-stream');
+      const data =
+        ': ping\r\n\r\ndata: {"choices":[{"delta":{"role":"assistant"}}]}\r\n\r\n' +
+        'data: {"choices":\r\ndata: [{"delta":{"content":"Кот 🐈"}}]}\r\n\r\n' +
+        'data: {"choices":[{"delta":{"content":" спит"},"finish_reason":"length"}]}\r\n\r\n' +
+        'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}\r\n\r\ndata: [DONE]\r\n\r\n';
+      const bytes = Buffer.from(data);
+      let index = 0;
+      const write = () => {
+        if (index === bytes.length) {
+          response.end();
+          return;
+        }
+        response.write(bytes.subarray(index, ++index));
+        setImmediate(write);
+      };
+      write();
+    });
+    const deltas: string[] = [];
+    const result = await provider.rag.stream!(
+      { model: 'local-test', messages: [{ role: 'user', content: 'Привет' }] },
+      (text) => deltas.push(text),
+    );
+    expect(deltas).toEqual(['Кот 🐈', ' спит']);
+    expect(result).toEqual({ text: 'Кот 🐈 спит', stop: 'length' });
+  });
+
+  it('не выдаёт обрыв потока за готовый ответ', async () => {
+    const provider = await fixture((_body, _request, response) => {
+      response.setHeader('Content-Type', 'text/event-stream');
+      response.end('data: {"choices":[{"delta":{"content":"Начало"}}]}\n\n');
+    });
+    await expect(
+      provider.rag.stream!(
+        { model: 'local-test', messages: [{ role: 'user', content: 'Начни' }] },
+        () => {},
+      ),
+    ).rejects.toThrow('оборвался до [DONE]');
+  });
+
+  it('возвращает ошибку провайдера из SSE', async () => {
+    const provider = await fixture((_body, _request, response) => {
+      response.setHeader('Content-Type', 'text/event-stream');
+      response.end('data: {"error":{"message":"Модель недоступна"}}\n\n');
+    });
+    await expect(
+      provider.rag.stream!({ model: 'local-test', messages: [] }, () => {}),
+    ).rejects.toThrow('Модель недоступна');
+  });
+
+  it('передаёт HTTP-ошибку без попытки обратиться к другому серверу', async () => {
+    let calls = 0;
+    const provider = await fixture((_body, _request, response) => {
+      calls++;
+      response.writeHead(503);
+      response.end('Unavailable');
+    });
+    await expect(provider.rag.complete({ model: 'local-test', messages: [] })).rejects.toThrow(
+      'HTTP 503 Unavailable',
+    );
+    expect(calls).toBe(1);
+  });
+
+  it('отвергает ответ без message.content', async () => {
+    const provider = await fixture((_body, _request, response) => response.end('{"choices":[]}'));
+    await expect(provider.rag.complete({ model: 'local-test', messages: [] })).rejects.toThrow(
+      'message.content',
+    );
+  });
+
+  it('отмена прерывает чтение потока, а не только ожидающий интерфейс', async () => {
+    const controller = new AbortController();
+    const provider = await fixture((_body, _request, response) => {
+      response.setHeader('Content-Type', 'text/event-stream');
+      response.write('data: {"choices":[{"delta":{"content":"Первая часть"}}]}\n\n');
+    });
+    const pending = provider.rag.stream!(
+      { model: 'local-test', messages: [], signal: controller.signal },
+      () => controller.abort(),
+    );
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('ограничивает ожидание полного ответа таймаутом', async () => {
+    const provider = await fixture(() => {}, 30);
+    await expect(
+      provider.rag.complete({ model: 'local-test', messages: [] }),
+    ).rejects.toMatchObject({ name: 'TimeoutError' });
+  });
+});

@@ -36,7 +36,10 @@ function corpus(files: Record<string, string>, pages: CorpusPage[]): CorpusSourc
   return {
     pages,
     lines,
-    slice: (path, from, to) => lines(path).slice(from - 1, to).join('\n'),
+    slice: (path, from, to) =>
+      lines(path)
+        .slice(from - 1, to)
+        .join('\n'),
   };
 }
 
@@ -130,9 +133,19 @@ describe('заявка, написанная прозой', () => {
   });
 
   it('без слов о нехватке путь — просто упоминание', () => {
-    expect(
-      missingGaps({ body: `Сравни с ${target}.`, explicit: [], source, present: [] }),
-    ).toEqual([]);
+    expect(missingGaps({ body: `Сравни с ${target}.`, explicit: [], source, present: [] })).toEqual(
+      [],
+    );
+  });
+
+  it('не дочитывает подтверждённый источник из другого абзаца из-за обрезанного файла', () => {
+    const gaps = missingGaps({
+      body: `Исходник ${target} обрезан.\n\nВ src/bench.ts определён запуск тестов.`,
+      explicit: [],
+      source,
+      present: [],
+    });
+    expect(gaps.map((gap) => gap.path)).toEqual([target]);
   });
 });
 
@@ -170,8 +183,9 @@ describe('чтение по заявке', () => {
   it('не отдаёт ничего, когда заявка не подтвердилась', () => {
     const source = corpus(files, [page('src/bench.ts')]);
 
-    expect(resolveGaps({ gaps: [{ path: 'src/nope.ts', fromLine: 1, toLine: 2 }], source }))
-      .toEqual({ text: '', paths: [] });
+    expect(
+      resolveGaps({ gaps: [{ path: 'src/nope.ts', fromLine: 1, toLine: 2 }], source }),
+    ).toEqual({ text: '', paths: [] });
   });
 
   it('держит потолок доп. чтения', () => {

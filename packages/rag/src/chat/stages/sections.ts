@@ -383,7 +383,10 @@ export function renderSectionMaterial(
       ? `Назначение: ${truncate(page.summary, Math.min(1000, Math.floor(limit / 10)))}\n`
       : '';
     const bodyLimit = Math.max(0, limit - summary.length - 80);
-    const descriptionShare = Math.min(DESCRIPTION_CAP, Math.floor(bodyLimit * 0.4));
+    const descriptionShare = Math.min(
+      DESCRIPTION_CAP,
+      Math.max(Math.floor(bodyLimit * 0.4), page.nodeEvidence ? bodyLimit - raw.length : 0),
+    );
     const sourceShare = bodyLimit - descriptionShare;
     const source =
       raw.length <= sourceShare ? raw : renderSourceExcerpt(raw, sourceShare, question);

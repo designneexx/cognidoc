@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'pathe';
 import { afterEach, describe, expect, it } from 'vitest';
-import { diffOf, diffsOf, languageOf } from '../planner/diff';
+import { diffsOf, languageOf } from '../planner/diff';
 
 /**
  * Diff-пара для показа.
@@ -39,7 +39,7 @@ afterEach(async () => {
 describe('diff-пара одной правки', () => {
   it('берёт текущий текст с диска, а не из корпуса', () => {
     const root = project({ 'src/a.ts': 'const a = 1;\n' });
-    const diff = diffOf(root, 'src/a.ts', 'const a = 2;\n');
+    const diff = diffsOf(root, [{ op: 'write', path: 'src/a.ts', content: 'const a = 2;\n' }])[0]!;
 
     expect(diff.before).toBe('const a = 1;\n');
     expect(diff.after).toBe('const a = 2;\n');
@@ -52,7 +52,9 @@ describe('diff-пара одной правки', () => {
     // удаление всего хвоста.
     const long = 'x'.repeat(60_000);
     const root = project({ 'src/big.ts': long });
-    const diff = diffOf(root, 'src/big.ts', `${long}\n// правка`);
+    const diff = diffsOf(root, [
+      { op: 'write', path: 'src/big.ts', content: `${long}\n// правка` },
+    ])[0]!;
 
     expect(diff.before.length).toBe(60_000);
     expect(diff.before).not.toContain('обрезан');
@@ -60,7 +62,9 @@ describe('diff-пара одной правки', () => {
 
   it('отмечает новый файл: сравнивать не с чем', () => {
     const root = project({});
-    const diff = diffOf(root, 'src/new.ts', 'export const a = 1;\n');
+    const diff = diffsOf(root, [
+      { op: 'write', path: 'src/new.ts', content: 'export const a = 1;\n' },
+    ])[0]!;
 
     expect(diff.added).toBe(true);
     expect(diff.before).toBe('');
@@ -69,7 +73,9 @@ describe('diff-пара одной правки', () => {
 
   it('пустой файл на диске — существующий, а не новый', () => {
     const root = project({ 'src/empty.ts': '' });
-    const diff = diffOf(root, 'src/empty.ts', 'const a = 1;');
+    const diff = diffsOf(root, [
+      { op: 'write', path: 'src/empty.ts', content: 'const a = 1;' },
+    ])[0]!;
 
     // Пустой текст и отсутствие файла — разные состояния: если показывать
     // пустой файл как создание, инструмент сочтёт, что перезаписывать нечего.
@@ -83,7 +89,7 @@ describe('diff-пара одной правки', () => {
     // значит показать создание поверх того, что существует.
     mkdirSync(join(root, 'src', 'dir.ts'), { recursive: true });
 
-    expect(() => diffOf(root, 'src/dir.ts', 'x')).toThrow();
+    expect(() => diffsOf(root, [{ op: 'write', path: 'src/dir.ts', content: 'x' }])).toThrow();
   });
 });
 

@@ -35,6 +35,10 @@ export async function conduct(
 ): Promise<ConductorResult> {
   const run = await openRun(rootDir, config, ports);
   await takeInventory(run);
+  if (config.nodeGraph) {
+    const { conductNodeGraph } = await import('../nodeGraph/pipeline');
+    return conductNodeGraph(run);
+  }
 
   const sketch = await sketchArchitecture(run);
   const structure = await mapStructure(run);

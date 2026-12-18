@@ -200,4 +200,12 @@ it('can inspect a narrow range hidden by the budget of an earlier broad request'
   expect(run.prompts[3]).toContain('100: const buried = "external directory";');
   expect(core.analyse).not.toHaveBeenCalled();
   expect(run.result.limitation).toBeUndefined();
+  expect(run.result.source.research?.excerpts).toContainEqual(
+    expect.objectContaining({
+      path: 'cli.ts',
+      fromLine: 100,
+      toLine: 100,
+      text: expect.stringContaining('const buried = "external directory";'),
+    }),
+  );
 });

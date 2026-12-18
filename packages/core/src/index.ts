@@ -152,7 +152,7 @@ export async function run(params: ParsedArgs): Promise<void> {
 export { AuthorRole, ConfigOverrides, FAST_AUTHORS, loadConfig } from './config';
 export type { GenerationMode } from './config';
 export type { ConductorResult } from './system/orchestration/conductor';
-export { inspectGeneration } from './system/orchestration/generation';
+export { inspectGeneration, inspectNodeGraphConfig } from './system/orchestration/generation';
 export { analyseSelectedFiles, inspectSelectedFiles } from './system/orchestration/selected';
 export type {
   SelectedFilesOptions,

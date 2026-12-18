@@ -2,12 +2,120 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '../chat/events';
 import { runChat } from '../chat/session';
 import { GAP_CLOSE, GAP_OPEN } from '../chat/stages/repair';
+import { writeSingle } from '../chat/stages/write';
+import { createState } from '../chat/state';
 import { loadRagConfig } from '../config';
 import type { CorpusPage } from '../corpus/types';
 import type { CompleteParams, Llm } from '../llm';
 import { buildCorpusMap } from '../retrieve/map';
 
 describe('исправленный одиночный ответ', () => {
+  it.each(['Исходник handler.ts обрезан.', 'Недостаточно сведений о handler.ts.'])(
+    'дочитывает уже исследованный файл, если ответчику достался только фрагмент: %s',
+    async (draft) => {
+      const raw = [
+        '// вспомогательный код\n'.repeat(180),
+        'export const ACTUAL_LIMIT = 37;',
+        '// продолжение реализации\n'.repeat(180),
+      ].join('\n');
+      const page: CorpusPage = {
+        path: 'handler.ts',
+        title: 'Обработчик',
+        summary: 'Обрабатывает запрос',
+        text: 'Реализация обработчика',
+        brief: 'Обработчик',
+        raw,
+        rawState: 'ok',
+        nodes: [],
+        capabilities: [],
+        kind: 'page',
+      };
+      const final = 'В обработчике установлен лимит 37.';
+      const repair = vi.fn(async (params: CompleteParams) => {
+        expect(params.messages.at(-1)!.content).toContain('ACTUAL_LIMIT = 37');
+        return final;
+      });
+      const llm: Llm = {
+        complete: repair,
+        completeFull: vi.fn(),
+        stream: vi.fn(async (params, emit) => {
+          expect(params.messages.at(-1)!.content).not.toContain('ACTUAL_LIMIT = 37');
+          emit(draft);
+          return { text: draft, stop: 'stop' as const };
+        }),
+      };
+      const question = 'Объясни назначение обработчика.';
+      const result = await writeSingle({
+        state: createState({ question, ask: question, normalised: false, maxSectionPages: 1 }),
+        pages: [page],
+        source: { pages: [page], lines: () => raw.split('\n'), slice: () => raw },
+        inventory: '- handler.ts',
+        history: [],
+        llm,
+        config: {
+          ...loadRagConfig({
+            contextTokens: 32768,
+            contextCharBudget: 60000,
+            fastContextChars: 28000,
+          }),
+          maxUnitChars: 1200,
+        },
+        mode: 'chat',
+        allSelected: true,
+        emit: () => undefined,
+      });
+      expect(repair).toHaveBeenCalledOnce();
+      expect(result.text).toBe(final);
+    },
+  );
+
+  it('не перечитывает полный исходник из-за обрезанного описания', async () => {
+    const raw = 'export const ACTUAL_LIMIT = 37;';
+    const page: CorpusPage = {
+      path: 'handler.ts',
+      title: 'Обработчик',
+      summary: 'Обрабатывает запрос',
+      text: 'Подробное описание назначения обработчика. '.repeat(400),
+      brief: 'Обработчик',
+      raw,
+      rawState: 'ok',
+      nodes: [],
+      capabilities: [],
+      kind: 'page',
+    };
+    const draft = 'Недостаточно сведений о handler.ts.';
+    const lines = vi.fn(() => [raw]);
+    const complete = vi.fn(async () => draft);
+    const llm: Llm = {
+      complete,
+      completeFull: vi.fn(),
+      stream: vi.fn(async (params, emit) => {
+        const material = params.messages.at(-1)!.content;
+        expect(material).toContain(raw);
+        expect(material).toContain('[описание обрезано]');
+        emit(draft);
+        return { text: draft, stop: 'stop' as const };
+      }),
+    };
+    const question = 'Объясни назначение обработчика.';
+    const result = await writeSingle({
+      state: createState({ question, ask: question, normalised: false, maxSectionPages: 1 }),
+      pages: [page],
+      source: { pages: [page], lines, slice: () => raw },
+      inventory: '- handler.ts',
+      history: [],
+      llm,
+      config: { ...loadRagConfig({ contextTokens: 32768 }), maxUnitChars: 1200 },
+      mode: 'chat',
+      allSelected: true,
+      emit: () => undefined,
+    });
+    expect(result.truncated).toContain(page.path);
+    expect(result.text).toBe(draft);
+    expect(complete).not.toHaveBeenCalled();
+    expect(lines).not.toHaveBeenCalled();
+  });
+
   it('передаёт финальный текст после дочитывания, заменяющий предварительные delta', async () => {
     const page: CorpusPage = {
       path: 'handler.ts',

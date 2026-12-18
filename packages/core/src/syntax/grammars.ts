@@ -1,4 +1,5 @@
 import { existsSync, readdirSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
@@ -71,6 +72,23 @@ function resolvePackage(pkg: string): string | undefined {
   return undefined;
 }
 
+/** Неизвестная версия означает, что структурный снимок нельзя переиспользовать. */
+export async function grammarVersion(language: SyntaxLanguage): Promise<string | undefined> {
+  try {
+    const versions = await Promise.all(
+      ['tree-sitter', SOURCES[language].pkg].map(async (pkg) => {
+        const manifest = resolvePackage(pkg + '/package.json');
+        if (!manifest) return;
+        const { version } = JSON.parse(await readFile(manifest, 'utf8'));
+        return typeof version === 'string' && version ? pkg + '@' + version : undefined;
+      }),
+    );
+    return versions.every(Boolean) ? versions.join('/') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Каталог `prebuilds` ищется вверх от файла входа: раскладка у пакетов разная. */
 function prebuildsDir(mainPath: string): string | undefined {
   let dir = dirname(mainPath);
@@ -141,9 +159,4 @@ export function grammarFor(language: SyntaxLanguage): NativeLanguage | null {
   cache.set(language, loaded);
 
   return loaded;
-}
-
-/** Есть ли грамматика: по этому решается, разбирать файл или отступить. */
-export function hasGrammar(language: SyntaxLanguage): boolean {
-  return grammarFor(language) !== null;
 }

@@ -38,6 +38,7 @@ export type Snapshot<T = unknown> = {
 };
 
 export type SnapshotKind =
+  | 'node-syntax' // Детерминированные факты разбора одного исходника
   | 'inventory' // Инвентаризация: файлы, метаданные, классификация
   | 'graph' // Граф зависимостей с fidelity и статусами
   | 'representations' // Разбор Инженера: представления компонент

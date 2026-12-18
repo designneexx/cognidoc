@@ -58,7 +58,3 @@ export async function runPool<In, Out>(
 export function successes<T>(results: PoolResult<T>[]): T[] {
   return results.flatMap((result) => (result.ok ? [result.value] : []));
 }
-
-export function failures<T>(results: PoolResult<T>[]): unknown[] {
-  return results.flatMap((result) => (result.ok ? [] : [result.error]));
-}

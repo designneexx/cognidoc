@@ -1,5 +1,5 @@
 import { renderPage } from '../corpus/render';
-import type { CorpusPage, CorpusSource } from '../corpus/types';
+import type { CorpusPage, CorpusSource, ResearchEvidence } from '../corpus/types';
 import type { ResearchDecision } from '../schemas/research';
 import type { createFileResearch, ResearchFile } from './cache';
 import { describeResearchFile } from './descriptions';
@@ -146,8 +146,26 @@ export function reportFindings(
   }
 }
 
+type ResearchNotes = Pick<Exploration, 'findings' | 'fileDescriptions' | 'excerpts'>;
+
+function evidenceOf(files: Map<string, ResearchFile>, notes: ResearchNotes): ResearchEvidence {
+  return {
+    findings: notes.findings
+      .filter(
+        (finding) => finding.sources.length && finding.sources.every((path) => files.has(path)),
+      )
+      .map((finding) => ({ text: finding.text, sources: [...finding.sources] })),
+    fileDescriptions: [...(notes.fileDescriptions ?? [])]
+      .filter(([path]) => files.has(path))
+      .map(([path, description]) => ({ path, description })),
+    excerpts: [...notes.excerpts.values()]
+      .filter((excerpt) => files.has(excerpt.path))
+      .map(({ path, fromLine, toLine, text }) => ({ path, fromLine, toLine, text })),
+  };
+}
+
 /** Снимок прочитанного: ответ не открывает произвольные новые пути в обход исследования. */
-export function sourceOf(files: Map<string, ResearchFile>): CorpusSource {
+export function sourceOf(files: Map<string, ResearchFile>, notes?: ResearchNotes): CorpusSource {
   const pages: CorpusPage[] = [...files.values()].map((file) => ({
     path: file.path,
     title: file.page.title ?? file.path,
@@ -165,6 +183,7 @@ export function sourceOf(files: Map<string, ResearchFile>): CorpusSource {
   const lines = (path: string): string[] => files.get(path)?.text.split(/\r?\n/) ?? [];
   return {
     pages,
+    ...(notes ? { research: evidenceOf(files, notes) } : {}),
     lines,
     slice: (path, from, to) =>
       lines(path)

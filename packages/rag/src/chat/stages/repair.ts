@@ -141,7 +141,18 @@ const MAX_PROSE_GAPS = 3;
  * После них названный в тексте путь — не упоминание, а адрес: раздел прямо
  * говорит, что этого файла ему не показали.
  */
-const MISSING = ['не приведён', 'не приведен', 'не показан', 'недоступ', 'нет тела', 'не хватает'];
+const MISSING = [
+  'не приведён',
+  'не приведен',
+  'не показан',
+  'недоступ',
+  'нет тела',
+  'не хватает',
+  'обрезан',
+  'недостаточно сведений',
+  'недостаточно данных',
+  'недостаточно информации',
+];
 
 /**
  * Заявка, написанная прозой.
@@ -156,11 +167,18 @@ function proseGaps(params: {
   known: Iterable<string>;
   present: Set<string>;
 }): CodeGap[] {
-  const lower = params.body.toLowerCase();
-  if (!MISSING.some((marker) => lower.includes(marker))) return [];
+  // Нехватка одного файла не превращает ссылки из остальных абзацев в заявки.
+  const incomplete = params.body
+    .replaceAll('\r', '')
+    .split(/\n\s*\n/)
+    .filter((paragraph) => MISSING.some((marker) => paragraph.toLowerCase().includes(marker)));
+  if (!incomplete.length) return [];
 
   return [...params.known]
-    .filter((path) => !params.present.has(path) && params.body.includes(path))
+    .filter(
+      (path) =>
+        !params.present.has(path) && incomplete.some((paragraph) => paragraph.includes(path)),
+    )
     .slice(0, MAX_PROSE_GAPS)
     .map((path) => ({ path, fromLine: 1, toLine: Number.MAX_SAFE_INTEGER }));
 }

@@ -17,14 +17,6 @@ export function nodeRef(name: string, relPath: string, fromLine: number, toLine:
   return `\`${name}\` (${relPath}:${fromLine}-${toLine})`;
 }
 
-/** Строка списка сущностей — без описаний: для обзора страницы хватает адресов. */
-export function renderNodeLine(entry: NodeEntry): string {
-  const node = entry.node;
-  const foreign = node.relPath !== entry.pagePath ? ` [объявлена в ${node.relPath}]` : '';
-
-  return `- ${node.name} — ${node.kind}, ${lineRef(node)}${foreign}`;
-}
-
 /**
  * Компактная страница: структура без прозы.
  *

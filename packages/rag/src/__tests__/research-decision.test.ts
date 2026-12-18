@@ -91,7 +91,7 @@ describe('контекст следующего шага исследовани�
     lines[350] = 'const resolvedDir = options.dir || settings.projectDir;';
     const excerpt = renderSourceExcerpt(lines.join('\n'), 600, 'resolvedDir projectDir');
     expect(excerpt).toContain('351: const resolvedDir');
-    expect(excerpt).toContain('недостающие строки запроси через inspect');
+    expect(excerpt).toContain('остальные строки не показаны');
     expect(excerpt).toContain('…');
     expect(excerpt.length).toBeLessThanOrEqual(600);
   });

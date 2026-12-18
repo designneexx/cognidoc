@@ -116,6 +116,8 @@ export function parseContent(params: {
   relPath: string;
   ext: string;
   content: string;
+  /** Дополнительный анализ в пределах того же разбора, без удержания дерева. */
+  inspect?: (root: SyntaxNode, file: ParsedFile, content: string) => void;
 }): ParsedFile {
   const language = languageForExt(params.ext);
   const base = { relPath: params.relPath, ext: params.ext };
@@ -188,7 +190,7 @@ export function parseContent(params: {
     };
   }
 
-  return {
+  const parsed: ParsedFile = {
     ...base,
     language,
     status: errors.length > 0 ? 'partial' : 'ok',
@@ -196,4 +198,6 @@ export function parseContent(params: {
     imports,
     errors,
   };
+  params.inspect?.(root, parsed, params.content);
+  return parsed;
 }

@@ -2,6 +2,7 @@ import type { ChatProvider } from './chat.js';
 import type { CustomLlmProvider } from './custom-llm.js';
 import type { EmbeddingProvider } from './embedding.js';
 import type { LlmProvider } from './llm.js';
+import type { NodeGraphSettings } from './node-graph.js';
 
 /**
  * Что проект может задать о себе в `cognidoc.config.*`.
@@ -17,6 +18,7 @@ import type { LlmProvider } from './llm.js';
  */
 
 export type CoreSettings = {
+  nodeGraph?: NodeGraphSettings;
   /** Классы моделей: `fast` — извлечение по файлу, `heavy` — синтез и письмо. */
   models?: { fast?: string; heavy?: string };
   /** Адрес OpenAI-совместимого эндпоинта. Ключ берётся из OPEN_AI_API_KEY. */
@@ -59,6 +61,8 @@ export type RagSettings = {
   /** Своя модель эмбеддингов. Заменяет OpenAIEmbedding целиком. */
   embedding?: EmbeddingProvider;
   database?: {
+    /** lexical — поиск по словам, именам и путям без сервиса эмбеддингов. */
+    searchMode?: 'semantic' | 'lexical';
     /** Строка подключения PostgreSQL. Без неё индекс выключен. */
     url?: string;
     projectId?: string;

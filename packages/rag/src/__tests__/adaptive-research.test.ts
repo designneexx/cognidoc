@@ -139,6 +139,10 @@ describe('adaptive file research', () => {
     expect(model.prompts[1]).toContain('export const a = 1;');
     expect(model.prompts[2]).toContain('описание для графа: готово');
     expect(result.source.pages[0]?.raw).toBe('export const a = 1;');
+    expect(result.source.research?.fileDescriptions).toEqual([
+      { path: 'a.ts', description },
+      { path: 'b.ts', description: 'Экспортирует константу b со значением 2.' },
+    ]);
     expect((await f.store.getFile('a.ts'))?.documentation).toMatchObject({ level: 'source' });
     expect(model.complete).toHaveBeenCalledTimes(3);
     expect(core.analyse).not.toHaveBeenCalled();
@@ -325,6 +329,9 @@ describe('adaptive file research', () => {
     ]);
     const result = await f.run(model, 'Какие пакеты есть и для чего они служат?');
     expect(result.paths).toEqual(['package.json', 'packages/core/package.json']);
+    expect(result.source.research?.findings).toEqual([
+      { text: 'Core анализирует код.', sources: ['packages/core/package.json'] },
+    ]);
     expect(core.analyse).not.toHaveBeenCalled();
     expect(await f.store.getFile('packages/core/expensive.ts')).toBeUndefined();
     expect(f.events).toContainEqual(
@@ -384,6 +391,7 @@ describe('adaptive file research', () => {
     ]);
     const result = await f.run(model);
     expect(result.paths).toEqual(['package.json']);
+    expect(result.source.research?.findings).toEqual([]);
     expect(f.events.some((event) => event.type === 'research' && event.note === 'invented')).toBe(
       false,
     );

@@ -32,6 +32,7 @@ export type RetrievedFragment = {
   /** Есть только у сущностей. */
   name?: string;
   nodeKind?: string;
+  nodeId?: string;
   relPath?: string;
   fromLine?: number;
   toLine?: number;
@@ -162,6 +163,7 @@ function fragmentOf(node: {
 
   const name = str(metadata['name']);
   const nodeKind = str(metadata['nodeKind']);
+  const nodeId = str(metadata['nodeId']);
   const relPath = str(metadata['relPath']);
   const title = str(metadata['title']);
   const fromLine = num(metadata['fromLine']);
@@ -176,6 +178,7 @@ function fragmentOf(node: {
     ...(capabilities.length > 0 ? { capabilities } : {}),
     ...(name ? { name } : {}),
     ...(nodeKind ? { nodeKind } : {}),
+    ...(nodeId ? { nodeId } : {}),
     ...(relPath ? { relPath } : {}),
     ...(fromLine !== undefined ? { fromLine } : {}),
     ...(toLine !== undefined ? { toLine } : {}),

@@ -100,6 +100,8 @@ function intEnv(name: string, fallback: number): number {
 }
 
 export type Config = {
+  nodeGraph?: boolean;
+  nodeOptions?: CoreSettings['nodeGraph'];
   mode: GenerationMode;
   apiKey: string;
   baseURL: string;
@@ -167,7 +169,10 @@ export type Config = {
 };
 
 export type ConfigOverrides = Partial<
-  Pick<Config, 'mode' | 'dryRun' | 'useCache' | 'verbose' | 'tokenBudget' | 'concurrency'>
+  Pick<
+    Config,
+    'mode' | 'nodeGraph' | 'dryRun' | 'useCache' | 'verbose' | 'tokenBudget' | 'concurrency'
+  >
 >;
 
 /** Настройка из конфига важнее окружения: файл проекта конкретнее машины. */
@@ -234,6 +239,7 @@ export function loadConfig(overrides: ConfigOverrides = {}, settings: CoreSettin
     useCache: pick(settings.useCache, true),
     verbose: false,
     ...overrides,
+    ...(overrides.nodeGraph ? { nodeOptions: settings.nodeGraph ?? {} } : {}),
   };
 }
 

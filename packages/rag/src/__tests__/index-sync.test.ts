@@ -179,6 +179,74 @@ function sharedOptions(state: State, generatedAt: string): SyncOptions {
 }
 
 describe('поколения индекса', () => {
+  it('различает узловую и файловую публикации с одной меткой времени', async () => {
+    const state: State = {
+      active: undefined,
+      generatedAt: undefined,
+      model: '',
+      dimensions: 0,
+      collections: new Map(),
+    };
+    const write = deps(state);
+    const request = sharedOptions(state, '2026-12-17T12:00:00.000Z');
+    const file = await syncIndex(request, write);
+    const graph = await syncIndex({ ...request, nodeGraph: true }, write);
+    expect(graph?.generation).not.toBe(file?.generation);
+    expect(state.active).toBe(graph?.generation);
+    expect(await syncIndex({ ...request, nodeGraph: true }, write)).toBeUndefined();
+    expect(write.written).toHaveLength(2);
+  });
+  it('смена semantic/lexical не путает поколения одного артефакта и не вызывает эмбеддинг в lexical', async () => {
+    const state: State = {
+      active: undefined,
+      generatedAt: undefined,
+      model: '',
+      dimensions: 0,
+      collections: new Map(),
+    };
+    const write = deps(state);
+    const request = sharedOptions(state, '2026-12-17T12:00:00.000Z');
+    const semantic = await syncIndex(request, write);
+    const lexicalRequest = {
+      ...request,
+      emitter: undefined,
+      config: { ...request.config, searchMode: 'lexical' as const },
+    };
+    const lexical = await syncIndex(lexicalRequest, write);
+    expect(lexical?.generation).not.toBe(semantic?.generation);
+    expect(write.written).toEqual([semantic?.generation]);
+    expect(write.cleared).toEqual([semantic?.generation]);
+    expect(state.dimensions).toBe(0);
+    expect(state.collections.has(semantic!.generation)).toBe(true);
+    expect(await syncIndex(lexicalRequest, write)).toBeUndefined();
+    const restored = await syncIndex(request, write);
+    expect(restored?.generation).toBe(semantic?.generation);
+    expect(write.written).toHaveLength(2);
+    expect(state.documented?.has(lexical!.generation)).toBe(false);
+  });
+
+  it('новое лексическое поколение удаляет только прежнюю документацию после публикации', async () => {
+    const state: State = {
+      active: undefined,
+      generatedAt: undefined,
+      model: '',
+      dimensions: 0,
+      collections: new Map(),
+    };
+    const write = deps(state);
+    const base = sharedOptions(state, '2026-12-17T12:00:00.000Z');
+    const request = {
+      ...base,
+      emitter: undefined,
+      config: { ...base.config, searchMode: 'lexical' as const },
+    };
+    const old = await syncIndex(request, write);
+    const next = await syncIndex({ ...request, generatedAt: '2026-12-17T13:00:00.000Z' }, write);
+    expect(state.documented?.has(old!.generation)).toBe(false);
+    expect(state.documented?.has(next!.generation)).toBe(true);
+    expect(write.written).toEqual([]);
+    expect(write.cleared).toEqual([]);
+  });
   it('имя поколения содержит проект и отпечаток артефакта', () => {
     const first = generationOf('proj', '2026-11-12T05:32:16.794Z');
     const second = generationOf('proj', '2026-11-12T05:32:17.000Z');

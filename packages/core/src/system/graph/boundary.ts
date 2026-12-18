@@ -22,12 +22,6 @@ export type BoundaryCandidate = {
   detail: string;
 };
 
-const key = (site: RouteSite, withMethod: boolean): string => {
-  const parts = [site.protocol, withMethod ? (site.method ?? '') : '', site.path];
-
-  return parts.join(' ');
-};
-
 /** Основание, по которому две точки говорят об одном переходе, или ничего. */
 function basisOf(
   call: RouteSite,
@@ -79,7 +73,3 @@ export function matchSites(calls: RouteSite[], handlers: RouteSite[]): BoundaryC
 
   return result;
 }
-
-/** Ключ сопоставления: по нему кандидаты группируются в один переход. */
-export const boundaryKey = (candidate: BoundaryCandidate): string =>
-  [key(candidate.from, true), key(candidate.to, true)].join(' -> ');

@@ -4,6 +4,7 @@ import type { CorpusPage } from '../corpus/types';
 import type { IndexStoreConfig } from './config';
 import { readActiveDocumentation, type StoredDocumentation } from './documentation';
 import { providedEmbedding } from './embeddingProvider';
+import { createLexicalSearcher } from './lexical';
 import { info } from './log';
 import { migrate } from './migrate';
 import { createPageSearcher, storeFor, type PageSearcher } from './retriever';
@@ -25,7 +26,7 @@ import { activeState, adapterStore, syncIndex, type SyncResult, type SyncDeps } 
 export type DocIndex = {
   config: IndexStoreConfig;
   pool: pg.Pool;
-  embedding: BaseEmbedding;
+  embedding?: BaseEmbedding;
   searcher: PageSearcher;
   /** Готовит расширение, таблицу и схему состояния. Идемпотентно. */
   prepare(): Promise<void>;
@@ -65,6 +66,7 @@ function depsFor(pool: pg.Pool, config: IndexStoreConfig, embedding: BaseEmbeddi
 
 /** Что публикуется: страницы корпуса для векторов и документация целиком. */
 export type SyncInput = {
+  nodeGraph?: true;
   documentation: string;
   generatedAt: string;
   pages: CorpusPage[];
@@ -85,17 +87,26 @@ export function createDocIndex(config: IndexStoreConfig, options: DocIndexOption
   // Свой поставщик из конфига важнее OpenAI по умолчанию, а готовый адаптер
   // из тестов важнее обоих: он подставлен вызывающим явно.
   const embedding =
-    options.embedding ?? providedEmbedding(config.embedding.provider) ?? createEmbedding(config);
+    config.searchMode === 'lexical'
+      ? undefined
+      : (options.embedding ??
+        providedEmbedding(config.embedding.provider) ??
+        createEmbedding(config));
+  const searcher = embedding
+    ? createPageSearcher({ pool, config, embedding })
+    : createLexicalSearcher(pool, config);
 
   return {
     config,
     pool,
     embedding,
-    searcher: createPageSearcher({ pool, config, embedding }),
+    searcher,
 
     async prepare(): Promise<void> {
-      await ensureVectorExtension(pool);
-      await ensureVectorTable(pool, config.tableName, config.embedding.dimensions);
+      if (embedding) {
+        await ensureVectorExtension(pool);
+        await ensureVectorTable(pool, config.tableName, config.embedding.dimensions);
+      }
       await migrate(pool);
     },
 
@@ -108,10 +119,20 @@ export function createDocIndex(config: IndexStoreConfig, options: DocIndexOption
           splitOptions: { chunkSize: config.chunkSize, chunkOverlap: config.chunkOverlap },
           emitter: embedding,
         },
-        depsFor(pool, config, embedding),
+        embedding
+          ? depsFor(pool, config, embedding)
+          : {
+              async write() {
+                throw new Error('Лексический индекс не записывает векторы.');
+              },
+              async clear() {
+                throw new Error('Лексический индекс не удаляет векторы.');
+              },
+            },
       );
 
       if (result) info(`синхронизация завершена: ${result.generation}`);
+      if (result) searcher.invalidate();
 
       return result;
     },

@@ -1,4 +1,4 @@
-import type { CorpusPage } from '../corpus/types';
+import type { CorpusPage, HypothesisLink } from '../corpus/types';
 
 /**
  * Карта связей корпуса.
@@ -89,10 +89,19 @@ function boundariesOf(pages: CorpusPage[]): Boundaries {
   const add = (from: string, to: string, weight: number, via: string): void => {
     if (!from || !to || from === to) return;
 
-    links.set(from, [...(links.get(from) ?? []), { path: to, weight, via }]);
+    const list = links.get(from) ?? [];
+    list.push({ path: to, weight, via });
+    links.set(from, list);
   };
 
+  const seen = new Set<HypothesisLink>();
   for (const page of pages) {
+    for (const edge of page.hypotheses ?? []) {
+      if (seen.has(edge)) continue;
+      seen.add(edge);
+      add(edge.from, edge.to, boundaryWeight(edge.confidence), edge.via);
+      add(edge.to, edge.from, boundaryWeight(edge.confidence), edge.via);
+    }
     for (const node of page.nodes) {
       for (const relation of node.dependencies ?? []) {
         const boundary = relation.boundary;

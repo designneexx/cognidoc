@@ -20,6 +20,53 @@ beforeEach(() => {
 });
 
 describe('режим подготовки документации', () => {
+  it.each([
+    [['generate', '.', '--node-graph']],
+    [['--node-graph', 'generate', '.']],
+    [['.', '--node-graph']],
+  ])('передаёт явный флаг узлового разбора %j', async (args) => {
+    const { command, generate } = program();
+    await command.parseAsync(args, { from: 'user' });
+    expect(generate).toHaveBeenCalledWith({
+      targetDir: '.',
+      overrides: { nodeGraph: true },
+      help: false,
+    });
+  });
+
+  it('принимает один флаг и использует рабочий каталог', async () => {
+    const { command, generate } = program();
+    await command.parseAsync(['--node-graph'], { from: 'user' });
+    expect(generate).toHaveBeenCalledWith({
+      targetDir: process.cwd(),
+      overrides: { nodeGraph: true },
+      help: false,
+    });
+  });
+
+  it('в узловом watch учитывает параметры до команды при загрузке проекта', async () => {
+    const { command, generate } = program();
+    vi.mocked(loadProjectConfig).mockRejectedValueOnce(new Error('до запуска наблюдения'));
+    await expect(
+      command.parseAsync(
+        ['--config', 'graph.mts', '--dir', 'app', '--dry', 'watch', '--node-graph'],
+        { from: 'user' },
+      ),
+    ).rejects.toThrow('до запуска наблюдения');
+    expect(loadProjectConfig).toHaveBeenCalledWith({ start: 'app', explicit: 'graph.mts' });
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('параметры исследования сами не включают граф', async () => {
+    const { command, generate } = program();
+    vi.mocked(loadProjectConfig).mockResolvedValue({
+      path: undefined,
+      settings: { core: { nodeGraph: { maxDepth: 3 } } },
+    });
+    await command.parseAsync(['generate', '.'], { from: 'user' });
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({ overrides: {} }));
+  });
+
   it('обычная команда сохраняет полный режим ядра без переопределения', async () => {
     const { command, generate } = program();
     await command.parseAsync(['generate', '--dir', '.'], { from: 'user' });

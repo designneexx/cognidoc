@@ -3,7 +3,6 @@ import { loadConfig } from '../config';
 import {
   selectClaimsForVerification,
   shouldEscalate,
-  targetGroupCount,
   type ClaimCandidate,
 } from '../system/orchestration/convergence';
 import type { FileNode } from '../types';
@@ -120,20 +119,5 @@ describe('selectClaimsForVerification', () => {
     expect(selection.selected).toHaveLength(10);
     // Молчаливое усечение читалось бы как «проверено всё».
     expect(selection.droppedByLimit).toBe(40);
-  });
-});
-
-describe('targetGroupCount', () => {
-  it('для горстки элементов не дробит', () => {
-    expect(targetGroupCount(3)).toBe(3);
-  });
-
-  it('растёт медленнее числа элементов', () => {
-    expect(targetGroupCount(100)).toBeLessThan(100);
-    expect(targetGroupCount(100)).toBeGreaterThanOrEqual(3);
-  });
-
-  it('не выходит за верхнюю границу', () => {
-    expect(targetGroupCount(10_000)).toBeLessThanOrEqual(12);
   });
 });

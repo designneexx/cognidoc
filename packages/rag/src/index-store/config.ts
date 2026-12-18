@@ -47,6 +47,8 @@ export type EmbeddingConfig = {
 };
 
 export type IndexStoreConfig = {
+  /** По умолчанию semantic; lexical не требует эмбеддингов и pgvector. */
+  searchMode?: 'semantic' | 'lexical';
   projectId: string;
   databaseURL: string;
   embedding: EmbeddingConfig;
@@ -77,6 +79,13 @@ function read(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
 
   return trimmed ? trimmed : undefined;
+}
+
+/** Лексический индекс не выдаёт отсутствие векторов за модель эмбеддингов. */
+export function indexIdentity(config: IndexStoreConfig): { model: string; dimensions: number } {
+  return config.searchMode === 'lexical'
+    ? { model: 'cognidoc-lexical-v1', dimensions: 0 }
+    : config.embedding;
 }
 
 function intOf(value: string | undefined, fallback: number, min = 1): number {
@@ -128,6 +137,7 @@ export function loadIndexStoreConfig(
   if (!databaseURL) return undefined;
 
   const provider = settings.embedding;
+  const searchMode = database.searchMode ?? 'semantic';
   const dimensions =
     provider?.dimensions ?? intOf(env['COGNIDOC_EMBED_DIMENSIONS'], DEFAULT_EMBED_DIMENSIONS);
   const apiKey = read(env['OPEN_AI_API_KEY']) ?? read(env['OPENAI_API_KEY']) ?? '';
@@ -137,7 +147,7 @@ export function loadIndexStoreConfig(
    * падал бы на первом же фрагменте, уже записав часть поколения. Свой
    * провайдер ключа не требует — он ходит от своего.
    */
-  if (!apiKey && !provider) {
+  if (searchMode !== 'lexical' && !apiKey && !provider) {
     throw new Error(
       'Индекс в PostgreSQL настроен, но нет ключа модели эмбеддингов: задай OPEN_AI_API_KEY ' +
         'или укажи своего поставщика в cognidoc.config.* (rag.embedding).',
@@ -147,6 +157,7 @@ export function loadIndexStoreConfig(
   return {
     projectId: projectIdOf(projectDir, database.projectId ?? env['COGNIDOC_PROJECT_ID']),
     databaseURL,
+    searchMode,
     embedding: {
       model: provider?.model ?? read(env['COGNIDOC_EMBED_MODEL']) ?? DEFAULT_EMBED_MODEL,
       dimensions,

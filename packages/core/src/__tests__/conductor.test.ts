@@ -78,9 +78,6 @@ vi.mock('../system/graph/topology', () => ({
   computeTopology: mocks.computeTopology,
   indexComponentsByFile: mocks.indexComponentsByFile,
 }));
-vi.mock('../system/graph/technical', () => ({
-  splitTechnical: (items: unknown[]) => ({ functional: items, groups: [] }),
-}));
 vi.mock('../system/claims', () => ({
   computeClaimMetrics: () => ({ asEstablishedFact: 1 }),
   describeMetrics: () => [],
@@ -120,12 +117,13 @@ vi.mock('../system/orchestration/anatomy', () => ({
   // Объединённая фаза 8 спрашивает материал у шага «что в файле есть»;
   // без него оркестрация не дойдёт до вызова авторов.
   discover: vi.fn((representations: Map<string, unknown>) =>
-    [...representations.values()].map((representation) => ({ representation, entities: [], what: '' })),
+    [...representations.values()].map((representation) => ({
+      representation,
+      entities: [],
+      what: '',
+    })),
   ),
   contextsOf: vi.fn(() => new Map()),
-}));
-vi.mock('../system/orchestration/roles', () => ({
-  runRoleAnalyst: vi.fn(async () => ({ described: 0, tagged: 0 })),
 }));
 vi.mock('../system/orchestration/inquiry', () => ({ gatherMaterials: vi.fn(() => ({})) }));
 

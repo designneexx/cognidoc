@@ -14,6 +14,8 @@ export type ExploreOptions = {
   store: ResearchStore;
   settings: CoreSettings;
   initial?: RawDocumentation;
+  /** Поиск по каталогу чат-моделью, когда индекс работает без эмбеддингов. */
+  assistedSearch?: boolean;
   search?: (query: string, signal?: AbortSignal) => Promise<string[]>;
 };
 export type ExploreRequest = {

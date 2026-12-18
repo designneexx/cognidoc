@@ -94,24 +94,6 @@ function snapshotOf(projectDir: string, relPath: string): Snapshot {
 }
 
 /**
- * Собирает diff-пару для одной операции записи.
- *
- * Текущий текст читается с диска при составлении плана: файл мог измениться
- * после того, как сгенерировали документацию, и сравнение с устаревшим
- * корпусом показало бы правку, которой нет.
- */
-export function diffOf(projectDir: string, path: string, newText: string): FileDiff {
-  const snapshot = snapshotOf(projectDir, path);
-
-  return {
-    path,
-    before: snapshot.text,
-    after: newText,
-    added: !snapshot.exists,
-  };
-}
-
-/**
  * Diff-пара по всем операциям, меняющим текст файла.
  *
  * Операции одного файла применяются по порядку к растущему тексту — так же,

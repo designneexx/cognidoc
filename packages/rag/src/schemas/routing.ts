@@ -1,14 +1,5 @@
 import { z } from 'zod';
 
-/** Ответ маршрутизатора: какие страницы представления нужны для ответа. */
-export const routingSchema = z.object({
-  pages: z.array(z.string()).max(20),
-  /** Короткое обоснование выбора. Нужно для отладки, пользователю не показывается. */
-  reason: z.string().optional(),
-});
-
-export type Routing = z.infer<typeof routingSchema>;
-
 /** Запрос от фронта. Валидируется на границе: тело приходит из сети. */
 export const askRequestSchema = z.object({
   question: z.string().min(1).max(120_000),

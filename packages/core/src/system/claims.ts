@@ -26,11 +26,6 @@ export function isEstablished(claim: Claim): boolean {
   return statusOf(claim) === 'supported';
 }
 
-/** Утверждение отвергнуто: в документацию не идёт вовсе. */
-export function isRefuted(claim: Claim): boolean {
-  return statusOf(claim) === 'refuted';
-}
-
 export const STATUS_LABELS: Record<ClaimStatus, string> = {
   supported: 'подтверждено',
   refuted: 'опровергнуто',

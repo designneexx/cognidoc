@@ -269,16 +269,6 @@ function isComment(line: string): boolean {
 }
 
 /**
- * Маршруты одной строки.
- *
- * Строка без литерала, похожего на адрес, не даёт ничего — это не ошибка:
- * большинство строк проекта маршрутов не называют.
- */
-export function routeSitesOfLine(relPath: string, line: string, lineNumber: number): RouteSite[] {
-  return routeSitesOfBlock(relPath, [line], 0).map((site) => ({ ...site, line: lineNumber }));
-}
-
-/**
  * Маршруты строки в контексте файла.
  *
  * Контекст нужен ради метода: в подробном `fetch` он написан ниже адреса,
