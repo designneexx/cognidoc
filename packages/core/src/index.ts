@@ -162,6 +162,7 @@ export type {
 export type { DocPage } from './system/emit/documentation';
 export type { GenerationIdentity, GenerationMetadata } from './system/orchestration/generation';
 export { withProjectGenerationLock } from './system/orchestration/generationLock';
+export { withPublicationProgress } from './system/io/publicationProgress';
 export { ContextWindowExceededError } from './llm/contextWindow';
 export type { CompletionRequest, CompletionResult, Provider } from './llm/provider';
 export type { Shape } from './system/io/json';

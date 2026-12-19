@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
+import type { PublicationProgress } from '@cognidoc/contracts';
 import type { BaseEmbedding } from 'llamaindex';
 import type pg from 'pg';
 import type { CorpusPage } from '../corpus/types';
-import { embeddedNodes, type SplitOptions } from './chunks';
+import { splitDocuments, writeEmbeddings, type SplitOptions } from './chunks';
 import { indexIdentity, type IndexStoreConfig } from './config';
 import { hasDocumentation } from './documentation';
 import { toIndexedDocuments } from './documents';
 import { info } from './log';
+import { withProjectLock } from './projectLock';
 import { publish, retire, retireLexical } from './publish';
 
 /**
@@ -24,6 +26,7 @@ import { publish, retire, retireLexical } from './publish';
  */
 
 export type SyncOptions = {
+  progress?: PublicationProgress;
   nodeGraph?: true;
   config: IndexStoreConfig;
   pool: pg.Pool;
@@ -77,7 +80,7 @@ export type IndexState = {
 
 /** Активное поколение проекта. `undefined` — индекс ещё не публиковался. */
 export async function activeState(
-  pool: pg.Pool,
+  pool: pg.Pool | pg.PoolClient,
   projectId: string,
 ): Promise<IndexState | undefined> {
   const result = await pool.query<{
@@ -102,32 +105,8 @@ export async function activeState(
   };
 }
 
-/**
- * Блокировка на уровне проекта.
- *
- * Две синхронизации одного проекта одновременно (старт MCP и команда индексации)
- * иначе писали бы в одну коллекцию и переключали указатель наперегонки.
- * Блокировка на соединении снимается автоматически при его закрытии.
- */
-async function withProjectLock<T>(
-  pool: pg.Pool,
-  projectId: string,
-  run: () => Promise<T>,
-): Promise<T> {
-  const client = await pool.connect();
-
-  try {
-    await client.query('SELECT pg_advisory_lock(hashtext($1))', [projectId]);
-
-    return await run();
-  } finally {
-    try {
-      await client.query('SELECT pg_advisory_unlock(hashtext($1))', [projectId]);
-    } finally {
-      client.release();
-    }
-  }
-}
+/** Клиент принадлежит сессии, получившей блокировку проекта. */
+export type LockedSync = Omit<SyncOptions, 'pool'> & { client: pg.PoolClient };
 
 export type SyncDeps = {
   /**
@@ -137,29 +116,6 @@ export type SyncDeps = {
   write(collection: string, nodes: unknown[]): Promise<void>;
   clear(collection: string): Promise<void>;
 };
-
-/** Сколько документов уходит в один INSERT: больше — упирается в лимит параметров. */
-const WRITE_BATCH = 250;
-
-function batch<T>(items: T[], size: number): T[][] {
-  const result: T[][] = [];
-  for (let index = 0; index < items.length; index += size) {
-    result.push(items.slice(index, index + size));
-  }
-
-  return result;
-}
-
-/** Запись поколения: документы делятся на порции, каждая — один `add`. */
-export function batchedWrite(
-  add: (nodes: unknown[]) => Promise<void>,
-  nodes: unknown[],
-): Promise<void> {
-  return batch(nodes, WRITE_BATCH).reduce<Promise<void>>(
-    (previous, portion) => previous.then(() => add(portion)),
-    Promise.resolve(),
-  );
-}
 
 /**
  * Запись и очистка через адаптер `PGVectorStore`.
@@ -175,7 +131,7 @@ export function adapterStore(store: {
 }): SyncDeps {
   return {
     async write(_collection: string, nodes: unknown[]): Promise<void> {
-      await batchedWrite((portion) => store.add(portion as never[]).then(() => undefined), nodes);
+      await store.add(nodes as never[]);
     },
     async clear(collection: string): Promise<void> {
       // Коллекция уже выбрана у адаптера; имя передаётся для читаемости вызова.
@@ -205,36 +161,57 @@ function isCurrent(current: IndexState | undefined, generation: string, options:
  */
 export async function syncIndex(
   options: SyncOptions,
-  deps: SyncDeps,
+  deps: SyncDeps | ((client: pg.PoolClient) => SyncDeps),
 ): Promise<SyncResult | undefined> {
-  const { config, pool } = options;
-  const generation =
+  const { config, pool, progress } = options;
+  const base =
     generationOf(config.projectId, options.generatedAt) +
     (options.nodeGraph ? ':node-graph' : '') +
     (config.searchMode === 'lexical' ? ':lexical' : '');
 
-  return withProjectLock(pool, config.projectId, async () => {
-    const current = await activeState(pool, config.projectId);
+  progress?.({
+    stage: 'lock',
+    done: 0,
+    total: 0,
+    message: 'Ожидаю доступ к публикации проекта в PostgreSQL.',
+  });
+  return withProjectLock(pool, config.projectId, config.connectionTimeoutMs, async (client) => {
+    progress?.({
+      stage: 'check',
+      done: 0,
+      total: 0,
+      message: 'Блокировка получена, проверяю поколение индекса.',
+    });
+    const current = await activeState(client, config.projectId);
+    const locked = { ...options, client };
+    // При --force и смене модели нельзя очищать видимую коллекцию. Повтор той же
+    // версии чередует две коллекции, обычная синхронизация узнаёт обе.
+    const alternate = base + ':rebuild';
+    const generation = current?.activeGeneration === alternate ? alternate : base;
 
     // `force` пропускает только проверку «уже актуально». Указатель и уборку
     // старого поколения он не трогает: перезалив идёт штатным путём, и
     // прежнее поколение удаляется так же, как при обычной публикации.
     if (!options.force && isCurrent(current, generation, options)) {
-      if (await hasDocumentation(pool, config.projectId, generation)) return undefined;
+      if (await hasDocumentation(client, config.projectId, generation)) return undefined;
 
       // Векторы на месте, документации нет: дописываем только её.
-      await publish(options, generation);
+      await publish(locked, generation);
       info(`поколение ${generation}: дописана документация`);
       return { generation, documents: 0, chunks: 0, replaced: undefined, documentationOnly: true };
     }
 
-    return publishNewGeneration(options, deps, { generation, current });
+    const rebuild = config.searchMode !== 'lexical' && current?.activeGeneration === base;
+    return publishNewGeneration(locked, typeof deps === 'function' ? deps(client) : deps, {
+      generation: rebuild ? alternate : base,
+      current,
+    });
   });
 }
 
 /** Полная публикация: эмбеддинги, запись коллекции, указатель, уборка старого. */
 async function publishNewGeneration(
-  options: SyncOptions,
+  options: LockedSync,
   deps: SyncDeps,
   target: { generation: string; current: IndexState | undefined },
 ): Promise<SyncResult> {
@@ -259,26 +236,39 @@ async function publishNewGeneration(
     };
   }
   if (!options.emitter) throw new Error('Семантическому индексу нужен провайдер эмбеддингов.');
-  const nodes = await embeddedNodes(documents, options.emitter, options.splitOptions);
+  const chunks = await splitDocuments(documents, options.splitOptions, options.progress);
+  if (!chunks.length) throw new Error('В документации нет фрагментов для индексации.');
 
   /**
    * Коллекция с тем же именем могла остаться от прерванного прогона: в ней
    * лежат фрагменты, которые никому не принадлежат, и их нужно заменить,
    * иначе после переключения указателя поиск увидит смесь двух версий.
    */
+  options.progress?.({
+    stage: 'prepare',
+    done: 0,
+    total: 0,
+    message: 'Подготавливаю коллекцию нового поколения.',
+  });
   await deps.clear(generation);
-  await deps.write(generation, nodes);
+  await writeEmbeddings(
+    chunks,
+    options.emitter,
+    generation,
+    (nodes) => deps.write(generation, nodes),
+    options.progress,
+  );
   await publish(options, generation);
 
   if (current && current.activeGeneration !== generation) {
     await retire(options, deps, current.activeGeneration);
   }
 
-  info(`поколение ${generation}: документов ${documents.length}, фрагментов ${nodes.length}`);
+  info(`поколение ${generation}: документов ${documents.length}, фрагментов ${chunks.length}`);
   return {
     generation,
     documents: documents.length,
-    chunks: nodes.length,
+    chunks: chunks.length,
     replaced: current?.activeGeneration,
   };
 }

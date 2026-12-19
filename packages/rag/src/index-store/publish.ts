@@ -2,7 +2,7 @@ import type pg from 'pg';
 import { indexIdentity } from './config';
 import { deleteDocumentation, writeDocumentation } from './documentation';
 import { warn } from './log';
-import type { SyncDeps, SyncOptions } from './sync';
+import type { LockedSync, SyncDeps } from './sync';
 
 /**
  * Публикация поколения: момент, когда новое поколение становится видимым.
@@ -19,10 +19,14 @@ import type { SyncDeps, SyncOptions } from './sync';
  * Отдельное соединение — потому что на пуле `BEGIN` и запросы попали бы
  * в разные сессии.
  */
-export async function publish(options: SyncOptions, generation: string): Promise<void> {
-  const { config } = options;
-
-  const client = await options.pool.connect();
+export async function publish(options: LockedSync, generation: string): Promise<void> {
+  const { config, client, progress } = options;
+  progress?.({
+    stage: 'commit',
+    done: 0,
+    total: 0,
+    message: 'Сохраняю документацию и переключаю активное поколение.',
+  });
 
   try {
     await client.query('BEGIN');
@@ -37,14 +41,13 @@ export async function publish(options: SyncOptions, generation: string): Promise
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
-  } finally {
-    client.release();
   }
+  progress?.({ stage: 'commit', done: 0, total: 0, message: 'Новое поколение доступно в Вики.' });
 }
 
 async function switchPointer(
   client: pg.PoolClient,
-  options: SyncOptions,
+  options: LockedSync,
   generation: string,
 ): Promise<void> {
   const { config } = options;
@@ -69,22 +72,34 @@ async function switchPointer(
  * не должен отменять уже видимый новый индекс.
  */
 export async function retire(
-  options: SyncOptions,
+  options: LockedSync,
   deps: SyncDeps,
   generation: string,
 ): Promise<void> {
   try {
+    options.progress?.({
+      stage: 'cleanup',
+      done: 0,
+      total: 0,
+      message: 'Удаляю предыдущее поколение индекса.',
+    });
     await deps.clear(generation);
-    await deleteDocumentation(options.pool, options.config.projectId, generation);
+    await deleteDocumentation(options.client, options.config.projectId, generation);
   } catch (error) {
     warn(`старое поколение ${generation} не удалено: ${String(error)}`);
   }
 }
 
 /** Удаляет только старую документацию лексического поколения, без доступа к pgvector. */
-export async function retireLexical(options: SyncOptions, generation: string): Promise<void> {
+export async function retireLexical(options: LockedSync, generation: string): Promise<void> {
   try {
-    await deleteDocumentation(options.pool, options.config.projectId, generation);
+    options.progress?.({
+      stage: 'cleanup',
+      done: 0,
+      total: 0,
+      message: 'Удаляю предыдущую версию документации.',
+    });
+    await deleteDocumentation(options.client, options.config.projectId, generation);
   } catch (error) {
     warn(`старое поколение ${generation} не удалено: ${String(error)}`);
   }

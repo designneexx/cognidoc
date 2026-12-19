@@ -70,7 +70,13 @@ export function documentNodes(doc?: RawDocumentation): Map<string, DocumentedNod
     );
     for (const question of entry.questions)
       notes.push(note(`Открытый вопрос — ${question}`, [node.id]));
-    const prefix = [entry.source, entry.significance, node.incomplete && 'неполный узел']
+    const prefix = [
+      entry.source,
+      entry.significance,
+      node.incomplete && 'неполный узел',
+      entry.contextLimited && 'частичный контекст',
+      node.test && 'тест',
+    ]
       .filter(Boolean)
       .join(', ');
     records.set(entry.id, {
@@ -84,6 +90,22 @@ export function documentNodes(doc?: RawDocumentation): Map<string, DocumentedNod
     });
   }
   const target = (id: string | undefined) => id && nodes.get(id);
+  const shownTests = new Map<string, number>();
+  for (const link of graph.testLinks ?? []) {
+    const record = records.get(link.productionId);
+    const test = nodes.get(link.testId);
+    const count = shownTests.get(link.productionId) ?? 0;
+    if (!record || !test || !local(test) || test.relPath !== link.relPath || count >= 3) continue;
+    shownTests.set(link.productionId, count + 1);
+    const status = link.reliability === 'strong' ? 'обращение в тесте' : 'возможная связь с тестом';
+    record.notes.push(
+      note(
+        `Тест — ${status} (${link.method}, confidence=${link.confidence}) ${link.relPath}:${link.fromLine}–${link.toLine} · ${link.title}`,
+        [link.productionId, link.testId],
+        false,
+      ),
+    );
+  }
   for (const edge of graph.explicit) {
     if (edge.kind === 'contains') continue;
     const from = nodes.get(edge.from);
@@ -98,7 +120,7 @@ export function documentNodes(doc?: RawDocumentation): Map<string, DocumentedNod
       false,
     );
     records.get(from.id)?.notes.push(line);
-    if (to && to.id !== from.id) records.get(to.id)?.notes.push(line);
+    if (to && to.id !== from.id && !from.test) records.get(to.id)?.notes.push(line);
   }
   for (const edge of graph.hypotheses) {
     if (edge.status === 'refuted' || edge.verdict?.status === 'refuted') continue;

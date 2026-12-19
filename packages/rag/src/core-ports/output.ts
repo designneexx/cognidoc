@@ -2,6 +2,7 @@ import type {
   DocumentationReceipt,
   FailureDump,
   OutputSink,
+  PublicationProgress,
   PublishedDocumentation,
   TraceEntry,
 } from '@cognidoc/contracts';
@@ -30,9 +31,12 @@ export function createRagOutputSink(
   const fsOutput = createFsOutputSink(rootDir);
 
   return {
-    async writeDocumentation(doc: PublishedDocumentation): Promise<DocumentationReceipt> {
-      const receipt = await fsOutput.writeDocumentation(doc);
-      await publish(index, doc.content, rootDir, options.strict ?? false);
+    async writeDocumentation(
+      doc: PublishedDocumentation,
+      progress?: PublicationProgress,
+    ): Promise<DocumentationReceipt> {
+      const receipt = await fsOutput.writeDocumentation(doc, progress);
+      await publish(index, doc.content, rootDir, options.strict ?? false, progress);
       return receipt;
     },
 
@@ -60,8 +64,10 @@ async function publish(
   content: string,
   rootDir: string,
   strict: boolean,
+  progress?: PublicationProgress,
 ): Promise<void> {
   try {
+    progress?.({ stage: 'prepare', done: 0, total: 0, message: 'Проверяю схему PostgreSQL.' });
     if (strict) {
       const generation = parseDocumentation(content).generation;
       if (!generation?.complete || generation.mode !== 'full' || generation.dryRun) {
@@ -73,10 +79,17 @@ async function publish(
     await index.prepare();
     const result = await syncPreparedDocumentation(index, content, rootDir, {
       retainFull: !strict,
+      progress,
     });
     const state = result ? `опубликовано поколение ${result.generation}` : 'база уже актуальна';
     process.stderr.write(`[output] документация в базе: ${state}\n`);
   } catch (error) {
+    progress?.({
+      stage: 'failed',
+      done: 0,
+      total: 0,
+      message: 'Файл сохранён, публикация в базе не подтверждена.',
+    });
     // Вики не начинает ответ по старому корпусу после неудачной подготовки.
     if (strict) throw error;
     const reason = error instanceof Error ? error.message : String(error);
@@ -92,8 +105,18 @@ export async function syncPreparedDocumentation(
   index: DocIndex,
   content: string,
   rootDir: string,
-  { retainFull = true, force = false }: { retainFull?: boolean; force?: boolean } = {},
+  {
+    retainFull = true,
+    force = false,
+    progress,
+  }: { retainFull?: boolean; force?: boolean; progress?: PublicationProgress } = {},
 ): Promise<SyncResult | undefined> {
+  progress?.({
+    stage: 'prepare',
+    done: 0,
+    total: 0,
+    message: 'Сверяю документацию с активным поколением.',
+  });
   const incoming = parseDocumentation(content).generation;
   if (incoming?.nodeGraph && incoming.dryRun) {
     process.stderr.write('[output] пробный граф сохранён только на диске, индексация пропущена\n');
@@ -122,5 +145,6 @@ export async function syncPreparedDocumentation(
       content = active.content;
     }
   }
-  return index.sync({ ...syncInputOf(content, rootDir), ...(force ? { force } : {}) });
+  const input = syncInputOf(content, rootDir);
+  return index.sync({ ...input, ...(force ? { force } : {}), ...(progress ? { progress } : {}) });
 }

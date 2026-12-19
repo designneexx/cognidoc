@@ -11,6 +11,7 @@ import { writeSingle } from '../chat/stages/write';
 import { createState } from '../chat/state';
 import { loadRagConfig } from '../config';
 import { toPages } from '../corpus/load';
+import { documentNodes } from '../corpus/nodeGraph';
 import type { RawDocumentation } from '../corpus/types';
 import type { DocIndex } from '../index-store';
 import { toIndexedDocuments } from '../index-store/documents';
@@ -167,6 +168,40 @@ async function prepare() {
 }
 
 describe('документационный граф в Вики', () => {
+  it('держит тестовые сценарии отдельно от рабочих потребителей и ограничивает их число', () => {
+    const doc = fixture();
+    const graph = doc.nodeGraph!;
+    const test = { ...graph.nodes[0]!, id: 'test', test: true, relPath: 'client.test.ts' };
+    graph.nodes.push(test);
+    graph.documentation[0]!.contextLimited = true;
+    graph.explicit.push({
+      from: 'test',
+      to: 'sender',
+      kind: 'calls',
+      status: 'resolved',
+      line: 1,
+      reference: 'loadInvoice',
+    });
+    graph.testLinks = Array.from({ length: 9 }, (_, i) => ({
+      testId: 'test',
+      productionId: 'sender',
+      relPath: test.relPath,
+      fromLine: 1,
+      toLine: 1,
+      method: i ? 'имя' : 'AST calls',
+      confidence: i ? 0.1 : 0.9,
+      title: 'Проверка ' + i,
+      reliability: i ? 'weak' : 'strong',
+    }));
+    const sender = documentNodes(doc)!.get('sender')!;
+    const notes = sender.notes.filter((item) => item.paths.includes(test.relPath));
+    expect(notes).toHaveLength(3);
+    expect(notes[0]!.text).toContain('обращение в тесте');
+    expect(notes[1]!.text).toContain('возможная связь с тестом');
+    expect(notes.some((n) => n.text.includes('calls →'))).toBe(false);
+    expect(sender.description.text).toContain('частичный контекст');
+  });
+
   it('индексирует постоянный адрес, спорные свидетельства и альтернативы, оставляя гипотезы вне графа вызовов', () => {
     const pages = toPages(fixture(), '.');
     const document = toIndexedDocuments('billing', pages).find(

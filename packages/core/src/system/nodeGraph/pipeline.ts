@@ -1,55 +1,98 @@
 import { basename } from 'node:path';
-import type { NodeGraph } from '@cognidoc/contracts';
+import type { AtomicNode, NodeGraph, NodeHypothesis } from '@cognidoc/contracts';
 import type { ArchitectView } from '../../types';
 import { computeClaimMetrics } from '../claims';
 import { isAbortError } from '../io/abort';
 import { info, itemDone, phase } from '../io/logger';
 import { canAfford } from '../orchestration/convergence';
+import { orderByLayers, runInLayers } from '../orchestration/layers';
 import { saveSnapshot, type RunContext, type ConductorResult } from '../orchestration/run/context';
 import { publish, planCurriculum, writeMainDocument } from '../orchestration/run/publication';
 import { mapStructure } from '../orchestration/run/structure';
 import { reviewArchitecture, sketchArchitecture } from '../orchestration/run/synthesis';
-import { runPool } from '../orchestration/scheduler';
-import { address, indexGraph, type Context } from './context';
+import { runPool, type PoolResult } from '../orchestration/scheduler';
+import { address, indexGraph, indexInteractions, type Context } from './context';
+import { moduleContext } from './moduleContext';
 import { compactGraph, projectPages } from './projection';
 import { loadProjects } from './projects';
 import { investigateRelations } from './relations';
-import { study } from './research';
-import { reviewHypotheses } from './review';
+import { study, type StudyResult } from './research';
+import { publishHypotheses, reviewHypotheses } from './review';
+import { selectNodes, separateTests } from './selection';
 import { buildNodeStructure } from './structure';
 import { interactionSummary, summarize } from './summary';
 
-async function investigate(run: RunContext, graph: NodeGraph, ctx: Context) {
-  const units = graph.nodes.filter(
-    (n) => !n.external && !(n.kind === 'файл' && ctx.containers.has(n.id)),
-  );
-  phase(3, 'Инженер — описание узлов и исследование открытых вопросов', units.length);
-  const studies = await runPool(
-    units,
-    run.config.concurrency,
-    async (node) => {
-      const start = Date.now();
-      const result = await study(run, ctx, node);
-      itemDone(address(node), Date.now() - start, result.stop);
-      return result;
-    },
-    run.author.signal,
-  );
-  const collected = new Map(graph.hypotheses.map((edge) => [edge.id, edge]));
-  const progress = studies.map((outcome, index) => {
-    const id = units[index].id;
+/** Концы цепочек дают внутренним узлам описания и потребителей, и зависимостей.
+ * Внутри одного слоя доступны только цитаты, результат не зависит от гонки авторов. */
+function studyLayers(units: AtomicNode[], ctx: Context) {
+  const callers = new Set<string>();
+  const callees = new Set<string>();
+  for (const unit of units) {
+    for (const { edge, node, incoming } of ctx.neighbours.get(unit.id) ?? []) {
+      if (incoming || edge.kind === 'imports' || edge.kind === 'exports') continue;
+      callers.add(unit.id);
+      callees.add(node.id);
+    }
+  }
+  return orderByLayers(units, (node) => {
+    if (!callers.has(node.id)) return 0;
+    if (!callees.has(node.id)) return 1;
+    return 2;
+  });
+}
+
+async function investigate(run: RunContext, graph: NodeGraph, ctx: Context, units: AtomicNode[]) {
+  phase(4, 'Инженер — описание узлов и исследование открытых вопросов', units.length);
+  const studies = new Map<string, PoolResult<StudyResult>>();
+  await runInLayers(studyLayers(units, ctx), async (layer) => {
+    const results = await runPool(
+      layer,
+      run.config.concurrency,
+      async (node) => {
+        const start = Date.now();
+        const result = await study(run, ctx, node);
+        itemDone(address(node), Date.now() - start, result.stop);
+        return result;
+      },
+      run.author.signal,
+    );
+    results.forEach((outcome, index) => {
+      const id = layer[index].id;
+      studies.set(id, outcome);
+      if (outcome.ok && outcome.value.document && !outcome.value.limited)
+        ctx.known.set(id, outcome.value.document);
+    });
+  });
+  const collected = new Map<string, NodeHypothesis>();
+  const context = { prepared: 0, chars: 0, maxChars: 0, incomplete: 0 };
+  const progress = units.map(({ id }) => {
+    const outcome = studies.get(id)!;
     if (!outcome.ok) {
       run.failures.push('node: ' + id);
       return { id, stop: 'failed' };
     }
     const { document, proposals, iterations, stop, limited } = outcome.value;
+    const { contextChars, contextLimited } = outcome.value;
+    if (contextChars !== undefined) {
+      context.prepared++;
+      context.chars += contextChars;
+      context.maxChars = Math.max(context.maxChars, contextChars);
+      if (contextLimited) context.incomplete++;
+    }
     if (document) graph.documentation.push(document);
     for (const proposal of proposals)
       if (!collected.has(proposal.id)) collected.set(proposal.id, proposal);
     if (['budget', 'no-source'].includes(stop) || limited) run.failures.push('node: ' + id);
-    return { id, iterations, stop, limited, questions: document?.questions };
+    return {
+      id,
+      iterations,
+      stop,
+      limited,
+      contextChars,
+      contextLimited,
+      questions: document?.questions,
+    };
   });
-  graph.hypotheses = [...collected.values()];
   run.artifacts.write('04-node-research', progress);
   const open = graph.documentation.reduce((sum, item) => sum + item.questions.length, 0);
   if (open)
@@ -66,9 +109,12 @@ async function investigate(run: RunContext, graph: NodeGraph, ctx: Context) {
       ', открытых вопросов ' +
       open,
   );
+  return { proposals: [...collected.values()], context };
 }
 
 export async function conductNodeGraph(run: RunContext): Promise<ConductorResult> {
+  const usage = run.nodeMetrics!;
+  usage.stage('architecture');
   const projectId = run.config.nodeOptions?.projectId ?? basename(run.being.rootDir);
   const sketch =
     !run.config.dryRun && canAfford(run.budget, 4)
@@ -77,26 +123,37 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
           return undefined;
         })
       : undefined;
+  usage.stage('structure');
   const original = await mapStructure(run);
   const result = buildNodeStructure(run, original, projectId);
   const limitations: string[] = [];
   const external = await loadProjects(run, projectId, result, limitations);
-  const interactions = investigateRelations(
-    result.nodes,
-    result.snippets,
-    result.explicit,
-    external,
-  );
   let graph: NodeGraph = {
     version: 1,
     projectId,
     nodes: result.nodes,
     explicit: result.explicit,
-    ...interactions,
+    hypotheses: [],
     documentation: [],
     limitations,
   };
-  const ctx = indexGraph(graph, result.snippets);
+  const ctx = indexGraph(graph, result.snippets, result.usageLines);
+  ctx.forwards = result.forwards;
+  ctx.moduleSyntax = result.moduleSyntax;
+  usage.stage('tests');
+  separateTests(run, graph, ctx);
+  const testFiles = ctx.tests!.testFiles;
+  usage.stage('relations');
+  const interactions = investigateRelations(
+    result.nodes.filter((n) => n.external || !testFiles.has(n.relPath)),
+    result.snippets,
+    result.explicit,
+    external,
+  );
+  graph.interfaces = interactions.interfaces;
+  graph.hypotheses = interactions.hypotheses;
+  ctx.hypotheses = graph.hypotheses;
+  ctx.module = moduleContext(run, graph, sketch);
   if (graph.nodes.some((n) => n.incomplete && !n.external))
     limitations.push(
       'Для части файлов структурный разбор неполон. Отсутствие найденных ссылок не означает отсутствия связи.',
@@ -105,10 +162,35 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
     limitations.push(
       'Внешние данные отражают состояние подключённых снимков и контрактов на момент генерации.',
     );
-  await investigate(run, graph, ctx);
-  await reviewHypotheses(run, graph, ctx);
+  phase(3, 'Критик — проверка контекста взаимодействий');
+  usage.stage('review');
+  const initial = await reviewHypotheses(run, graph.hypotheses, ctx, run.config.verifyClaimLimit);
+  indexInteractions(ctx, initial.reviewed);
+  usage.stage('selection');
+  const { units, counts, decisions } = selectNodes(run, graph, ctx, original, result.moduleSyntax);
+  const tests = {
+    files: ctx.tests!.testFiles.size,
+    nodes: graph.nodes.filter((n) => n.test).length,
+    suites: ctx.tests!.suites,
+    cases: ctx.tests!.cases,
+    links: graph.testLinks?.length ?? 0,
+    strong: graph.testLinks?.filter((link) => link.reliability === 'strong').length ?? 0,
+  };
+  const discovered = graph.nodes.length;
+  run.artifacts.write('03-node-selection', Object.fromEntries(decisions));
+  info(
+    `Обнаружено узлов ${discovered}, для Инженера ${counts.primary}, контекст ${counts.context}, в составе других ${counts.aggregate}, исключено ${counts.excluded}. Тестов ${tests.cases}, связей ${tests.links}.`,
+  );
+  usage.stage('research');
+  const { proposals, context } = await investigate(run, graph, ctx, units);
+  phase(5, 'Критик — дополнительные гипотезы и итоги проверки');
+  usage.stage('followUpReview');
+  const extra = await reviewHypotheses(run, proposals, ctx, initial.remaining);
+  publishHypotheses(run, graph, [...initial.reviewed, ...extra.reviewed]);
+  usage.stage('projection');
   if (run.config.nodeOptions?.retainStructure === false) graph = compactGraph(graph, ctx);
   const { structure, representations } = projectPages(graph, ctx, original);
+  usage.stage('summary');
   const roots = await summarize(run, graph, ctx);
   const metrics = computeClaimMetrics([]);
   const enrichment = { verdicts: new Map(), vocabulary: [] };
@@ -127,6 +209,7 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
     '# ' + projectId,
     ...roots.map((r) => '- ' + r.title + ' (' + r.groupName + ') — ' + r.summary),
   ].join('\n');
+  usage.stage('overview');
   if (sketch && roots.length && canAfford(run.budget, 3)) {
     try {
       view = { ...(await reviewArchitecture(run, structure, sketch, roots)), claims: [] };
@@ -148,7 +231,9 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
     run.failures.push('node: обзор недоступен');
     limitations.push('Вместо авторского обзора приведены доступные описания узлов.');
   }
-  if (!graph.documentation.length) {
+  if (!units.length) {
+    limitations.push('Нет узлов для самостоятельного анализа. Сохранены структурные сведения.');
+  } else if (!graph.documentation.length) {
     limitations.push('Автор не выбрал самостоятельных описаний. Доступны структурные сведения.');
     run.failures.push('node: нет описаний');
   }
@@ -158,6 +243,7 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
   mainDocument += interactionSummary(graph);
   if (limitations.length)
     mainDocument += '\n\n## Границы исследования\n\n' + limitations.map((s) => '- ' + s).join('\n');
+  usage.stage('publication');
   await saveSnapshot(
     run,
     'documentation',
@@ -167,7 +253,7 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
     },
     graph,
   );
-  return publish(run, structure, {
+  const output = await publish(run, structure, {
     nodeGraph: graph,
     representations,
     roots,
@@ -175,4 +261,10 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
     mainDocument,
     verification: { view, metrics, boundaries: [] },
   });
+  const costs = usage.snapshot();
+  run.artifacts.write('14-node-metrics', { discovered, counts, tests, context, ...costs });
+  info(
+    `Узлов отправлено модели ${costs.llmNodes}, из кэша ${costs.cachedNodes}, неполный контекст ${context.incomplete}, повторов запросов ${costs.retries}.`,
+  );
+  return output;
 }

@@ -169,7 +169,9 @@ export function investigateRelations(
   externalInterfaces: readonly NodeEvidence[] = [],
 ): { interfaces: NodeEvidence[]; hypotheses: NodeHypothesis[] } {
   const index = new Map(nodes.map((node) => [node.id, node]));
-  const signals = gatherSignals(nodes, texts);
+  // В смешанном модуле отбрасываем сигнал теста после выбора узкого владельца.
+  // Иначе вызов из тела теста будет повторно найден при чтении всего модуля.
+  const signals = gatherSignals(nodes, texts).filter(({ node }) => !node.test);
   const interfaces = publicSignals(signals);
   signals.push(...importedSignals(index, externalInterfaces));
   // У массового события тысячи подписчиков и отправителей. Для фиксации
@@ -202,7 +204,7 @@ export function investigateRelations(
     results.set(result.id, result);
   }
   for (const edge of explicit) {
-    if (edge.kind !== 'imports' || edge.form !== 'dynamic') continue;
+    if (edge.kind !== 'imports' || edge.form !== 'dynamic' || index.get(edge.from)?.test) continue;
     const found = dynamicImport(edge, index, texts);
     if (found) results.set(found.id, found);
   }

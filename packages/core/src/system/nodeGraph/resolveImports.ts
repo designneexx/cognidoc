@@ -5,7 +5,7 @@ import type { TreeFacts } from './adapters';
 import type { NodeModule } from './resolve';
 
 type ImportSite = TreeFacts['imports'][number];
-type Targets = { candidates: string[]; confirmed: boolean; ambiguous: boolean };
+type Targets = { candidates: string[]; destination?: NodeModule; ambiguous: boolean };
 
 function register(index: Map<string, string[]>, key: string, id: string): void {
   const bucket = index.get(key) ?? [];
@@ -22,9 +22,11 @@ export function moduleTargets(
   snippets: Map<string, string>,
 ): (source: NodeModule, site: ImportSite, edge?: DependencyEdge) => Targets {
   const js = new Map<string, string[]>();
+  const tsSources = new Map<string, NodeModule[]>();
   const python = new Map<string, string[]>();
   const manifests = new Map<string, { root: string; entry: string }[]>();
-  for (const { file } of modules.values()) {
+  for (const module of modules.values()) {
+    const { file } = module;
     const rel = file.relPath;
     if (file.name === 'package.json') {
       const manifest = readPackage(snippets.get(file.id) ?? '');
@@ -39,6 +41,14 @@ export function moduleTargets(
       register(js, rel, file.id);
       register(js, stem, file.id);
       if (path.basename(stem) === 'index') register(js, path.dirname(stem), file.id);
+      // В NodeNext исходник TS ссылается на имя выходного JS-файла.
+      // Индексируем только точные пути исходников, без поиска по хвосту.
+      if (/\.(?:[cm]?ts|tsx)$/.test(rel) && !/\.d\.[cm]?ts$/.test(rel)) {
+        const output = rel.replace(/\.([cm]?)tsx?$/, '.$1js');
+        const bucket = tsSources.get(output) ?? [];
+        bucket.push(module);
+        tsSources.set(output, bucket);
+      }
     }
     if (file.language === 'python') {
       const stem = rel.replace(/\.pyi?$/, '');
@@ -46,7 +56,8 @@ export function moduleTargets(
     }
   }
   return ({ file }, site, edge) => {
-    const target = edge?.status === 'resolved' ? modules.get(edge.to)?.file : undefined;
+    let destination = edge?.status === 'resolved' ? modules.get(edge.to) : undefined;
+    const target = destination?.file;
     const dir = path.dirname(file.relPath);
     const specifier = site.specifier;
     const relative = specifier.startsWith('.');
@@ -64,6 +75,13 @@ export function moduleTargets(
       if (relative) {
         const key = path.join(dir, specifier);
         matches = js.get(key) ?? [];
+        if (file.language === 'typescript' || file.language === 'tsx') {
+          const sources = tsSources.get(key)?.filter((m) => m.file.id !== file.id);
+          if (sources?.length) {
+            matches = [...matches, ...sources.map((m) => m.file.id)];
+            if (sources.length === 1) destination ??= sources[0];
+          }
+        }
       } else {
         // Путь пакета уже выбрал importGraph с учётом main/exports и src/index.
         const name = specifier
@@ -99,8 +117,13 @@ export function moduleTargets(
     const conditional = site.form === 'dynamic' || site.form === 'require';
     const candidates = [...new Set(matches)];
     const ambiguous = duplicatePackage || edge?.status === 'ambiguous' || candidates.length > 1;
-    const confirmed =
-      !conditional && !ambiguous && candidates.length === 1 && target?.id === candidates[0];
-    return { candidates, confirmed, ambiguous };
+    if (
+      conditional ||
+      ambiguous ||
+      candidates.length !== 1 ||
+      destination?.file.id !== candidates[0]
+    )
+      return { candidates, ambiguous };
+    return { candidates, destination, ambiguous };
   };
 }

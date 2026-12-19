@@ -24,6 +24,10 @@ export type AtomicNode = {
   incomplete: boolean;
   parentId?: string;
   external?: boolean;
+  /** Роль при отборе до обращения к модели. У старых снимков её нет. */
+  role?: 'primary' | 'context' | 'aggregate' | 'excluded';
+  aggregateOf?: string;
+  test?: boolean;
 };
 
 export type ExplicitRelation = {
@@ -33,6 +37,19 @@ export type ExplicitRelation = {
   status: 'resolved' | 'unresolved' | 'ambiguous' | 'external';
   reference: string;
   form?: string;
+  /** У импорта `to` самого ребра указывает на модуль, а у имени — на объявление.
+   * Для импорта пространства имён (*) целью остаётся сам модуль. */
+  bindings?: {
+    imported: string;
+    local: string;
+    typeOnly?: boolean;
+    status: ExplicitRelation['status'];
+    to?: string;
+  }[];
+  /** Исходное имя экспорта и путь реэкспорта. Публичное имя хранится в reference. */
+  local?: string;
+  specifier?: string;
+  typeOnly?: boolean;
   line: number;
   candidates?: string[];
 };
@@ -95,6 +112,8 @@ export type NodeDocument = {
   source: 'model' | 'structure';
   sources: string[];
   questions: string[];
+  /** Релевантные связи или фрагменты были показаны выборочно. */
+  contextLimited?: boolean;
   /** Дополнения, проверенные на соответствие исходным строкам. */
   answers?: {
     question: string;
@@ -104,6 +123,19 @@ export type NodeDocument = {
   }[];
 };
 
+/** Наблюдение в тесте. Даже прямой вызов не доказывает поведение в рабочей среде. */
+export type NodeTestLink = {
+  productionId: string;
+  testId: string;
+  relPath: string;
+  fromLine: number;
+  toLine: number;
+  title: string;
+  method: string;
+  reliability: NodeEvidence['reliability'];
+  confidence: number;
+};
+
 export type NodeGraph = {
   version: 1;
   projectId: string;
@@ -111,6 +143,7 @@ export type NodeGraph = {
   explicit: ExplicitRelation[];
   hypotheses: NodeHypothesis[];
   interfaces?: NodeEvidence[];
+  testLinks?: NodeTestLink[];
   documentation: NodeDocument[];
   limitations: string[];
 };

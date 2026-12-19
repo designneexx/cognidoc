@@ -33,6 +33,19 @@ function document(
   };
 }
 describe('strict on-demand publication', () => {
+  it('оставляет файл при ошибке CLI и передаёт незавершённую публикацию в журнал', async () => {
+    const progress = vi.fn();
+    const sync = vi.fn().mockRejectedValue(new Error('проект занят'));
+    const index = { prepare: vi.fn(), sync } as unknown as DocIndex;
+    const doc = document(true);
+    await expect(
+      createRagOutputSink('.', index).writeDocumentation(doc, progress),
+    ).resolves.toEqual({ location: 'artifact' });
+    expect(write).toHaveBeenCalledWith(doc, progress);
+    expect(sync).toHaveBeenCalledWith(expect.objectContaining({ progress }));
+    expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ stage: 'failed' }));
+  });
+
   it('keeps partial results on disk without replacing the active generation', async () => {
     const sync = vi.fn();
     const index = { prepare: vi.fn(), sync } as unknown as DocIndex;

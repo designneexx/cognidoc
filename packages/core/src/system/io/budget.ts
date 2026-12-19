@@ -17,13 +17,23 @@ export type UsageDelta = {
   completionTokens: number;
 };
 
+/** Наблюдатель одного прогона. Отправка не всегда заканчивается учтённым ответом. */
+export interface UsageObserver {
+  sent(role: string, label?: string, retry?: 'author' | 'transport'): void;
+  received(role: string, usage: UsageDelta, estimatedTokens: number): void;
+  cached(role: string, label?: string): void;
+}
+
 export class Budget {
   private prompt = 0;
   private completion = 0;
   private calls = 0;
   private cacheHits = 0;
 
-  constructor(private readonly limit: number) {}
+  constructor(
+    private readonly limit: number,
+    readonly observer: UsageObserver | undefined = undefined,
+  ) {}
 
   /** Бросает до вызова, если лимит уже выбран. Дешевле, чем узнать после. */
   assertAvailable(): void {
@@ -38,8 +48,27 @@ export class Budget {
     this.calls += 1;
   }
 
-  recordCacheHit(): void {
+  /** Та же оценка отсутствующего usage для всех адаптеров. */
+  recordCompletion(
+    request: { role: string; system: string; user: string },
+    text: string,
+    usage?: Partial<UsageDelta>,
+  ): void {
+    const promptTokens = usage?.promptTokens ?? estimateTokens(request.system + request.user);
+    const completionTokens = usage?.completionTokens ?? estimateTokens(text);
+    const delta = { promptTokens, completionTokens };
+    this.record(delta);
+    this.observer?.received(
+      request.role,
+      delta,
+      (usage?.promptTokens == null ? promptTokens : 0) +
+        (usage?.completionTokens == null ? completionTokens : 0),
+    );
+  }
+
+  recordCacheHit(role?: string, label?: string): void {
     this.cacheHits += 1;
+    if (role) this.observer?.cached(role, label);
   }
 
   get total(): number {

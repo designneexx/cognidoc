@@ -43,11 +43,13 @@ export type {
   NodeGraph,
   NodeGraphSettings,
   NodeHypothesis,
+  NodeTestLink,
 } from './node-graph.js';
 export type {
   DocumentationReceipt,
   FailureDump,
   OutputSink,
+  PublicationProgress,
   PublishedDocumentation,
   TraceEntry,
 } from './output.js';

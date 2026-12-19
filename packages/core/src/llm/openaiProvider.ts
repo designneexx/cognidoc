@@ -1,8 +1,7 @@
-import type { LlmProvider, LlmRequest, LlmResponse } from '@cognidoc/contracts';
+import type { LlmRequest, LlmResponse } from '@cognidoc/contracts';
 import OpenAI from 'openai';
 import { abortable, isAbortError, throwIfAborted } from '../system/io/abort';
 import type { Budget } from '../system/io/budget';
-import { estimateTokens } from '../system/io/budget';
 import { warn } from '../system/io/logger';
 import { assertFitsWindow, reserveFor } from './contextWindow';
 
@@ -75,7 +74,12 @@ function describe(request: LlmRequest): string {
   return request.label ?? 'запрос';
 }
 
-export function createOpenAiProvider(config: ProviderConfig, budget: Budget): LlmProvider {
+export function createOpenAiProvider(
+  config: ProviderConfig,
+  budget: Budget,
+): {
+  complete(request: LlmRequest, authorRetry?: boolean): Promise<LlmResponse>;
+} {
   const client = new OpenAI({
     apiKey: config.apiKey,
     baseURL: config.baseURL,
@@ -92,7 +96,7 @@ export function createOpenAiProvider(config: ProviderConfig, budget: Budget): Ll
   let jsonModeAvailable = true;
   let completionTokenParameter = false;
 
-  async function complete(request: LlmRequest): Promise<LlmResponse> {
+  async function complete(request: LlmRequest, authorRetry?: boolean): Promise<LlmResponse> {
     throwIfAborted(request.signal);
     budget.assertAvailable();
     /**
@@ -114,12 +118,16 @@ export function createOpenAiProvider(config: ProviderConfig, budget: Budget): Ll
       reserved > 0 ? Math.min(request.maxTokens ?? reserved, reserved) : request.maxTokens;
 
     let lastError: unknown;
+    let retry: 'author' | 'transport' | undefined = authorRetry ? 'author' : undefined;
 
     for (let attempt = 1; attempt <= config.maxRetries; attempt++) {
       throwIfAborted(request.signal);
       const jsonMode = wantsJson && jsonModeAvailable;
 
       try {
+        // Смена параметров тоже отправляет новый HTTP-запрос, хотя attempt не растёт.
+        budget.observer?.sent(request.role, request.label, retry);
+        retry = 'transport';
         const completion = await client.chat.completions.create(
           {
             model: config.model,
@@ -141,11 +149,13 @@ export function createOpenAiProvider(config: ProviderConfig, budget: Budget): Ll
         const choice = completion.choices[0];
         const content = choice?.message?.content;
 
-        budget.record({
-          promptTokens:
-            completion.usage?.prompt_tokens ?? estimateTokens(request.system + request.user),
-          completionTokens: completion.usage?.completion_tokens ?? estimateTokens(content ?? ''),
-        });
+        const usage = completion.usage
+          ? {
+              promptTokens: completion.usage.prompt_tokens,
+              completionTokens: completion.usage.completion_tokens,
+            }
+          : undefined;
+        budget.recordCompletion(request, content ?? '', usage);
 
         return {
           // Разборщик автора решает, как повторить пустой структурный ответ.
@@ -153,12 +163,7 @@ export function createOpenAiProvider(config: ProviderConfig, budget: Budget): Ll
           finishReason: choice?.finish_reason ?? 'unknown',
           model: config.model,
           ...(wantsJson && !jsonMode ? { jsonModeRefused: true } : {}),
-          usage: completion.usage
-            ? {
-                promptTokens: completion.usage.prompt_tokens,
-                completionTokens: completion.usage.completion_tokens,
-              }
-            : undefined,
+          usage,
         };
       } catch (error) {
         throwIfAborted(request.signal);

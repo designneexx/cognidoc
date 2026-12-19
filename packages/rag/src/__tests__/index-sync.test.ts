@@ -179,6 +179,110 @@ function sharedOptions(state: State, generatedAt: string): SyncOptions {
 }
 
 describe('поколения индекса', () => {
+  it('пишет векторы порциями с обратным давлением и подтверждает только записанное', async () => {
+    const state: State = {
+      active: undefined,
+      generatedAt: undefined,
+      model: '',
+      dimensions: 0,
+      collections: new Map(),
+    };
+    const request = sharedOptions(state, '2026-12-17T12:00:00.000Z');
+    request.pages = Array.from({ length: 130 }, (_, i) => ({
+      ...pages()[0]!,
+      path: 'src/' + i + '.ts',
+    }));
+    const order: string[] = [];
+    const saved: number[] = [];
+    const store = deps(state);
+    const write = store.write;
+    store.write = async (collection, nodes) => {
+      order.push('write ' + nodes.length);
+      await write(collection, nodes);
+    };
+    request.emitter = {
+      embedBatchSize: 64,
+      async getTextEmbeddingsBatch(texts: string[]) {
+        order.push('embed ' + texts.length);
+        return texts.map(() => [0.1]);
+      },
+    } as unknown as BaseEmbedding;
+    request.progress = (event) => {
+      if (event.stage === 'vectors') {
+        expect(event.total).toBe(130);
+        const stored = [...state.collections.values()][0]?.length ?? 0;
+        expect(event.done).toBe(stored);
+        if (saved.at(-1) !== event.done) {
+          saved.push(event.done);
+          if (event.done) expect(event.message).toContain('src/' + (event.done - 1) + '.ts');
+        }
+        expect(state.active).toBeUndefined();
+      }
+    };
+    await syncIndex(request, store);
+    expect(order).toEqual(['embed 64', 'write 64', 'embed 64', 'write 64', 'embed 2', 'write 2']);
+    expect(saved).toEqual([0, 64, 128, 130]);
+  });
+
+  it('при сбое второй порции --force не меняет видимую коллекцию и её идентификаторы', async () => {
+    const state: State = {
+      active: undefined,
+      generatedAt: undefined,
+      model: '',
+      dimensions: 0,
+      collections: new Map(),
+    };
+    const request = sharedOptions(state, '2026-12-17T12:00:00.000Z');
+    request.pages.push({ ...pages()[0]!, path: 'src/b.ts' });
+    request.emitter = { ...embedding, embedBatchSize: 1 } as BaseEmbedding;
+    const current = (await syncIndex(request, deps(state)))!.generation;
+    const original = state.collections.get(current)!;
+    const partial = deps(state, 2);
+    const confirmed: number[] = [];
+    await expect(
+      syncIndex(
+        {
+          ...request,
+          force: true,
+          progress: (e) => {
+            if (e.stage === 'vectors') confirmed.push(e.done);
+          },
+        },
+        partial,
+      ),
+    ).rejects.toThrow('сбой записи');
+    expect(Math.max(...confirmed)).toBe(1);
+    expect(state.active).toBe(current);
+    expect(state.collections.get(current)).toBe(original);
+    const pending = state.collections.get(partial.written[0]!)!;
+    const id = (node: unknown) => (node as { id_: string }).id_;
+    expect(original.map(id)).not.toContain(id(pending[0]));
+    const next = await syncIndex({ ...request, force: true }, deps(state));
+    expect(state.active).toBe(next?.generation);
+    expect(state.collections.get(next!.generation)).toHaveLength(2);
+    expect(await syncIndex(request, deps(state))).toBeUndefined();
+  });
+
+  it('не записывает неполный ответ поставщика эмбеддингов', async () => {
+    const state: State = {
+      active: undefined,
+      generatedAt: undefined,
+      model: '',
+      dimensions: 0,
+      collections: new Map(),
+    };
+    const request = sharedOptions(state, '2026-12-17T12:00:00.000Z');
+    request.emitter = {
+      async getTextEmbeddingsBatch() {
+        return [];
+      },
+    } as unknown as BaseEmbedding;
+    const store = deps(state);
+    await expect(syncIndex(request, store)).rejects.toThrow('неполную порцию');
+    expect(store.written).toEqual([]);
+    expect(state.active).toBeUndefined();
+  });
+
   it('различает узловую и файловую публикации с одной меткой времени', async () => {
     const state: State = {
       active: undefined,

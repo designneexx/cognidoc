@@ -1,5 +1,5 @@
 import { FAST_AUTHORS, modelFor, type AuthorRole, type Config } from '../config';
-import type { CompletionResult, Provider } from '../llm/provider';
+import type { AuthorProvider, CompletionResult } from '../llm/provider';
 import { isAbortError, throwIfAborted } from '../system/io/abort';
 import type { Budget } from '../system/io/budget';
 import { Cache, RunArtifacts } from '../system/io/cache';
@@ -25,7 +25,7 @@ import { fitAuthorInput } from './inputBudget';
 export type AuthorContext = {
   signal?: AbortSignal;
   config: Config;
-  provider: Provider;
+  provider: AuthorProvider;
   budget: Budget;
   cache: Cache;
   artifacts: RunArtifacts;
@@ -143,7 +143,7 @@ async function consultWithRetry<In, Out>(
   const cached = fitted.limited ? undefined : await ctx.cache.get<Out>(cacheKey);
   throwIfAborted(ctx.signal);
   if (cached !== undefined) {
-    ctx.budget.recordCacheHit();
+    ctx.budget.recordCacheHit(spec.role, label);
     step(`${who}: из кэша`);
     return cached;
   }
@@ -153,15 +153,18 @@ async function consultWithRetry<In, Out>(
 
   for (let attempt = 1; attempt <= ctx.config.maxRetries; attempt++) {
     throwIfAborted(ctx.signal);
-    const completion = await ctx.provider.complete({
-      signal: ctx.signal,
-      role: spec.role,
-      system,
-      user: request,
-      shape: spec.shape,
-      responseFormat: format,
-      ...(label ? { label } : {}),
-    });
+    const completion = await ctx.provider.complete(
+      {
+        signal: ctx.signal,
+        role: spec.role,
+        system,
+        user: request,
+        shape: spec.shape,
+        responseFormat: format,
+        ...(label ? { label } : {}),
+      },
+      attempt > 1,
+    );
     throwIfAborted(ctx.signal);
 
     const attemptsLeft = ctx.config.maxRetries - attempt;
@@ -331,7 +334,7 @@ export async function consultProse<In>(
 
   const cached = fitted.limited ? undefined : await ctx.cache.get<string>(cacheKey);
   if (cached !== undefined) {
-    ctx.budget.recordCacheHit();
+    ctx.budget.recordCacheHit(spec.role);
     step(`${spec.role}: из кэша`);
     return cached;
   }

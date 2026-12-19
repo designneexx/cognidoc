@@ -2,7 +2,6 @@ import type { NodeGraph, NodeHypothesis } from '@cognidoc/contracts';
 import { relationCritic } from '../../authors/nodeGraph';
 import { consultOrFallback } from '../../authors/types';
 import type { ClaimVerdict } from '../../types';
-import { phase } from '../io/logger';
 import { canAfford } from '../orchestration/convergence';
 import type { RunContext } from '../orchestration/run/context';
 import { runPool } from '../orchestration/scheduler';
@@ -41,10 +40,11 @@ async function check(run: RunContext, ctx: Context, edge: NodeHypothesis): Promi
 
 export async function reviewHypotheses(
   run: RunContext,
-  graph: NodeGraph,
+  edges: NodeHypothesis[],
   ctx: Context,
-): Promise<void> {
-  const candidates = graph.hypotheses
+  limit: number,
+): Promise<{ reviewed: NodeHypothesis[]; remaining: number }> {
+  const candidates = edges
     .filter((edge) => edge.to && edge.status !== 'refuted')
     .sort(
       (a, b) =>
@@ -52,10 +52,7 @@ export async function reviewHypotheses(
           Number(a.evidence.some((e) => e.direction === 'contradict')) ||
         b.confidence - a.confidence,
     );
-  const selected = run.config.dryRun
-    ? []
-    : candidates.slice(0, Math.max(0, run.config.verifyClaimLimit));
-  phase(4, 'Критик — основания гипотез и противоречия');
+  const selected = run.config.dryRun ? [] : candidates.slice(0, Math.max(0, limit));
   const results = await runPool(
     selected,
     run.config.concurrency,
@@ -63,17 +60,21 @@ export async function reviewHypotheses(
     run.author.signal,
   );
   const byId = new Map(results.flatMap((r) => (r.ok ? [[r.value.id, r.value] as const] : [])));
-  const reviewed = graph.hypotheses.map((edge) => byId.get(edge.id) ?? edge);
+  const reviewed = edges.map((edge) => byId.get(edge.id) ?? edge);
+  if (results.some((r) => !r.ok || !r.value.verdict)) run.failures.push('critic: проверка неполна');
+  return { reviewed, remaining: limit - selected.length };
+}
+
+export function publishHypotheses(
+  run: RunContext,
+  graph: NodeGraph,
+  reviewed: NodeHypothesis[],
+): void {
   const unchecked = reviewed.filter(
     (edge) => edge.to && (!edge.verdict || edge.verdict.status === 'unverified'),
   );
   if (unchecked.length)
     graph.limitations.push('Без проверки Критиком осталось гипотез — ' + unchecked.length + '.');
-  if (
-    results.some((r) => !r.ok) ||
-    (!run.config.dryRun && selected.length && !canAfford(run.budget, 1) && unchecked.length)
-  )
-    run.failures.push('critic: проверка неполна');
   run.artifacts.write('09-node-verification', reviewed);
   graph.hypotheses = reviewed.filter((edge) => edge.status !== 'refuted');
 }

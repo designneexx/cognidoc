@@ -8,9 +8,13 @@ import { treeFacts, type TreeFacts } from './adapters';
 import { settingsOf } from './adaptersSettings';
 import { resolveReferences, type NodeModule } from './resolve';
 
-type NodeStructure = {
+export type NodeStructure = {
   nodes: AtomicNode[];
   explicit: ExplicitRelation[];
+  usageLines: Map<ExplicitRelation, number[]>;
+  forwards: Map<ExplicitRelation, ExplicitRelation[]>;
+  /** Синтаксис импорта и реэкспорта остаётся в графе без самостоятельного запроса. */
+  moduleSyntax: Set<string>;
   snippets: Map<string, string>;
 };
 
@@ -161,6 +165,11 @@ function addParts(
     stack.push(span);
     spans.push(span);
     result.nodes.push(node);
+    if (
+      !node.incomplete &&
+      module.facts?.moduleSyntax.some((range) => range.from <= part.from && part.to <= range.to)
+    )
+      result.moduleSyntax.add(id);
     result.snippets.set(id, snippet);
     result.explicit.push({
       from: parent.id,
@@ -178,7 +187,14 @@ export function buildNodeStructure(
   structure: Pick<ProjectStructure, 'graph'>,
   projectId: string,
 ): NodeStructure {
-  const result: NodeStructure = { nodes: [], explicit: [], snippets: new Map() };
+  const result: NodeStructure = {
+    nodes: [],
+    explicit: [],
+    snippets: new Map(),
+    usageLines: new Map(),
+    forwards: new Map(),
+    moduleSyntax: new Set(),
+  };
   const modules = new Map<string, NodeModule>();
   const syntax: SyntaxIndex & Partial<NodeSyntaxIndex> = run.syntax;
   for (const source of run.being.files) {
@@ -212,6 +228,6 @@ export function buildNodeStructure(
     }
     addParts(module, parts, loaded.content, result);
   }
-  resolveReferences(modules, structure.graph, result.explicit, result.snippets);
+  resolveReferences(modules, structure.graph, result);
   return result;
 }

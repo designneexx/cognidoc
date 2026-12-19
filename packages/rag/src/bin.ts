@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { loadProjectConfig } from '@cognidoc/config';
 import type { ProjectSettings } from '@cognidoc/contracts';
-import { withProjectGenerationLock } from '@cognidoc/core';
+import { withProjectGenerationLock, withPublicationProgress } from '@cognidoc/core';
 import { Command } from 'commander';
 import { createAnswerTranscript } from './chat/transcript';
 import { syncPreparedDocumentation } from './core-ports/output';
@@ -141,10 +141,29 @@ program
       if (!artifact) throw new Error('Артефакта генерации нет: сначала выполни generate.');
       const index = createDocIndex(storeConfig);
       try {
-        await index.prepare();
-        const result = await syncPreparedDocumentation(index, artifact, options.dir, {
-          force: options.force,
-        });
+        const result = await withPublicationProgress(
+          (line) => process.stderr.write(line + '\n'),
+          async (progress) => {
+            progress({
+              stage: 'prepare',
+              done: 0,
+              total: 0,
+              message: 'Проверяю схему PostgreSQL.',
+            });
+            await index.prepare();
+            const synced = await syncPreparedDocumentation(index, artifact, options.dir, {
+              force: options.force,
+              progress,
+            });
+            progress({
+              stage: 'done',
+              done: 0,
+              total: 0,
+              message: synced ? 'Документация опубликована.' : 'Новая запись не требуется.',
+            });
+            return synced;
+          },
+        );
         process.stderr.write(`${describeSync(result)}\n`);
       } finally {
         await index.close();

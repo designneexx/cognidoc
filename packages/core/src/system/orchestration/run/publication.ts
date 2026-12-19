@@ -19,6 +19,7 @@ import {
 import { DOCUMENTATION_FILE, pageRoute } from '../../emit/documentation';
 import { emitRepresentation, type EmitInput } from '../../emit/representation';
 import { endPhases, info, phase } from '../../io/logger';
+import { withPublicationProgress } from '../../io/publicationProgress';
 import { verifyAllClaims } from '../claimVerification';
 import type { ClaimCandidate } from '../convergence';
 import { fileFingerprint, type GenerationMetadata } from '../generation';
@@ -192,14 +193,17 @@ export async function publish(
   input: PublicationInput,
 ): Promise<ConductorResult> {
   phase(14, 'Запись представления');
-  const emitted = await emitRepresentation(run.output, emitInput(run, structure, input));
+  const data = emitInput(run, structure, input);
+  const emitted = await withPublicationProgress(info, (progress) =>
+    emitRepresentation(run.output, data, progress),
+  );
 
   const action = emitted.updated ? 'обновлено' : 'создано';
   info(`${emitted.pages} частей в ${emitted.groups} категориях — ${action} ${DOCUMENTATION_FILE}`);
   endPhases();
 
   return {
-    generation: publicationGeneration(run, structure, input),
+    generation: data.generation,
     documentPath: emitted.documentPath,
     representationDir: emitted.rootDir,
     view: input.verification.view,
@@ -212,7 +216,7 @@ function emitInput(
   run: RunContext,
   structure: ProjectStructure,
   input: PublicationInput,
-): EmitInput {
+): EmitInput & { generation: GenerationMetadata } {
   const { view, metrics } = input.verification;
 
   return {

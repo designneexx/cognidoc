@@ -1,7 +1,7 @@
 import type { CustomLlmProvider, CustomLlmResponse, LlmProvider } from '@cognidoc/contracts';
 import { AuthorRole, modelFor, tierFor, type Config } from '../config';
 import { abortable, throwIfAborted } from '../system/io/abort';
-import { Budget, estimateTokens } from '../system/io/budget';
+import type { Budget } from '../system/io/budget';
 import { stubFromShape, type Shape } from '../system/io/json';
 import { step } from '../system/io/logger';
 import { serializeXtxt } from '../system/io/xtxt';
@@ -50,16 +50,21 @@ export interface Provider {
   complete(request: CompletionRequest): Promise<CompletionResult>;
 }
 
+/** Флаг повтора передаётся только внутренним адаптерам, не пользовательским портам. */
+export interface AuthorProvider {
+  complete(request: CompletionRequest, authorRetry?: boolean): Promise<CompletionResult>;
+}
+
 export function createProvider(
   config: Config,
   budget: Budget,
   external?: LlmProvider,
   custom?: CustomLlmProvider,
-): Provider {
+): AuthorProvider {
   if (config.provider) {
     const provider = config.provider;
     return {
-      async complete(request) {
+      async complete(request, authorRetry) {
         request = prepareRequest(request, config);
         throwIfAborted(request.signal);
         budget.assertAvailable();
@@ -70,12 +75,10 @@ export function createProvider(
           label: describe(request),
           model: modelFor(config, request.role),
         });
+        budget.observer?.sent(request.role, request.label, authorRetry ? 'author' : undefined);
         const result = await abortable(provider.complete(request), request.signal);
         throwIfAborted(request.signal);
-        budget.record({
-          promptTokens: result.usage?.promptTokens ?? estimateTokens(request.system + request.user),
-          completionTokens: result.usage?.completionTokens ?? estimateTokens(result.text),
-        });
+        budget.recordCompletion(request, result.text, result.usage);
         rejectEmptyProse(request, result.text);
         return result;
       },
@@ -86,7 +89,7 @@ export function createProvider(
   // на конфиг, а core только ведёт учёт расхода.
   if (external) {
     return {
-      async complete(request): Promise<CompletionResult> {
+      async complete(request, authorRetry): Promise<CompletionResult> {
         request = prepareRequest(request, config);
         throwIfAborted(request.signal);
         budget.assertAvailable();
@@ -99,6 +102,7 @@ export function createProvider(
         });
         const wantsJson = wantsJsonResponse(request);
 
+        budget.observer?.sent(request.role, request.label, authorRetry ? 'author' : undefined);
         const response = await abortable(
           external.complete({
             signal: request.signal,
@@ -114,11 +118,7 @@ export function createProvider(
         );
         throwIfAborted(request.signal);
 
-        budget.record({
-          promptTokens:
-            response.usage?.promptTokens ?? estimateTokens(request.system + request.user),
-          completionTokens: response.usage?.completionTokens ?? estimateTokens(response.text),
-        });
+        budget.recordCompletion(request, response.text, response.usage);
 
         rejectEmptyProse(request, response.text);
 
@@ -142,9 +142,9 @@ export function createProvider(
   }
 
   // Адаптер OpenAI: внутренний провайдер для каждой модели.
-  const providers = new Map<string, LlmProvider>();
+  const providers = new Map<string, ReturnType<typeof createOpenAiProvider>>();
 
-  function providerFor(role: AuthorRole): LlmProvider {
+  function providerFor(role: AuthorRole): ReturnType<typeof createOpenAiProvider> {
     const model = modelFor(config, role);
     let provider = providers.get(model);
     if (provider) return provider;
@@ -165,22 +165,25 @@ export function createProvider(
   }
 
   return {
-    async complete(request): Promise<CompletionResult> {
+    async complete(request, authorRetry): Promise<CompletionResult> {
       request = prepareRequest(request, config);
       throwIfAborted(request.signal);
       const provider = providerFor(request.role);
       const wantsJson = wantsJsonResponse(request);
 
-      const response = await provider.complete({
-        signal: request.signal,
-        role: request.role,
-        tier: tierFor(request.role),
-        system: request.system,
-        user: request.user,
-        json: wantsJson,
-        maxTokens: request.maxTokens,
-        label: describe(request),
-      });
+      const response = await provider.complete(
+        {
+          signal: request.signal,
+          role: request.role,
+          tier: tierFor(request.role),
+          system: request.system,
+          user: request.user,
+          json: wantsJson,
+          maxTokens: request.maxTokens,
+          label: describe(request),
+        },
+        authorRetry,
+      );
       rejectEmptyProse(request, response.text);
 
       return {
@@ -206,9 +209,13 @@ function describe(request: CompletionRequest): string {
  * второго, а тому, кто различает системную установку и вопрос, нужен первый.
  * Модель и тир подставляет ядро — оно решает, кто отвечает, а не пользователь.
  */
-function createCustomProvider(config: Config, budget: Budget, custom: CustomLlmProvider): Provider {
+function createCustomProvider(
+  config: Config,
+  budget: Budget,
+  custom: CustomLlmProvider,
+): AuthorProvider {
   return {
-    async complete(request): Promise<CompletionResult> {
+    async complete(request, authorRetry): Promise<CompletionResult> {
       request = prepareRequest(request, config);
       throwIfAborted(request.signal);
       budget.assertAvailable();
@@ -222,6 +229,7 @@ function createCustomProvider(config: Config, budget: Budget, custom: CustomLlmP
         model,
       });
 
+      budget.observer?.sent(request.role, request.label, authorRetry ? 'author' : undefined);
       const response = await abortable(
         custom.complete({
           signal: request.signal,
@@ -274,10 +282,7 @@ function customResult(
   response: CustomLlmResponse,
   model: string,
 ): CompletionResult {
-  budget.record({
-    promptTokens: response.usage?.promptTokens ?? estimateTokens(request.system + request.user),
-    completionTokens: response.usage?.completionTokens ?? estimateTokens(response.text),
-  });
+  budget.recordCompletion(request, response.text, response.usage);
 
   rejectEmptyProse(request, response.text);
 

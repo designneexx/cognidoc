@@ -15,6 +15,7 @@ import { createFsOutputSink } from '../../io/fsOutputSink';
 import { createFsStorage } from '../../io/fsStorage';
 import { configureProgress, phase } from '../../io/logger';
 import { createFingerprint, createSnapshot } from '../../io/snapshots';
+import { NodeMetrics } from '../../nodeGraph/metrics';
 import { prepareNodeSyntax } from '../../nodeGraph/structureCache';
 import {
   generationIdentity,
@@ -51,6 +52,7 @@ export type RunContext = {
   config: Config;
   ports: CorePorts;
   budget: Budget;
+  nodeMetrics?: NodeMetrics;
   author: AuthorContext;
   artifacts: RunArtifacts;
   output: OutputSink;
@@ -76,12 +78,13 @@ export async function openRun(
   config: Config,
   ports: CorePorts,
 ): Promise<RunContext> {
-  const budget = new Budget(config.tokenBudget);
+  const nodeMetrics = config.nodeGraph ? new NodeMetrics() : undefined;
+  const budget = new Budget(config.tokenBudget, nodeMetrics);
   const provider = config.dryRun
     ? createDryProvider()
     : createProvider(config, budget, ports.llm, ports.customLlm);
   configureProgress(
-    config.nodeGraph ? [1, 2, 4, 70, 10, 0, 0, 0, 0, 5, 2, 0, 2, 3, 1] : PHASE_WEIGHTS,
+    config.nodeGraph ? [1, 2, 4, 8, 70, 2, 0, 0, 0, 5, 2, 0, 2, 3, 1] : PHASE_WEIGHTS,
   );
 
   phase(0, 'Бытие: файловая структура');
@@ -133,6 +136,7 @@ export async function openRun(
     config,
     ports,
     budget,
+    ...(nodeMetrics && { nodeMetrics }),
     author,
     artifacts,
     output,

@@ -3,6 +3,7 @@ import type { DependencyGraph, EntityNode, EntityRelation, FileRepresentation } 
 import { computeTopology, indexComponentsByFile } from '../graph/topology';
 import type { ProjectStructure } from '../orchestration/run/structure';
 import type { Context } from './context';
+import { usageContext } from './usage';
 
 /** Для компактной публикации сохраняем все адреса, необходимые для проверки документации. */
 export function compactGraph(graph: NodeGraph, ctx: Context): NodeGraph {
@@ -19,8 +20,22 @@ export function compactGraph(graph: NodeGraph, ctx: Context): NodeGraph {
     edge.evidence.forEach((e) => keep.add(e.nodeId));
   }
   graph.interfaces?.forEach((e) => keep.add(e.nodeId));
+  for (const link of graph.testLinks ?? []) {
+    keep.add(link.productionId);
+    keep.add(link.testId);
+  }
+  for (const edge of graph.explicit) {
+    if (edge.kind === 'imports' || edge.kind === 'exports') {
+      keep.add(edge.from);
+      if (edge.to) keep.add(edge.to);
+      for (const item of edge.bindings ?? []) if (item.to) keep.add(item.to);
+      for (const id of edge.candidates ?? []) keep.add(id);
+    }
+  }
   for (const id of keep) {
-    const parent = ctx.byId.get(id)?.parentId;
+    const node = ctx.byId.get(id);
+    const parent = node?.parentId;
+    if (node?.aggregateOf) keep.add(node.aggregateOf);
     if (parent) keep.add(parent);
   }
   return {
@@ -35,7 +50,7 @@ export function compactGraph(graph: NodeGraph, ctx: Context): NodeGraph {
   };
 }
 
-function relation(node: AtomicNode, from: AtomicNode, line: number): EntityRelation {
+function relation(node: AtomicNode, usages: EntityRelation['usages']): EntityRelation {
   const { name, relPath, fromLine, toLine, declaration } = node;
   return {
     name,
@@ -43,7 +58,7 @@ function relation(node: AtomicNode, from: AtomicNode, line: number): EntityRelat
     fromLine,
     toLine,
     declaration,
-    usages: [{ relPath: from.relPath, line, text: from.declaration }],
+    usages,
   };
 }
 
@@ -94,6 +109,9 @@ export function projectPages(
     if (!byPath.has(relPath)) byPath.set(relPath, []);
     byPath.get(relPath)!.push(entry);
   }
+  // Страницы показывают одну пару сущностей со всеми местами использования.
+  // В явном графе каждое ребро, включая несколько вызовов в строке, остаётся отдельно.
+  const pairs = new Map<string, { usages: EntityRelation['usages']; seen: Set<number> }>();
   for (const edge of graph.explicit) {
     if (edge.status !== 'resolved' || !edge.to || edge.kind === 'contains') continue;
     const from = ctx.byId.get(edge.from)!;
@@ -112,8 +130,21 @@ export function projectPages(
       links.dependents.get(right.id)!.add(left.id);
     }
     if (edge.kind === 'exports' || edge.kind === 'imports') continue;
-    entries.get(from.id)?.dependencies.push(relation(to, from, edge.line));
-    entries.get(to.id)?.dependents.push(relation(from, from, edge.line));
+    if (from.test && !to.test) continue;
+    if (!entries.has(from.id) && !entries.has(to.id)) continue;
+    const key = from.id + ':' + to.id;
+    let pair = pairs.get(key);
+    if (!pair) {
+      pair = { usages: [], seen: new Set() };
+      pairs.set(key, pair);
+      entries.get(from.id)?.dependencies.push(relation(to, pair.usages));
+      entries.get(to.id)?.dependents.push(relation(from, pair.usages));
+    }
+    for (const item of usageContext(edge, from, ctx)) {
+      if (pair.seen.has(item.line)) continue;
+      pair.seen.add(item.line);
+      pair.usages.push({ relPath: from.relPath, ...item });
+    }
   }
   const topology = computeTopology(
     files.map((file) => file.id),
@@ -131,6 +162,19 @@ export function projectPages(
     const relPaths = component.fileIds.map((id) => original.fileById.get(id)!.relPath);
     const nodes = relPaths.flatMap((path) => byPath.get(path) ?? []);
     const responsibilities = nodes.map((n) => n.name + ' — ' + n.description);
+    for (const path of relPaths) {
+      const owner = ctx.byName.get(path)?.find((node) => node.kind === 'файл' && !node.external);
+      const members = owner && ctx.members.get(owner.id);
+      if (members?.length) {
+        const names = members
+          .slice(0, 8)
+          .map((n) => n.name.slice(0, 60))
+          .join(', ');
+        responsibilities.push(
+          `В составе ${path} (${members.length}) — ${names}${members.length > 8 ? '…' : ''}`,
+        );
+      }
+    }
     representations.set(component.id, {
       componentId: component.id,
       relPaths,

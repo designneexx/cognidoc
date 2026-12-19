@@ -28,15 +28,35 @@ description: Разработка и диагностика генератора
 - Факты о структуре и связях формируют системные модули. Выводы авторов проходят отдельную проверку; отсутствие найденных связей не доказывает, что публичный экспорт не используется.
 - Для дискового `generate` действует [блокировка генерации](src/system/orchestration/generationLock.ts). Пользовательский `FileSource` обрабатывается отдельной веткой; не добавляй к ней обязательную проверку локального каталога.
 
+## Публикация
+
+На фазе 14 [журнал](src/system/io/publicationProgress.ts) получает события
+от порта записи. [Файловый порт](src/system/io/fsOutputSink.ts) сообщает байты
+после записи, 100% файла — после замены. Ошибка публикации в базе может
+оставить готовый JSON на диске. Проверяй её отдельно от завершения всей фазы
+в [emitRepresentation](src/system/emit/representation.ts). Для проверки запусти
+`npx vitest run packages/core/src/__tests__/fsOutputSink.test.ts packages/core/src/__tests__/publicationProgress.test.ts`.
+
 ## Узловая генерация
 
 После инвентаризации явный `--node-graph` направляет запуск в [pipeline.ts](src/system/nodeGraph/pipeline.ts).
-В этом режиме даже `fast` вызывает Инженера для отдельных узлов. Сверяй правила
+В обоих режимах [отбор](src/system/nodeGraph/selection.ts) назначает роли до вызова
+Инженера. Самостоятельный запрос получают только `primary`. Проверяй
+[тестовые сценарии](src/system/nodeGraph/testCorpus.ts) отдельно от рабочих
+потребителей и сигналов протоколов. При разборе расходов сравнивай
+`03-node-selection.json`, `04-node-research.json` и `14-node-metrics.json`
+одного прогона. Различай отобранные узлы, вызовы, повторы и кэш. Сверяй правила
 извлечения с [кэшем синтаксиса](src/system/nodeGraph/structureCache.ts), а версии
 ролей и правил генерации с [проверкой актуальности](src/system/orchestration/generation.ts).
 Проверяй [разрешение ссылок](src/system/nodeGraph/resolve.ts) отдельно от
 [оценки гипотез](src/system/nodeGraph/evidence.ts). След проверки до фильтра
-публикации сохраняется в `09-node-verification`. Для интеграционной проверки
+публикации сохраняется в `09-node-verification`. Критик проверяет найденные
+связи до Инженера и отдельно оценивает предложения Разрешителя в общей квоте.
+Для изменений контекста сверяй [цитаты употреблений](src/system/nodeGraph/usage.ts),
+[сведения о модуле](src/system/nodeGraph/moduleContext.ts) и
+[отбор соседей и второго шага](src/system/nodeGraph/scenario.ts). Проверяй
+одновременно промпт, итоговую карточку, её `sources` и `usages` страницы.
+Для интеграционной проверки
 запусти `npx vitest run packages/core/src/__tests__/node- packages/rag/src/__tests__/node-graph.test.ts`.
 Подробности есть в [отчёте](../../NODE_GRAPH.md).
 

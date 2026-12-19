@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { Document, MetadataMode, SentenceSplitter } from 'llamaindex';
+import { setImmediate } from 'node:timers/promises';
+import type { PublicationProgress } from '@cognidoc/contracts';
+import { Document, SentenceSplitter } from 'llamaindex';
 import type { BaseEmbedding } from 'llamaindex';
 import type { IndexedDocument } from './documents';
 
@@ -20,36 +22,50 @@ import type { IndexedDocument } from './documents';
 /** Размер в токенах: 512 хватает на абзац описания вокруг одной сущности. */
 export type SplitOptions = { chunkSize: number; chunkOverlap: number };
 
-export type SplitChunk = { text: string; metadata: IndexedDocument['metadata'] };
+type Chunk = Pick<IndexedDocument, 'text' | 'metadata' | 'id' | 'excludedEmbedMetadataKeys'>;
 
-export function splitDocument(document: IndexedDocument, options: SplitOptions): SplitChunk[] {
-  const node = new Document({
-    id_: document.id,
-    text: document.text,
-    metadata: { ...document.metadata },
-    excludedEmbedMetadataKeys: document.excludedEmbedMetadataKeys,
-    excludedLlmMetadataKeys: document.excludedEmbedMetadataKeys,
+/** До первого запроса считаем фрагменты. В памяти остаются тексты без векторов. */
+export async function splitDocuments(
+  documents: IndexedDocument[],
+  options: SplitOptions,
+  progress?: PublicationProgress,
+): Promise<Chunk[]> {
+  const splitter = new SentenceSplitter(options);
+  const chunks: Chunk[] = [];
+  const total = documents.length;
+  progress?.({
+    stage: 'split',
+    done: 0,
+    total,
+    message: 'Разбиваю страницы и карточки на фрагменты.',
   });
-
-  const splitter = new SentenceSplitter({
-    chunkSize: options.chunkSize,
-    chunkOverlap: options.chunkOverlap,
-  });
-
-  return splitter.getNodesFromDocuments([node]).map((chunk) => ({
-    text: chunk.getContent(MetadataMode.NONE),
-    metadata: chunk.metadata as IndexedDocument['metadata'],
-  }));
+  let lastYield = Date.now();
+  for (const [index, document] of documents.entries()) {
+    // Вектор строится по тексту без метаданных. Промежуточные Document и их граф не нужны.
+    const texts = splitter.splitText(document.text.trim());
+    for (const [position, text] of texts.entries()) {
+      chunks.push({
+        id: document.id + '#' + position,
+        text,
+        metadata: document.metadata,
+        excludedEmbedMetadataKeys: document.excludedEmbedMetadataKeys,
+      });
+    }
+    progress?.({
+      stage: 'split',
+      done: index + 1,
+      total,
+      message: `Подготовлено фрагментов — ${chunks.length}.`,
+    });
+    // Длинный синхронный цикл без уступки блокирует сокет БД, таймеры и вывод.
+    if (Date.now() - lastYield >= 100) {
+      await setImmediate();
+      lastYield = Date.now();
+    }
+  }
+  return chunks;
 }
 
-/**
- * Узлы с готовыми векторами: то, что принимает `PGVectorStore.add`.
- *
- * Встраивание пачками, а не по одному запросу: на корпусе из тысяч фрагментов
- * последовательные вызовы дают минуты ожидания при синхронизации. Вектор
- * считается здесь, а не адаптером, потому что адаптер при добавлении только
- * вызывает `getEmbedding()` у узла.
- */
 /**
  * Детерминированный UUID фрагмента.
  *
@@ -80,29 +96,53 @@ export function chunkId(address: string): string {
   ].join('-');
 }
 
-export async function embeddedNodes(
-  documents: IndexedDocument[],
+/** Запрашиваем и передаём в хранилище одну порцию, дожидаясь подтверждения записи. */
+export async function writeEmbeddings(
+  chunks: Chunk[],
   embedding: BaseEmbedding,
-  options: SplitOptions,
-): Promise<Document[]> {
-  const chunks = documents.flatMap((document) =>
-    splitDocument(document, options).map((chunk, index) => ({ ...chunk, index, id: document.id })),
-  );
-  if (chunks.length === 0) return [];
-
-  const vectors = await embedding.getTextEmbeddingsBatch(chunks.map((chunk) => chunk.text));
-
-  return chunks.map(
-    (chunk, position) =>
-      new Document({
-        // Идентификатор фрагмента — UUID от адреса документа и номера фрагмента.
-        // Повторная запись того же поколения перезапишет ту же строку.
-        id_: chunkId(`${chunk.id}#${chunk.index}`),
-        text: chunk.text,
-        metadata: { ...chunk.metadata },
-        excludedEmbedMetadataKeys: Object.keys(chunk.metadata),
-        excludedLlmMetadataKeys: Object.keys(chunk.metadata),
-        embedding: vectors[position] ?? [],
-      }),
-  );
+  generation: string,
+  write: (nodes: Document[]) => Promise<void>,
+  progress?: PublicationProgress,
+): Promise<void> {
+  const total = chunks.length;
+  const size = Math.max(1, Math.min(64, Math.floor(embedding.embedBatchSize || 64)));
+  for (let done = 0; done < total; done += size) {
+    const batch = chunks.slice(done, done + size);
+    progress?.({
+      stage: 'vectors',
+      done,
+      total,
+      message: `Запрашиваю векторы для фрагментов ${done + 1}–${done + batch.length}.`,
+    });
+    const vectors = await embedding.getTextEmbeddingsBatch(batch.map((c) => c.text));
+    if (vectors.length !== batch.length || vectors.some((v) => !v?.length))
+      throw new Error('Модель вернула неполную порцию эмбеддингов.');
+    const nodes = batch.map(
+      (chunk, i) =>
+        new Document({
+          // Таблица имеет общий PRIMARY KEY. До COMMIT старые векторы должны оставаться на месте.
+          id_: chunkId(JSON.stringify([generation, chunk.id])),
+          text: chunk.text,
+          metadata: { ...chunk.metadata },
+          excludedEmbedMetadataKeys: chunk.excludedEmbedMetadataKeys,
+          excludedLlmMetadataKeys: chunk.excludedEmbedMetadataKeys,
+          embedding: vectors[i],
+        }),
+    );
+    progress?.({
+      stage: 'vectors',
+      done,
+      total,
+      message: 'Сохраняю порцию векторов в PostgreSQL.',
+    });
+    await write(nodes);
+    const path = batch[batch.length - 1]!.metadata.path.replace(/\p{C}/gu, '').trim();
+    const source = path.length > 64 ? '…' + path.slice(-63) : path;
+    progress?.({
+      stage: 'vectors',
+      done: done + batch.length,
+      total,
+      message: `Записаны векторы ${done + 1}–${done + batch.length}, последний для «${source}».`,
+    });
+  }
 }

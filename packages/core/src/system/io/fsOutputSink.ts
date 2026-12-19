@@ -1,13 +1,39 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type {
   DocumentationReceipt,
   FailureDump,
   OutputSink,
+  PublicationProgress,
   PublishedDocumentation,
   TraceEntry,
 } from '@cognidoc/contracts';
+
+const CHUNK_BYTES = 1024 * 1024;
+
+/** writeFile запрашивает очередную порцию после записи предыдущей на диск. */
+function* fileChunks(content: string, total: number, progress?: PublicationProgress) {
+  const encoder = new TextEncoder();
+  const buffer = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, total));
+  let done = 0;
+  for (let offset = 0; offset < content.length;) {
+    // encodeInto оставляет символ целиком для следующего блока, если он не помещается.
+    const { read, written } = encoder.encodeInto(content.slice(offset), buffer);
+    yield buffer.subarray(0, written);
+    offset += read;
+    done += written;
+    if (done < total) {
+      progress?.({
+        stage: 'file',
+        done,
+        total,
+        message: 'Часть документации записана во временный файл.',
+      });
+    }
+  }
+}
 
 /**
  * Файловое хранилище результатов: прежнее поведение core через порт.
@@ -23,17 +49,35 @@ export function createFsOutputSink(rootDir: string): OutputSink {
   const runDir = join(rootDir, '.cognidoc', 'run');
 
   return {
-    async writeDocumentation(documentation: PublishedDocumentation): Promise<DocumentationReceipt> {
+    async writeDocumentation(
+      documentation: PublishedDocumentation,
+      progress?: PublicationProgress,
+    ): Promise<DocumentationReceipt> {
       const path = join(docDir, 'documentation.json');
       const updated = existsSync(path);
-      mkdirSync(dirname(path), { recursive: true });
+      const total = Buffer.byteLength(documentation.content);
+      if (total)
+        progress?.({
+          stage: 'file',
+          done: 0,
+          total,
+          message: 'Начинаю запись документации на диск.',
+        });
+      await mkdir(docDir, { recursive: true });
       const temporary = `${path}.${randomUUID()}.tmp`;
       try {
-        writeFileSync(temporary, documentation.content, 'utf-8');
-        renameSync(temporary, path);
-      } finally {
-        rmSync(temporary, { force: true });
+        await writeFile(temporary, fileChunks(documentation.content, total, progress));
+        await rename(temporary, path);
+      } catch (error) {
+        await rm(temporary, { force: true });
+        throw error;
       }
+      progress?.({
+        stage: 'file',
+        done: total,
+        total,
+        message: 'Файл documentation.json сохранён.',
+      });
       return { location: path, updated };
     },
 

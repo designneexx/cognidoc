@@ -1,3 +1,4 @@
+import type { PublicationProgress } from '@cognidoc/contracts';
 import type { BaseEmbedding } from 'llamaindex';
 import type pg from 'pg';
 import type { CorpusPage } from '../corpus/types';
@@ -49,23 +50,36 @@ export type DocIndex = {
 /**
  * Хранилище, привязанное к коллекции.
  *
- * Для каждого обращения создаётся свой экземпляр: адаптер хранит имя коллекции
- * в собственном поле, и общий экземпляр между поколениями означал бы, что
- * запись нового чистит старое. Соединение при этом не своё — пул общий.
+ * Адаптер хранит имя коллекции в собственном поле. Порции одного поколения
+ * используют общий адаптер, а для удаления прежней коллекции создаётся другой.
+ * Обе операции используют соединение с блокировкой проекта.
  */
-function depsFor(pool: pg.Pool, config: IndexStoreConfig, embedding: BaseEmbedding): SyncDeps {
+function depsFor(
+  client: pg.PoolClient,
+  config: IndexStoreConfig,
+  embedding: BaseEmbedding,
+): SyncDeps {
+  const adapters = new Map<string, SyncDeps>();
+  function forCollection(collection: string) {
+    const existing = adapters.get(collection);
+    if (existing) return existing;
+    const adapter = adapterStore(storeFor(client, config, embedding, collection));
+    adapters.set(collection, adapter);
+    return adapter;
+  }
   return {
     async write(collection: string, nodes: unknown[]): Promise<void> {
-      await adapterStore(storeFor(pool, config, embedding, collection)).write(collection, nodes);
+      await forCollection(collection).write(collection, nodes);
     },
     async clear(collection: string): Promise<void> {
-      await adapterStore(storeFor(pool, config, embedding, collection)).clear(collection);
+      await forCollection(collection).clear(collection);
     },
   };
 }
 
 /** Что публикуется: страницы корпуса для векторов и документация целиком. */
 export type SyncInput = {
+  progress?: PublicationProgress;
   nodeGraph?: true;
   documentation: string;
   generatedAt: string;
@@ -120,7 +134,7 @@ export function createDocIndex(config: IndexStoreConfig, options: DocIndexOption
           emitter: embedding,
         },
         embedding
-          ? depsFor(pool, config, embedding)
+          ? (client) => depsFor(client, config, embedding)
           : {
               async write() {
                 throw new Error('Лексический индекс не записывает векторы.');

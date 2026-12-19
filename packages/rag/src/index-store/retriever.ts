@@ -65,11 +65,11 @@ export class IndexUnavailableError extends Error {
  * десятка запросов в stderr идёт предупреждение на каждый.
  */
 export function vectorStore(
-  pool: pg.Pool,
+  pool: pg.Pool | pg.PoolClient,
   config: IndexStoreConfig,
   embedding: BaseEmbedding,
 ): PGVectorStore {
-  if (typeof pool.setMaxListeners === 'function') pool.setMaxListeners(0);
+  if ('totalCount' in pool && typeof pool.setMaxListeners === 'function') pool.setMaxListeners(0);
 
   return new PGVectorStore({
     client: pool,
@@ -85,7 +85,7 @@ export function vectorStore(
 
 /** Хранилище, уже привязанное к коллекции поколения. */
 export function storeFor(
-  pool: pg.Pool,
+  pool: pg.Pool | pg.PoolClient,
   config: IndexStoreConfig,
   embedding: BaseEmbedding,
   collection: string,

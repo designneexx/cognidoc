@@ -31,6 +31,27 @@ export type DocumentationReceipt = {
   updated?: boolean;
 };
 
+/** Ход публикации. Счётчики относятся к одной операции, 0/0 означает ожидание. */
+export type PublicationProgress = (event: {
+  stage:
+    | 'render'
+    | 'file'
+    | 'prepare'
+    | 'lock'
+    | 'check'
+    | 'split'
+    | 'vectors'
+    | 'commit'
+    | 'cleanup'
+    | 'done'
+    | 'failed';
+  /** Записанные байты файла, разобранные документы или сохранённые фрагменты. */
+  done: number;
+  total: number;
+  /** Одно короткое сообщение без содержимого документа и параметров подключения. */
+  message: string;
+}) => void;
+
 /** Снимок одной фазы: то, что ядро знало после неё. */
 export type TraceEntry = {
   /** Имя фазы: `00-being`, `03-representations`, `09-verification`. */
@@ -46,7 +67,10 @@ export type FailureDump = {
 };
 
 export interface OutputSink {
-  writeDocumentation(documentation: PublishedDocumentation): Promise<DocumentationReceipt>;
+  writeDocumentation(
+    documentation: PublishedDocumentation,
+    progress?: PublicationProgress,
+  ): Promise<DocumentationReceipt>;
   /** Необязателен: без него след прогона не сохраняется. Ошибка здесь прогон не роняет. */
   writeTrace?(entry: TraceEntry): Promise<void>;
   /**

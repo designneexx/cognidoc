@@ -79,7 +79,12 @@ export async function summarize(
       title: n.name,
       summary: doc.description.slice(0, 600),
       coveredPaths: [n.relPath],
-      keyPoints: [...(doc.answers ?? []).map((a) => a.answer), ...(details.get(n.id) ?? [])]
+      keyPoints: [
+        ...(doc.answers ?? [])
+          .filter((a) => !doc.description.slice(0, 600).includes(a.answer))
+          .map((a) => a.answer),
+        ...(details.get(n.id) ?? []),
+      ]
         .slice(0, 3)
         .map((t) => t.slice(0, 240)),
       constraints: doc.questions.slice(0, 2),

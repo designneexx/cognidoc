@@ -91,7 +91,7 @@ function analysisIdentity(config: Config) {
   );
   return {
     configFingerprint: digest(analysisConfig),
-    rulesVersion: config.nodeGraph ? 'node-graph.v1' : GENERATION_RULES_VERSION,
+    rulesVersion: config.nodeGraph ? 'node-graph.v3' : GENERATION_RULES_VERSION,
   };
 }
 

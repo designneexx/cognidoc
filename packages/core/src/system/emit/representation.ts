@@ -1,5 +1,10 @@
 import { dirname } from 'node:path';
-import type { NodeGraph, OutputSink, PublishedDocumentation } from '@cognidoc/contracts';
+import type {
+  NodeGraph,
+  OutputSink,
+  PublicationProgress,
+  PublishedDocumentation,
+} from '@cognidoc/contracts';
 import type {
   Being,
   Capability,
@@ -143,9 +148,26 @@ export function renderRepresentation(input: EmitInput): RenderedRepresentation {
 export async function emitRepresentation(
   output: OutputSink,
   input: EmitInput,
+  progress?: PublicationProgress,
 ): Promise<EmitResult> {
+  progress?.({ stage: 'render', done: 0, total: 0, message: 'Собираю страницы и связи проекта.' });
   const rendered = renderRepresentation(input);
-  const receipt = await output.writeDocumentation(rendered.document);
+  let failed = false;
+  const receipt = await output.writeDocumentation(
+    rendered.document,
+    progress &&
+      ((event) => {
+        if (event.stage === 'failed') failed = true;
+        progress(event);
+      }),
+  );
+  if (!failed)
+    progress?.({
+      stage: 'done',
+      done: 0,
+      total: 0,
+      message: `Сохранено страниц — ${rendered.pages}.`,
+    });
 
   return {
     rootDir: dirname(receipt.location),

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CorpusPage } from '../corpus/types';
 import { createDocIndex, type DocIndex } from '../index-store';
 import { loadIndexStoreConfig, type IndexStoreConfig } from '../index-store/config';
+import { withProjectLock } from '../index-store/projectLock';
 import { generationOf } from '../index-store/sync';
 
 /**
@@ -146,6 +147,19 @@ suite('индекс в PostgreSQL', () => {
 
   it('применяет миграции повторно без ошибок', async () => {
     await expect(index.prepare()).resolves.toBeUndefined();
+  });
+
+  it('прекращает ожидание занятого проекта и после освобождения снова может публиковать', async () => {
+    const holder = await index.pool.connect();
+    try {
+      await holder.query('SELECT pg_advisory_lock(hashtext($1))', [PROJECT]);
+      await expect(
+        withProjectLock(index.pool, PROJECT, 150, async () => 'unexpected'),
+      ).rejects.toThrow(/Проект занят.*150 мс/);
+    } finally {
+      holder.release(true);
+    }
+    await expect(withProjectLock(index.pool, PROJECT, 1500, async () => 'ok')).resolves.toBe('ok');
   });
 
   it('пишет поколение и находит по нему страницу', async () => {
