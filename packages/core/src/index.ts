@@ -20,6 +20,8 @@ import { conduct } from './system/orchestration/conductor';
 import type { ConductorResult } from './system/orchestration/conductor';
 import { withProjectGenerationLock } from './system/orchestration/generationLock';
 
+export { prepareNodeFocus } from './system/nodeGraph/focus';
+
 export type ParsedArgs = {
   targetDir: string;
   overrides: ConfigOverrides;
@@ -187,3 +189,5 @@ export { createFsFileSource } from './system/being/fsFileSource';
 export { createFsCache, createInMemoryCache } from './system/io/fsCache';
 export { createFsOutputSink, createInMemoryOutputSink } from './system/io/fsOutputSink';
 export { createFsStorage, createInMemoryStorage } from './system/io/fsStorage';
+export { NODE_RESEARCH_VERSION } from './authors/nodeResearch';
+export { researchNode, type NodeResearchOptions } from './system/orchestration/researchNode';

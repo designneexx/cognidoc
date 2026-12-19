@@ -8,7 +8,11 @@ type Role = NonNullable<AtomicNode['role']>;
 type Decision = { role: Role; reason: string };
 
 /** Тестовые вызовы сохраняются в explicit, но не увеличивают число рабочих потребителей. */
-export function separateTests(run: RunContext, graph: NodeGraph, ctx: Context): void {
+export function separateTests(
+  run: Pick<RunContext, 'being' | 'store' | 'syntax'>,
+  graph: NodeGraph,
+  ctx: Context,
+): void {
   const tests = buildTestCorpus(run, graph, ctx);
   ctx.tests = tests;
   for (const node of graph.nodes)

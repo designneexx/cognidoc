@@ -1,0 +1,297 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import type { Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { CustomLlmRequest } from '@cognidoc/contracts';
+import { createInMemoryOutputSink, generate } from '@cognidoc/core';
+import express from 'express';
+import pg from 'pg';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseDocumentation } from '../corpus/load';
+import type { DocIndex } from '../index-store';
+import {
+  activeRevision,
+  readActiveDocumentation,
+  writeDocumentation,
+} from '../index-store/documentation';
+import { migrate } from '../index-store/migrate';
+import { createNodeDocuments, type NodeEvent } from '../research/nodeDocument';
+import { registerNodeRoutes } from '../research/nodeRoutes';
+
+// Считываем только явно переданное тестам подключение до загрузки dotenv ядром.
+const connectionString = vi.hoisted(() => process.env['COGNIDOC_DATABASE_URL']);
+const source = 'export function cost(){ return 12; }\nexport function tax(){ return 15; }';
+const roles = ['epistemologist', 'resolver', 'synthesist', 'critic', 'methodologist', 'writer'];
+
+describe.skipIf(!connectionString)('HTTP-исследование узла с PostgreSQL', () => {
+  const schema = 'test_document_' + randomUUID().replaceAll('-', '');
+  let admin: pg.Pool;
+  let pool: pg.Pool;
+  let root: string;
+  let index: DocIndex;
+  let server: Server;
+  let url: string;
+  let cost: string;
+  let tax: string;
+  let generatedAt: string;
+  let generation: string;
+  let snapshot: string;
+  const documentation = vi.fn(() => readActiveDocumentation(pool, 'test'));
+  let blocked: Promise<void> | undefined;
+  let release: () => void;
+  const complete = vi.fn(async ({ role, text }: CustomLlmRequest) => {
+    if (role === 'epistemologist') await blocked;
+    if (role === 'critic')
+      return {
+        text: JSON.stringify({
+          supported: [{ statement: 'Возвращает число.', excerpt: 'return' }],
+          uncertain: [],
+          rejected: [],
+        }),
+      };
+    const name = text.includes('Узел tax ') ? 'tax' : 'cost';
+    return {
+      text:
+        role === 'writer'
+          ? '# ' + name + '\n\n## Назначение\nВычисляет значение.\n\n## Сценарий\nВозвращает число.'
+          : 'Значение передано вызывающей стороне.',
+    };
+  });
+  beforeAll(async () => {
+    admin = new pg.Pool({ connectionString });
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    pool = new pg.Pool({ connectionString, options: '-c search_path=' + schema });
+    await migrate(pool);
+    root = await mkdtemp(join(tmpdir(), 'node-document-'));
+    await writeFile(join(root, 'prices.ts'), source);
+    const output = createInMemoryOutputSink();
+    // Реальные стабильные адреса берём из локальной инвентаризации двух объявлений.
+    await generate({
+      targetDir: root,
+      help: false,
+      overrides: { nodeGraph: true, dryRun: true, mode: 'fast' },
+      ports: { output },
+    });
+    const doc = parseDocumentation(output.documentation!.content);
+    doc.generation!.dryRun = false;
+    generatedAt = doc.generatedAt!;
+    cost = doc.nodeGraph!.nodes.find((n) => n.name === 'cost')!.id;
+    tax = doc.nodeGraph!.nodes.find((n) => n.name === 'tax')!.id;
+    snapshot = JSON.stringify(doc);
+    index = {
+      pool,
+      config: { projectId: 'test' },
+      documentation,
+      documentationRevision: () => activeRevision(pool, 'test'),
+    } as unknown as DocIndex;
+    const app = express();
+    app.use(express.json());
+    registerNodeRoutes(
+      app,
+      createNodeDocuments(index, root, {
+        contextTokens: 32768,
+        responseFormat: 'json',
+        customLlm: { complete, nodeResearchKey: 'test.v1' },
+      }),
+    );
+    server = await new Promise<Server>((resolve) => {
+      const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Нет адреса HTTP');
+    url = `http://127.0.0.1:${address.port}/api/node-research`;
+  }, 30000);
+
+  async function publish(id: string, content = snapshot) {
+    await writeDocumentation(pool, { projectId: 'test', generation: id, generatedAt, content });
+    await pool.query(
+      `INSERT INTO cognidoc_index_state (project_id,active_generation,embed_model,dimensions)
+       VALUES ('test',$1,'cognidoc-lexical-v1',0)
+       ON CONFLICT (project_id) DO UPDATE SET active_generation=EXCLUDED.active_generation`,
+      [id],
+    );
+  }
+
+  beforeEach(async () => {
+    complete.mockClear();
+    documentation.mockClear();
+    await writeFile(join(root, 'prices.ts'), source);
+    generation = randomUUID();
+    await publish(generation);
+    blocked = undefined;
+  });
+  afterEach(() => {
+    release?.();
+  });
+  afterAll(async () => {
+    server?.closeAllConnections();
+    server?.close();
+    await pool?.end();
+    if (root) await rm(root, { recursive: true, force: true });
+    try {
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    } finally {
+      await admin.end();
+    }
+  });
+
+  function pause() {
+    blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+  }
+
+  function post(body: unknown) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+  async function start(nodeId = cost, version = generatedAt) {
+    const response = await post({ nodeId, generatedAt: version });
+    expect(response.headers.get('Content-Type')).toContain('text/event-stream');
+    const reader = response.body!.getReader();
+    const events: NodeEvent[] = [];
+    const done = (async () => {
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) return events;
+        buffer += decoder.decode(part.value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop()!;
+        for (const line of lines)
+          if (line.startsWith('data: ')) events.push(JSON.parse(line.slice(6)));
+      }
+    })();
+    const started = () =>
+      vi.waitFor(
+        () =>
+          expect(events).toContainEqual(
+            expect.objectContaining({ type: 'stage', stage: 'epistemologist' }),
+          ),
+        { timeout: 4000 },
+      );
+    return { reader, done, started };
+  }
+  async function read(nodeId = cost, version = generatedAt) {
+    return (await start(nodeId, version)).done;
+  }
+
+  it('передаёт ход работы шести авторов и повторно выдаёт тот же документ без авторов', async () => {
+    const events = await read();
+    const steps = events.filter((e) => e.type === 'stage');
+    expect(steps.map((e) => e.stage)).toEqual(['start', 'sources', 'context', ...roles, 'saving']);
+    expect(steps.map((e) => e.step)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    const result = events.at(-1);
+    expect(result).toMatchObject({
+      type: 'done',
+      nodeId: cost,
+      cached: false,
+      markdown: expect.stringContaining('## Сценарий'),
+    });
+    const cached = await read();
+    expect(cached.at(-1)).toEqual({ ...result, cached: true });
+    expect(documentation).toHaveBeenCalledTimes(1);
+    expect(complete.mock.calls.map(([r]) => r.role)).toEqual(roles);
+  });
+
+  it('читает статью после перезапуска и различает версии пользовательского транспорта', async () => {
+    await read();
+    for (const nodeResearchKey of ['test.v1', 'test.v2']) {
+      const reopened = createNodeDocuments(index, root, {
+        contextTokens: 32768,
+        responseFormat: 'json',
+        customLlm: { complete, nodeResearchKey },
+      });
+      const events: NodeEvent[] = [];
+      await reopened({ nodeId: cost, generatedAt }, (event) => events.push(event));
+      expect(events.at(-1)).toMatchObject({ type: 'done', cached: nodeResearchKey === 'test.v1' });
+    }
+    expect(complete).toHaveBeenCalledTimes(12);
+  });
+
+  it('при обрыве и двух повторных соединениях возвращает пройденные этапы одной попытки', async () => {
+    pause();
+    const initial = await start();
+    await initial.started();
+    await initial.reader.cancel();
+    await initial.done;
+    const [one, two] = await Promise.all([start(), start()]);
+    await Promise.all([one.started(), two.started()]);
+    release();
+    const events = await one.done;
+    expect(await two.done).toEqual(events);
+    expect(events.at(-1)).toMatchObject({ type: 'done', nodeId: cost });
+    expect(complete).toHaveBeenCalledTimes(6);
+  });
+
+  it('не объединяет параллельные обращения к разным узлам одного файла', async () => {
+    pause();
+    const [one, two] = await Promise.all([start(cost), start(tax)]);
+    await Promise.all([one.started(), two.started()]);
+    release();
+    expect((await one.done).at(-1)).toMatchObject({
+      type: 'done',
+      nodeId: cost,
+      markdown: expect.stringContaining('# cost'),
+    });
+    expect((await two.done).at(-1)).toMatchObject({
+      type: 'done',
+      nodeId: tax,
+      markdown: expect.stringContaining('# tax'),
+    });
+    expect(complete).toHaveBeenCalledTimes(12);
+  });
+
+  it('отказывает при неверном запросе, неизвестном узле и старом графе', async () => {
+    expect((await post({ nodeId: cost })).status).toBe(400);
+    expect((await read(cost, 'old')).at(-1)).toMatchObject({ type: 'error' });
+    expect((await read('missing')).at(-1)).toMatchObject({ type: 'error' });
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('возвращает ошибку вместо неполного результата и допускает повтор', async () => {
+    complete.mockRejectedValueOnce(new Error('https://internal.local/service?api_key=secret'));
+    const events = await read();
+    expect(events.at(-1)).toMatchObject({ type: 'error' });
+    expect(JSON.stringify(events)).not.toContain('secret');
+    expect((await read()).at(-1)).toMatchObject({ type: 'done', cached: false });
+  });
+
+  it('сверяет ключ при изменении кода и перезаписи графа с прежней меткой', async () => {
+    expect((await read()).at(-1)).toMatchObject({ type: 'done' });
+    await writeFile(join(root, 'prices.ts'), source.replace('12', '27'));
+    expect((await read()).at(-1)).toMatchObject({ type: 'done', cached: false });
+    expect(complete.mock.calls.at(-1)![0].text).toContain('return 27');
+    const updated = parseDocumentation(snapshot);
+    updated.nodeGraph!.limitations.push('Изменились входные данные.');
+    await publish(generation, JSON.stringify(updated));
+    expect((await read()).at(-1)).toMatchObject({ type: 'done', cached: false });
+    expect(complete).toHaveBeenCalledTimes(18);
+  });
+
+  it.each(['код', 'поколение', 'граф с тем же поколением'])(
+    'отклоняет результат, если во время анализа изменились данные (%s)',
+    async (kind) => {
+      pause();
+      const pending = await start();
+      await pending.started();
+      if (kind === 'код') await writeFile(join(root, 'prices.ts'), source.replace('12', '99'));
+      else if (kind === 'поколение') await publish(randomUUID());
+      else
+        await publish(
+          generation,
+          JSON.stringify({ ...parseDocumentation(snapshot), purpose: 'Другая версия' }),
+        );
+      release();
+      expect((await pending.done).at(-1)).toMatchObject({ type: 'error' });
+      await publish(generation);
+      await writeFile(join(root, 'prices.ts'), source);
+      expect((await read()).at(-1)).toMatchObject({ type: 'done', cached: false });
+    },
+  );
+});

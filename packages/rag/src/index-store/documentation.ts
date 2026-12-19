@@ -47,6 +47,24 @@ export async function writeDocumentation(
   );
 }
 
+const activeDocument = `FROM cognidoc_documentation d
+       JOIN cognidoc_index_state s
+         ON s.project_id = d.project_id AND s.active_generation = d.generation
+      WHERE d.project_id = $1`;
+
+/** Версия строки для локального кэша графа. Учитываем и замену того же поколения. */
+export async function activeRevision(
+  db: Queryable,
+  projectId: string,
+): Promise<string | undefined> {
+  const result = await db.query<{ revision: string }>(
+    `SELECT d.generation || ':' || d.created_at::text || ':' || d.xmin::text AS revision
+       ${activeDocument}`,
+    [projectId],
+  );
+  return result.rows[0]?.revision;
+}
+
 /**
  * Документация активного поколения или `undefined`, если её ещё не публиковали.
  *
@@ -58,11 +76,7 @@ export async function readActiveDocumentation(
   projectId: string,
 ): Promise<StoredDocumentation | undefined> {
   const result = await db.query<{ generation: string; content: string }>(
-    `SELECT d.generation, d.content::text AS content
-       FROM cognidoc_documentation d
-       JOIN cognidoc_index_state s
-         ON s.project_id = d.project_id AND s.active_generation = d.generation
-      WHERE d.project_id = $1`,
+    `SELECT d.generation, d.content::text AS content ${activeDocument}`,
     [projectId],
   );
 

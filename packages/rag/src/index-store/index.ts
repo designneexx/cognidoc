@@ -3,7 +3,7 @@ import type { BaseEmbedding } from 'llamaindex';
 import type pg from 'pg';
 import type { CorpusPage } from '../corpus/types';
 import type { IndexStoreConfig } from './config';
-import { readActiveDocumentation, type StoredDocumentation } from './documentation';
+import { activeRevision, readActiveDocumentation, type StoredDocumentation } from './documentation';
 import { providedEmbedding } from './embeddingProvider';
 import { createLexicalSearcher } from './lexical';
 import { info } from './log';
@@ -39,6 +39,8 @@ export type DocIndex = {
   sync(input: SyncInput): Promise<SyncResult | undefined>;
   /** Документация активного поколения; `undefined` — ещё не публиковалась. */
   documentation(): Promise<StoredDocumentation | undefined>;
+  /** Версия публикации без передачи всего документа. */
+  documentationRevision?(): Promise<string | undefined>;
   /**
    * Имя активного поколения — дешёвая проверка «не сменилась ли версия»,
    * чтобы не перекачивать документацию целиком ради сравнения.
@@ -153,6 +155,10 @@ export function createDocIndex(config: IndexStoreConfig, options: DocIndexOption
 
     documentation(): Promise<StoredDocumentation | undefined> {
       return readActiveDocumentation(pool, config.projectId);
+    },
+
+    documentationRevision(): Promise<string | undefined> {
+      return activeRevision(pool, config.projectId);
     },
 
     async generation(): Promise<string | undefined> {

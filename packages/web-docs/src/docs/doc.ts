@@ -1,3 +1,4 @@
+import type { NodeGraph } from '@cognidoc/contracts';
 import { useSyncExternalStore } from 'react';
 
 /**
@@ -107,6 +108,7 @@ export type DocCategory = {
 };
 
 export type Documentation = {
+  nodeGraph?: NodeGraph;
   project: string;
   purpose: string;
   generatedAt: string;
@@ -221,4 +223,46 @@ export function findPage(relPath: string): DocPage | undefined {
 
 export function allPages(): DocPage[] {
   return Object.values(DOC?.pages ?? {});
+}
+
+export function categoryRoute(name: string): string {
+  return `/category/${encodeURIComponent(name)}`;
+}
+
+export function findCategory(name: string): DocCategory | undefined {
+  return DOC?.categories.find((category) => category.name === name);
+}
+
+/** Подкатегории по имени родителя. */
+export function childrenOf(name?: string): DocCategory[] {
+  return (DOC?.categories ?? []).filter((category) => category.parent === name);
+}
+
+/** Имя сущности для читателя: метод показывается с классом. */
+export function nodeTitle(node: { name?: string; owner?: string }): string {
+  const name = node.name ?? '';
+
+  return node.owner && name ? `${node.owner}.${name}` : name;
+}
+
+/** Якорь сущности на странице файла: по нему ведёт ссылка из навигации. */
+export function nodeAnchor(name: string): string {
+  return `node-${encodeURIComponent(name)}`;
+}
+
+export function routeOf(relPath: string): string {
+  return `/page/${encodeURIComponent(relPath)}`;
+}
+
+/** Человеческие имена ролей: kind приходит от Эпистемолога по-английски. */
+const KIND_LABELS: Record<string, string> = {
+  foundation: 'основание',
+  contract: 'контракт',
+  mechanism: 'механизм',
+  composition: 'сборка',
+  periphery: 'периферия',
+};
+
+export function kindLabel(kind: string): string {
+  return KIND_LABELS[kind] ?? kind;
 }

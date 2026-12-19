@@ -61,7 +61,16 @@ function within(root: string, path: string): boolean {
 }
 
 /** Читаются только явно выбранные пути; обхода дерева и поиска соседей нет. */
-async function readSelection(options: SelectedFilesOptions) {
+export async function readSelection(
+  options: SelectedFilesOptions,
+  missingContext?: Set<string>,
+): Promise<{
+  being: Being;
+  store: SyncFileReader;
+  config: ReturnType<typeof loadConfig>;
+  selected: Set<string>;
+  identity: SelectedFilesIdentity;
+}> {
   throwIfAborted(options.signal);
   if (options.paths.length === 0) throw new Error('Не выбраны файлы для анализа');
   const rootDir = await realpath(options.rootDir);
@@ -74,7 +83,7 @@ async function readSelection(options: SelectedFilesOptions) {
     ]),
   ].sort();
   const loaded = new Map<string, LoadedFile>();
-  for (const path of paths) {
+  async function load(path: string) {
     throwIfAborted(options.signal);
     if (
       isAbsolute(path) ||
@@ -115,6 +124,15 @@ async function readSelection(options: SelectedFilesOptions) {
       lineCount: content.split('\n').length,
       truncated: false,
     });
+  }
+  for (const path of paths) {
+    try {
+      await load(path);
+    } catch (error) {
+      throwIfAborted(options.signal);
+      if (!missingContext || selected.has(path)) throw error;
+      missingContext.add(path);
+    }
   }
   const files = [...loaded.values()].map((file) => file.node);
   const being: Being = { rootDir, files, skipped: [], tree: renderTree(files) };

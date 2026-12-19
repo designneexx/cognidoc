@@ -4,6 +4,7 @@ import { chatActions, useChats } from './ask/sessions';
 import { AskWiki } from './components/AskWiki';
 import { DisplaySettings } from './components/DisplaySettings';
 import { Sidebar } from './components/Sidebar';
+import { Visualization } from './components/Visualization';
 import { loadDocumentation, useDocumentation } from './docs/doc';
 
 const THEMES = [
@@ -23,19 +24,22 @@ export function WikiRoutes() {
   const { chats, activeId } = useChats();
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  const visualize = pathname === '/visualization';
   const requested = pathname.startsWith('/ask/') ? pathname.slice('/ask/'.length) : undefined;
   const selected = chats.find((chat) => chat.id === requested)?.id ?? activeId;
   useEffect(() => {
+    if (visualize) return;
     chatActions.select(selected);
     if (pathname !== `/ask/${selected}`) navigate(`/ask/${selected}`, { replace: true });
-  }, [selected, pathname, navigate]);
+  }, [selected, pathname, navigate, visualize]);
   // Контроллер потока остаётся смонтированным при переключении разговора.
   // Только активный чат рисует интерфейс и граф; удаление размонтирует его.
   return (
     <>
       {chats.map((chat) => (
-        <AskWiki key={chat.id} chat={chat} active={chat.id === selected} />
+        <AskWiki key={chat.id} chat={chat} active={!visualize && chat.id === selected} />
       ))}
+      {visualize && <Visualization />}
     </>
   );
 }

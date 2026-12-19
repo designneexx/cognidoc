@@ -24,6 +24,7 @@ vi.mock('../chat/routes', () => ({ registerChatRoutes: vi.fn() }));
 vi.mock('../wiki', () => ({
   createWiki: async () => ({
     documentation: mocks.documentation,
+    index: () => ({ documentation: mocks.documentation }),
     size: () => 1,
   }),
 }));

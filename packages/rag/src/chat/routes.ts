@@ -280,7 +280,7 @@ async function streamRun(params: StreamParams): Promise<void> {
   }
 }
 
-function openStream(response: Response): void {
+export function openStream(response: Response): void {
   response.status(200);
   response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   response.setHeader('Cache-Control', 'no-cache, no-transform');

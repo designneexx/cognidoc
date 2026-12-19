@@ -1,4 +1,5 @@
 import type { ChatRole } from './api';
+import { readEvents } from './sse';
 
 export type ChatMode = 'chat' | 'reasoning' | 'full' | 'short';
 export type ResearchQuestions = {
@@ -167,39 +168,6 @@ function offlineMessage(): string {
   );
 }
 
-/** Событие приходит из сети: доверять его форме нельзя, проверяем на границе. */
-function toEvent(raw: string): ChatEvent | undefined {
-  let parsed: unknown;
-
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
-
-  if (!isRecord(parsed) || typeof parsed.type !== 'string') return undefined;
-
-  return parsed as ChatEvent;
-}
-
-/** Разбирает буфер потока на события, оставляя недописанный остаток. */
-function drain(buffer: string): { events: ChatEvent[]; rest: string } {
-  const events: ChatEvent[] = [];
-  const blocks = buffer.split('\n\n');
-  const rest = blocks.pop() ?? '';
-
-  for (const block of blocks) {
-    for (const line of block.split('\n')) {
-      if (!line.startsWith('data:')) continue;
-
-      const event = toEvent(line.slice(5).trim());
-      if (event) events.push(event);
-    }
-  }
-
-  return { events, rest };
-}
-
 export async function runChat(
   question: string,
   history: readonly AskRequestMessage[],
@@ -236,23 +204,7 @@ export async function runChat(
     throw new Error(message);
   }
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-    const { events, rest } = drain(buffer);
-    buffer = rest;
-
-    for (const event of events) onEvent(event);
-  }
-
-  // Последний блок мог прийти без завершающей пустой строки.
-  for (const event of drain(`${buffer}\n\n`).events) onEvent(event);
+  for await (const event of readEvents(response.body)) onEvent(event as ChatEvent);
 }
 
 async function postRun(

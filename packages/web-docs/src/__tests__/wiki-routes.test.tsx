@@ -3,13 +3,27 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../components/AskWiki', () => ({
-  AskWiki: () => <section data-page="ask">Спроси Вики</section>,
+  AskWiki: ({ active }: { active: boolean }) =>
+    active ? <section data-page="ask">Спроси Вики</section> : null,
 }));
 
 const { WikiRoutes } = await import('../App');
 const { Sidebar } = await import('../components/Sidebar');
 
-describe('единственная страница приложения', () => {
+describe('режимы приложения', () => {
+  it('открывает визуализацию отдельно от чатов и оставляет загрузку видимой', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/visualization']}>
+        <Sidebar />
+        <WikiRoutes />
+      </MemoryRouter>,
+    );
+    expect(html).toContain('href="/visualization"');
+    expect(html).toContain('Загружаю структуру проекта');
+    expect(html).not.toContain('data-page="ask"');
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+  });
+
   it.each(['/', '/ask', '/category/Архитектура', '/page/src%2Findex.ts', '/unknown'])(
     '%s открывает «Спроси Вики», в том числе по старой закладке',
     (path) => {

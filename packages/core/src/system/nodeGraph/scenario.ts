@@ -98,7 +98,7 @@ function hypothesisHint(edge: NodeHypothesis, ctx: Context) {
 const rank = { calls: 0, extends: 1, implements: 1, uses: 2, imports: 3, exports: 3, contains: 4 };
 
 /** Отбираем обе стороны отдельно, чтобы множество usages не вытеснило потребителя или зависимость. */
-function immediate(links: Neighbour[], incoming: boolean, ctx: Context) {
+export function immediate(links: Neighbour[], incoming: boolean, ctx: Context): Neighbour[] {
   const seen = new Set<string>();
   const weight = ({ edge, node }: Neighbour) =>
     (ctx.forwards?.has(edge) ? 6 : ctx.usageLines?.has(edge) ? 3 : 0) +
@@ -133,7 +133,7 @@ function conciseCode(node: AtomicNode, ctx: Context, limit: number) {
 }
 
 export function scenarioContext(
-  run: RunContext,
+  run: Pick<RunContext, 'config'>,
   node: AtomicNode,
   ctx: Context,
 ): {

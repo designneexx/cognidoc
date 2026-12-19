@@ -52,5 +52,7 @@ export type CustomLlmResponse = {
 };
 
 export interface CustomLlmProvider {
+  /** Стабильная версия транспорта для повторного чтения статей узлов после перезапуска. */
+  readonly nodeResearchKey?: string;
   complete(request: CustomLlmRequest): Promise<CustomLlmResponse>;
 }

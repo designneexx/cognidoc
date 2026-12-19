@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { MODE_LABELS, MODES, type Mode } from '../ask/modes';
 import { chatActions, getChats, useChats, type ChatSession } from '../ask/sessions';
 import './ChatSidebar.css';
 
 function ChatEntry({ chat, active }: { chat: ChatSession; active: boolean }) {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const state = chat.messages.at(-1)?.run?.state;
   return (
     <li className={`chat-sidebar__item${active ? ' chat-sidebar__item--active' : ''}`}>
@@ -39,7 +40,8 @@ function ChatEntry({ chat, active }: { chat: ChatSession; active: boolean }) {
           title="Удалить чат"
           onClick={() => {
             chatActions.remove(chat.id);
-            navigate(`/ask/${encodeURIComponent(getChats().activeId)}`, { replace: true });
+            if (pathname !== '/visualization')
+              navigate(`/ask/${encodeURIComponent(getChats().activeId)}`, { replace: true });
           }}
         >
           ×
@@ -52,10 +54,28 @@ function ChatEntry({ chat, active }: { chat: ChatSession; active: boolean }) {
 /** Независимые разговоры сгруппированы по режиму, закреплённые идут первыми. */
 export function Sidebar() {
   const { chats, activeId, error } = useChats();
+  const { pathname } = useLocation();
   const [newMode, setNewMode] = useState<Mode>('ask');
   const navigate = useNavigate();
   return (
     <nav className="sidebar chat-sidebar" aria-label="Чаты">
+      <NavLink to="/visualization" className="chat-sidebar__visualization">
+        <svg
+          width="19"
+          height="19"
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.7"
+        >
+          <path d="M10 6 5 16m9-10 5 10M8 19h8M6 17l6-4 6 4M12 8v5" />
+          <circle cx="12" cy="5" r="3" />
+          <circle cx="5" cy="19" r="3" />
+          <circle cx="19" cy="19" r="3" />
+        </svg>
+        Визуализация
+      </NavLink>
       <div className="chat-sidebar__header">
         <h2>Чаты</h2>
       </div>
@@ -99,7 +119,11 @@ export function Sidebar() {
             <h3>{MODE_LABELS[mode]}</h3>
             <ul>
               {conversations.map((chat) => (
-                <ChatEntry key={chat.id} chat={chat} active={chat.id === activeId} />
+                <ChatEntry
+                  key={chat.id}
+                  chat={chat}
+                  active={pathname !== '/visualization' && chat.id === activeId}
+                />
               ))}
             </ul>
           </section>

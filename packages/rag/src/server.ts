@@ -13,6 +13,8 @@ import { languageOf, type FileDiff } from './planner/diff';
 import type { PlanEvent } from './planner/events';
 import type { FileReport } from './planner/files';
 import type { PlanBuildResult } from './planner/plan';
+import { createNodeDocuments } from './research/nodeDocument';
+import { registerNodeRoutes } from './research/nodeRoutes';
 import { planRequestSchema } from './schemas/routing';
 import { createWiki } from './wiki';
 
@@ -313,6 +315,7 @@ export async function startServer(
    * в таймаут прокси. Событие — одна строка `data: {...}\n\n`.
    */
   registerChatRoutes(app, wiki);
+  registerNodeRoutes(app, createNodeDocuments(wiki.index(), projectDir, coreSettings));
 
   app.listen(port, () => {
     log.info(`Вики слушает http://localhost:${port}, страниц в корпусе: ${wiki.size()}`);

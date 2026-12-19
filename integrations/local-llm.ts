@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ChatProvider, ChatRequest, LlmProvider } from '@cognidoc/contracts';
 import { completeResponse, stopOf, streamResponse } from './local-llm-response.ts';
 
@@ -72,6 +73,9 @@ export function createLocalLlm(options: LocalLlmOptions = {}): {
   };
   return {
     core: {
+      nodeResearchKey: createHash('sha256')
+        .update(JSON.stringify(['local.v1', baseURL, model]))
+        .digest('hex'),
       async complete(request) {
         return complete(
           {

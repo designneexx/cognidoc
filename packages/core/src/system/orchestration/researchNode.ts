@@ -1,0 +1,143 @@
+import type { AtomicNode, CoreSettings } from '@cognidoc/contracts';
+import { fitAuthorInput } from '../../authors/inputBudget';
+import {
+  answers,
+  article,
+  foundations,
+  review,
+  scenario,
+  studyPlan,
+  type ResearchMaterial,
+  type ResearchReview,
+} from '../../authors/nodeResearch';
+import { consult, consultProse, type AuthorContext, type ProseSpec } from '../../authors/types';
+import { loadConfig } from '../../config';
+import { createProvider } from '../../llm/provider';
+import { throwIfAborted } from '../io/abort';
+import { Budget } from '../io/budget';
+import { Cache, RunArtifacts } from '../io/cache';
+import { createInMemoryCache } from '../io/fsCache';
+import { createInMemoryOutputSink } from '../io/fsOutputSink';
+
+export type NodeResearchOptions = {
+  node: AtomicNode;
+  /** Ограниченная выборка графа, исходников (строки вида "12| код") и тестов. */
+  context: string;
+  settings?: CoreSettings;
+  signal?: AbortSignal;
+  progress?: (stage: string, note: string, step: number, total: number) => void;
+};
+
+const stages = [
+  [foundations.role, 'Философ-эпистемолог определяет роль узла и формулирует вопросы.'],
+  [answers.role, 'Разрешитель вопросов сверяет сценарии и границы поведения с кодом.'],
+  [scenario.role, 'Аналитик-синтетик восстанавливает передачу данных по цепочке вызовов.'],
+  [review.role, 'Критик проверяет выводы и цитаты по исходникам.'],
+  [studyPlan.role, 'Методолог обучения выстраивает порядок объяснения.'],
+  [article.role, 'Технический писатель готовит документ по узлу.'],
+] as const;
+
+function authorContext({ settings, signal, progress }: NodeResearchOptions): AuthorContext {
+  const config = loadConfig({ mode: 'full' }, settings);
+  const budget = new Budget(config.tokenBudget);
+  const transport = createProvider(config, budget, settings?.llm, settings?.customLlm);
+  return {
+    config,
+    signal,
+    budget,
+    // Общий кэш готовых статей принадлежит хранилищу исследования. Черновики локальны.
+    cache: new Cache(createInMemoryCache()),
+    artifacts: new RunArtifacts(createInMemoryOutputSink()),
+    provider: {
+      async complete(request, retry) {
+        const position = stages.findIndex(([role]) => role === request.role);
+        const note = retry ? 'Критик уточняет форму ответа.' : stages[position][1];
+        progress?.(request.role, note, position + 1, stages.length);
+        const result = await transport.complete(request, retry);
+        if (!['stop', 'end_turn', 'completed', 'eos_token'].includes(result.finishReason)) {
+          throw new Error(`${request.role}: ответ не завершён (${result.finishReason}).`);
+        }
+        return result;
+      },
+    },
+    // После отбора цитат нельзя незаметно потерять часть материала для следующего автора.
+    onFailure(_role, error) {
+      throw error;
+    },
+  };
+}
+
+/** Совпадение цитаты проверяет её происхождение. Уместность оценивает Критик. */
+function verifiedNotes(result: ResearchReview, lines: string[]): string[] {
+  const facts = result.supported.filter(({ statement, excerpt }) => {
+    const quote = excerpt.trim();
+    return (
+      statement.trim() && /[\p{L}\p{N}]/u.test(quote) && lines.some((line) => line.includes(quote))
+    );
+  });
+  if (!facts.length)
+    throw new Error('Критик не подтвердил ни одного вывода с цитатой из исходников.');
+  const dropped = result.supported.length - facts.length + result.rejected.length;
+  return [
+    'Подтверждено Критиком и снабжено цитатами\n' +
+      facts.map((f) => f.statement + ' — «' + f.excerpt + '»').join('\n'),
+    'Открытые вопросы и гипотезы\n' + result.uncertain.join('\n'),
+    'Отброшено тезисов при проверке — ' + dropped + '.',
+  ];
+}
+
+async function draft(
+  ctx: AuthorContext,
+  spec: ProseSpec<ResearchMaterial>,
+  input: ResearchMaterial,
+): Promise<string> {
+  const text = await consultProse(ctx, spec, input);
+  if (!text) throw new Error(spec.role + ': отсутствует содержательная часть ответа.');
+  return text;
+}
+
+/** Адресный запуск работает только с переданными свидетельствами, без обхода и публикации проекта. */
+export async function researchNode(options: NodeResearchOptions): Promise<string> {
+  const { node, signal } = options;
+  throwIfAborted(signal);
+  const author = authorContext(options);
+  // Резерв для выводов остальных авторов. Все шесть шагов видят один набор исходников.
+  const fitted = fitAuthorInput(
+    options.context,
+    (text) => text,
+    '',
+    Math.floor(author.config.contextTokens * 0.7),
+  );
+  const lines = fitted.user.split('\n').flatMap((line) => {
+    const match = /^\s*\d+\|\s*(.+)$/u.exec(line);
+    return match && match[1].trim() ? [match[1]] : [];
+  });
+  if (!lines.length) throw new Error('Для исследования узла нужны строки исходного кода.');
+  const material: ResearchMaterial = {
+    address: `Узел ${node.owner ? node.owner + '.' : ''}${node.name} (${node.kind}), ${node.relPath}:${node.fromLine}–${node.toLine}. Проект ${node.projectId}, id ${node.id}.`,
+    context: fitted.user,
+    notes: [],
+  };
+  const initial = await draft(author, foundations, material);
+  material.notes.push('Предпосылки и вопросы\n' + initial);
+  const resolution = await draft(author, answers, material);
+  material.notes.push('Разбор вопросов\n' + resolution);
+  const synthesis = await draft(author, scenario, material);
+  material.notes.push('Реконструкция сценария\n' + synthesis);
+
+  // Дальше идут только проверенные тезисы и явно обозначенные пробелы.
+  const verdict = await consult(author, review, material);
+  material.notes = verifiedNotes(verdict, lines);
+  const plan = await draft(author, studyPlan, material);
+  material.notes.push('Порядок объяснения\n' + plan);
+  const markdown = await draft(author, article, material);
+  throwIfAborted(signal);
+  const sections = markdown.split(/^##[ \t]+.+$/gm).slice(1);
+  if (sections.length < 2 || sections.some((section) => !section.trim())) {
+    throw new Error('Писатель не подготовил полный документ с разделами по узлу.');
+  }
+  return fitted.limited
+    ? markdown +
+        '\n\n> Часть материалов не попала в окно модели. Выводы ограничены показанными фрагментами.'
+    : markdown;
+}

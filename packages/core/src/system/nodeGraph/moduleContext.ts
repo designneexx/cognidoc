@@ -70,7 +70,7 @@ function commentsOf(source: string, facts: TreeFacts): Map<number, string> {
   return result;
 }
 
-const manifests: Record<string, string> = {
+export const manifests: Record<string, string> = {
   javascript: 'package.json',
   typescript: 'package.json',
   tsx: 'package.json',

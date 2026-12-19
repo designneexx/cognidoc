@@ -8,7 +8,7 @@ const Scene = lazy(() =>
   import('./ProjectGraph3D').then((module) => ({ default: module.ProjectGraph3D })),
 );
 
-class GraphBoundary extends Component<
+export class GraphBoundary extends Component<
   { children: ReactNode; onUnavailable: () => void },
   { failed: boolean }
 > {
