@@ -1,3 +1,4 @@
+import { combineAbortSignals } from '@cognidoc/contracts';
 import type { CompleteParams, Llm } from '../llm';
 
 export type RunState = 'running' | 'paused' | 'cancelled' | 'completed' | 'failed';
@@ -74,38 +75,47 @@ export async function abortable<T>(work: Promise<T>, signal?: AbortSignal): Prom
 
 /** Один wrapper закрывает все вызовы поиска и письма, включая вложенные стадии. */
 export function controlledLlm(llm: Llm, control: RunControl): Llm {
-  const request = (params: CompleteParams): CompleteParams => ({
-    ...params,
-    signal: params.signal ? AbortSignal.any([params.signal, control.signal]) : control.signal,
-  });
+  async function request<T>(
+    params: CompleteParams,
+    run: (input: CompleteParams & { signal: AbortSignal }) => Promise<T>,
+  ) {
+    const { signal, dispose } = combineAbortSignals(control.signal, params.signal);
+    try {
+      signal.throwIfAborted();
+      return await abortable(run({ ...params, signal }), signal);
+    } finally {
+      dispose();
+    }
+  }
   return {
     async complete(params) {
       await control.checkpoint();
-      const result = await abortable(llm.complete(request(params)), control.signal);
+      const result = await request(params, (input) => llm.complete(input));
       await control.checkpoint();
       return result;
     },
     async completeFull(params) {
       await control.checkpoint();
-      const result = await abortable(llm.completeFull(request(params)), control.signal);
+      const result = await request(params, (input) => llm.completeFull(input));
       await control.checkpoint();
       return result;
     },
     async stream(params, emit) {
       await control.checkpoint();
-      let delivery = Promise.resolve();
-      const result = await abortable(
-        llm.stream(request(params), (delta) => {
-          control.signal.throwIfAborted();
+      const result = await request(params, async (input) => {
+        let delivery = Promise.resolve();
+        const answer = await llm.stream(input, (delta) => {
+          input.signal.throwIfAborted();
           delivery = delivery.then(async () => {
             await control.checkpoint();
+            input.signal.throwIfAborted();
             emit(delta);
           });
           void delivery.catch(() => {});
-        }),
-        control.signal,
-      );
-      await abortable(delivery, control.signal);
+        });
+        await delivery;
+        return answer;
+      });
       await control.checkpoint();
       return result;
     },

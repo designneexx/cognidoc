@@ -18,11 +18,15 @@ import { Budget } from '../io/budget';
 import { Cache, RunArtifacts } from '../io/cache';
 import { createInMemoryCache } from '../io/fsCache';
 import { createInMemoryOutputSink } from '../io/fsOutputSink';
+import type { CallContract } from '../nodeGraph/callContract';
+import { inspectNodeArticle } from './nodeArticle';
 
 export type NodeResearchOptions = {
   node: AtomicNode;
   /** Ограниченная выборка графа, исходников (строки вида "12| код") и тестов. */
   context: string;
+  /** Явная сигнатура из того же дерева, что и пронумерованный исходник. */
+  contract?: CallContract;
   settings?: CoreSettings;
   signal?: AbortSignal;
   progress?: (stage: string, note: string, step: number, total: number) => void;
@@ -37,10 +41,18 @@ const stages = [
   [article.role, 'Технический писатель готовит документ по узлу.'],
 ] as const;
 
-function authorContext({ settings, signal, progress }: NodeResearchOptions): AuthorContext {
+export function createNodeAuthors({
+  settings,
+  signal,
+  progress,
+  chapters,
+}: Pick<NodeResearchOptions, 'settings' | 'signal' | 'progress'> & {
+  chapters?: boolean;
+}): AuthorContext {
   const config = loadConfig({ mode: 'full' }, settings);
   const budget = new Budget(config.tokenBudget);
   const transport = createProvider(config, budget, settings?.llm, settings?.customLlm);
+  let writerAttempt = 0;
   return {
     config,
     signal,
@@ -51,9 +63,16 @@ function authorContext({ settings, signal, progress }: NodeResearchOptions): Aut
     provider: {
       async complete(request, retry) {
         const position = stages.findIndex(([role]) => role === request.role);
-        const note = retry ? 'Критик уточняет форму ответа.' : stages[position][1];
+        const writing = !chapters && request.role === article.role;
+        if (writing) writerAttempt++;
+        const note =
+          writing && writerAttempt > 1
+            ? `Технический писатель исправляет структуру статьи. Попытка ${writerAttempt} из ${config.maxRetries}.`
+            : retry
+              ? 'Критик уточняет форму ответа.'
+              : stages[position][1];
         progress?.(request.role, note, position + 1, stages.length);
-        const result = await transport.complete(request, retry);
+        const result = await transport.complete(request, writing ? writerAttempt > 1 : retry);
         if (!['stop', 'end_turn', 'completed', 'eos_token'].includes(result.finishReason)) {
           throw new Error(`${request.role}: ответ не завершён (${result.finishReason}).`);
         }
@@ -96,11 +115,36 @@ async function draft(
   return text;
 }
 
+/** Повторяем только оформление. Одинаковый промпт вернул бы отвергнутый
+ * черновик из кэша consultProse. Не накапливаем ответы в окне модели. */
+async function writeArticle(author: AuthorContext, material: ResearchMaterial): Promise<string> {
+  const attempts = author.config.maxRetries;
+  let problem = '';
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const input =
+      attempt === 1
+        ? material
+        : {
+            ...material,
+            notes: [
+              ...material.notes,
+              `Исправь статью, попытка ${attempt}. ${problem} Верни полный документ. Каждый раздел начни с отдельной строки «## Название раздела», затем напиши объяснение. Не обсуждай исправление.`,
+            ],
+          };
+    const text = await consultProse(author, article, input);
+    throwIfAborted(author.signal);
+    const checked = inspectNodeArticle(text);
+    if (!checked.problem) return checked.markdown;
+    problem = checked.problem;
+  }
+  throw new Error(`Писатель не подготовил полный документ. Попыток — ${attempts}. ${problem}`);
+}
+
 /** Адресный запуск работает только с переданными свидетельствами, без обхода и публикации проекта. */
 export async function researchNode(options: NodeResearchOptions): Promise<string> {
   const { node, signal } = options;
   throwIfAborted(signal);
-  const author = authorContext(options);
+  const author = createNodeAuthors(options);
   // Резерв для выводов остальных авторов. Все шесть шагов видят один набор исходников.
   const fitted = fitAuthorInput(
     options.context,
@@ -118,6 +162,18 @@ export async function researchNode(options: NodeResearchOptions): Promise<string
     context: fitted.user,
     notes: [],
   };
+  const { contract } = options;
+  if (contract) {
+    material.contract = [
+      'Контракт из синтаксического дерева, проверен по исходнику',
+      contract.signature,
+      contract.parameters.length ? 'Параметры по порядку' : 'Явных параметров в списке нет.',
+      ...contract.parameters.map((value, index) => index + 1 + '. ' + value),
+      contract.result
+        ? 'Объявленный тип результата — ' + contract.result
+        : 'Результат проверь по реализации и вызовам.',
+    ].join('\n');
+  }
   const initial = await draft(author, foundations, material);
   material.notes.push('Предпосылки и вопросы\n' + initial);
   const resolution = await draft(author, answers, material);
@@ -130,11 +186,25 @@ export async function researchNode(options: NodeResearchOptions): Promise<string
   material.notes = verifiedNotes(verdict, lines);
   const plan = await draft(author, studyPlan, material);
   material.notes.push('Порядок объяснения\n' + plan);
-  const markdown = await draft(author, article, material);
-  throwIfAborted(signal);
-  const sections = markdown.split(/^##[ \t]+.+$/gm).slice(1);
-  if (sections.length < 2 || sections.some((section) => !section.trim())) {
-    throw new Error('Писатель не подготовил полный документ с разделами по узлу.');
+  let markdown = await writeArticle(author, material);
+  // Сохраняем точный контракт даже если модель ограничилась пересказом.
+  if (
+    contract &&
+    !markdown.replace(/\s+/g, ' ').includes(contract.signature.replace(/\s+/g, ' '))
+  ) {
+    const fence = '`'.repeat(
+      Math.max(3, ...Array.from(contract.signature.matchAll(/`+/g), (m) => m[0].length + 1)),
+    );
+    const title = /^#[ \t]+[^\r\n]+\r?\n/.exec(markdown)?.[0] ?? '';
+    markdown =
+      (title ? title + '\n' : '') +
+      fence +
+      '\n' +
+      contract.signature +
+      '\n' +
+      fence +
+      '\n\n' +
+      markdown.slice(title.length).trimStart();
   }
   return fitted.limited
     ? markdown +

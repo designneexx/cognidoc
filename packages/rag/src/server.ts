@@ -111,14 +111,23 @@ export async function startServer(
    */
   app.get('/api/documentation', async (request, response) => {
     try {
-      const stored = await wiki.documentation();
+      // MCP привязывает план к опубликованному поколению без временных страниц Вики.
+      const stored =
+        request.query.published === '1'
+          ? await wiki.index().documentation()
+          : await wiki.documentation();
+      response.setHeader('X-Cognidoc-Plan-Context', '1');
       if (!stored) {
+        response.setHeader('X-Source-Root', encodeURIComponent(resolve(projectDir)));
         response.status(404).json({ error: 'Документация ещё не опубликована в базе' });
         return;
       }
 
       const etag = `"${stored.generation}"`;
-      const sourceRoot = resolveSourceRoot(projectDir, parseDocumentation(stored.content)).root;
+      response.setHeader('X-Cognidoc-Planner', 'outline-v1');
+      const sourceRoot = resolve(
+        resolveSourceRoot(projectDir, parseDocumentation(stored.content)).root,
+      );
       response.setHeader('X-Source-Root', encodeURIComponent(sourceRoot));
       if (request.headers['if-none-match'] === etag) {
         response.status(304).end();
@@ -259,15 +268,27 @@ export async function startServer(
       event:
         | PlanEvent
         | { type: 'done'; id: string; url: string; plan: PlanResponse }
+        | { type: 'done'; id: string; plan: PlanResponse; sources: PlanBuildResult['sources'] }
         | { type: 'error'; message: string },
     ): void => {
       if (alive && !response.writableEnded) response.write(`data: ${JSON.stringify(event)}\n\n`);
     };
 
     try {
-      const result = await wiki.plan(parsed.data.task, send, { control });
+      const outline = parsed.data.mode === 'outline' ? parsed.data : undefined;
+      const result = await wiki.plan(parsed.data.task, send, {
+        control,
+        outline,
+        context: parsed.data.context,
+      });
+      if (!alive || control.signal.aborted) return;
       const id = randomUUID();
       const payload = toPlanResponse(result);
+      // План агента не содержит исполняемых операций и не попадает в Explorer.
+      if (outline) {
+        send({ type: 'done', id, plan: payload, sources: result.sources });
+        return;
+      }
       const url = `${request.protocol}://${request.get('host')}/build/${id}`;
 
       builds.set(id, result.instructions);

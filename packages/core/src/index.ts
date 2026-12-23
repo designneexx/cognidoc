@@ -21,6 +21,10 @@ import type { ConductorResult } from './system/orchestration/conductor';
 import { withProjectGenerationLock } from './system/orchestration/generationLock';
 
 export { prepareNodeFocus } from './system/nodeGraph/focus';
+export { buildDeepNodePlan } from './system/nodeGraph/deepPlan';
+export { addDeepContext } from './system/nodeGraph/deepContext';
+export { prepareDeepNodeResearch, type DeepNodeOptions } from './system/orchestration/deepNode';
+export type { CallContract } from './system/nodeGraph/callContract';
 
 export type ParsedArgs = {
   targetDir: string;

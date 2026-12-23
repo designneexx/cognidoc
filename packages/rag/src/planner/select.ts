@@ -5,6 +5,7 @@ import type { RagConfig } from '../config';
 import type { CorpusSource } from '../corpus/load';
 import type { CorpusPage } from '../corpus/types';
 import type { Llm } from '../llm';
+import { truncate } from '../retrieve/budget';
 import { lexicalScores } from '../retrieve/lexical';
 import { parseLenientJson } from './lenient';
 
@@ -62,7 +63,10 @@ const SYSTEM = [
 function renderCatalog(source: CorpusSource): string {
   return source.pages
     .filter((page) => page.kind === 'page')
-    .map((page) => `- ${page.path} — ${page.title}: ${page.summary}`)
+    .map((page) => {
+      const nodes = page.nodeEvidence ? ' ' + truncate(page.text, 650) : '';
+      return `- ${page.path} — ${page.title}: ${page.summary}${nodes}`;
+    })
     .join('\n');
 }
 
@@ -330,9 +334,11 @@ export function lexicalFallback(task: string, pages: CorpusPage[], config: RagCo
  */
 export async function selectFiles(params: {
   task: string;
+  context?: string;
   source: CorpusSource;
   llm: Llm;
   config: RagConfig;
+  signal?: AbortSignal;
 }): Promise<FileSelection> {
   // До модели: отказ вызова не должен стирать выбор, сделанный в задаче.
   const explicit = explicitPaths(params.task, params.source.pages);
@@ -340,7 +346,7 @@ export async function selectFiles(params: {
 
   const messages = contextMessages({
     system: SYSTEM,
-    question: [`ЗАДАЧА: ${params.task}`, hint].filter(Boolean).join('\n\n'),
+    question: [`ЗАДАЧА: ${params.task}`, hint, params.context].filter(Boolean).join('\n\n'),
     blocks: [{ heading: 'ОГЛАВЛЕНИЕ (может быть сокращено):', text: renderCatalog(params.source) }],
     config: params.config,
   });
@@ -366,6 +372,7 @@ export async function selectFiles(params: {
     chosen =
       parsed?.success === true ? parsed.data : { edit: [], create: [], read: [], missing: [] };
   } catch {
+    params.signal?.throwIfAborted();
     // Сеть или формат: без модели остаются явные пути и лексика. Отказ отбора
     // не должен отменять планирование — это только уменьшит контекст.
     chosen = { edit: [], create: [], read: [], missing: [] };
@@ -397,7 +404,7 @@ export async function selectFiles(params: {
         continue;
       }
 
-      const created = resolveNewPath(path);
+      const created = resolveNewPath(raw);
       if ('path' in created) create.push(created.path);
     }
 

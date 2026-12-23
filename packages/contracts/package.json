@@ -13,6 +13,11 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./deep-node": {
+      "types": "./dist/deep-node.d.ts",
+      "import": "./dist/deep-node.mjs",
+      "require": "./dist/deep-node.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",

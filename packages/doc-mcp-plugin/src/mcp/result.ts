@@ -5,10 +5,8 @@ import type { UsageLog } from './usage';
 /**
  * Результат инструмента в формате MCP.
  *
- * Модель читает `content[].text`, поэтому в текст кладётся готовый markdown, а
- * не JSON: сериализовать структуру ради структуры значит платить за кавычки и
- * ключи, ничего не выигрывая. `structuredContent` не заполняется — потребитель
- * здесь один и он текстовый.
+ * Навигация возвращает Markdown, планирование — JSON с идентификатором
+ * плана и состоянием файлов. Оба формата доступны через `content[].text`.
  */
 export function ok(text: string): CallToolResult {
   return { content: [{ type: 'text', text }] };
@@ -62,15 +60,15 @@ function normalise(value: string | ToolOutput): ToolOutput {
  * на первом же новом инструменте. Здесь же считается время и объём ответа —
  * ровно то, по чему судят, есть ли от навигации смысл.
  */
-export function guard<T>(
-  run: (args: T) => string | ToolOutput | Promise<string | ToolOutput>,
+export function guard<T, Extra = unknown>(
+  run: (args: T, extra: Extra) => string | ToolOutput | Promise<string | ToolOutput>,
   options?: GuardOptions,
 ) {
-  return async (args: T): Promise<CallToolResult> => {
+  return async (args: T, extra: Extra): Promise<CallToolResult> => {
     const startedAt = Date.now();
 
     try {
-      const raw = await run(args);
+      const raw = await run(args, extra);
       const output = normalise(raw);
 
       options?.usage?.record({

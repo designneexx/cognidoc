@@ -1,4 +1,5 @@
 import type { CorpusSource } from '../../corpus/load';
+import { readingSource, sourceFragment } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
 import { lexicalScores } from '../../retrieve/lexical';
 import type { CorpusMap } from '../../retrieve/map';
@@ -164,17 +165,14 @@ function addEntitySlices(params: {
       .slice(0, MAX_ENTITY_CHARS);
     if (text.trim().length === 0) continue;
 
-    takePage(
-      params.state,
-      { ...page, raw: text, rawState: 'ok', rawMode: 'fragment' },
-      semanticWeight(hit.score) + 0.05,
-    );
+    const sliced = sourceFragment(page, text);
+    takePage(params.state, sliced, semanticWeight(hit.score) + 0.05);
     params.emit({
       type: 'reading',
       path: page.path,
       chars: text.length,
       truncated: text.length >= MAX_ENTITY_CHARS,
-      source: { state: 'ok', chars: text.length },
+      source: readingSource(sliced),
     });
   }
 }

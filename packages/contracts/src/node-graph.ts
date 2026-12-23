@@ -19,6 +19,8 @@ export type AtomicNode = {
   language?: string;
   fromLine: number;
   toLine: number;
+  /** Собственный объём кода для визуализации. У старых снимков отсутствует. */
+  codeLines?: number;
   declaration: string;
   hash: string;
   incomplete: boolean;

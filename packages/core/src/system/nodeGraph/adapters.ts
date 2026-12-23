@@ -32,6 +32,8 @@ export type TreeFacts = {
   extra: SyntaxDecl[];
   statements: { from: number; to: number }[];
   testCalls?: TestCall[];
+  /** Все комментарии, включая соседние с кодом и документацию Python. */
+  commentSpans: { from: number; to: number }[];
   comments?: { fromLine: number; toLine: number }[];
   docstrings?: { ownerLine: number; fromLine: number; toLine: number; text: string }[];
 };
@@ -346,6 +348,7 @@ export function treeFacts(root: SyntaxNode, parsed: ParsedFile, content: string)
     refs: [],
     extra: [],
     statements: [],
+    commentSpans: [],
   };
   const language = parsed.language!;
   const python = language === 'python';
@@ -373,11 +376,14 @@ export function treeFacts(root: SyntaxNode, parsed: ParsedFile, content: string)
     const scope = new Set<string>();
     const first = facts.refs.length;
     walk(statement, (node) => {
+      if (node.type === 'hash_bang_line')
+        facts.commentSpans.push({ from: node.startIndex, to: node.endIndex });
       if (
         node.type === 'comment' ||
         node.type === 'line_comment' ||
         node.type === 'block_comment'
       ) {
+        facts.commentSpans.push({ from: node.startIndex, to: node.endIndex });
         const start = content.lastIndexOf('\n', node.startIndex - 1) + 1;
         const end = content.indexOf('\n', node.endIndex);
         if (

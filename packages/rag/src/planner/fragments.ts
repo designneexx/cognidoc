@@ -14,7 +14,7 @@
  */
 
 export type Fragment = {
-  /** Порядковый номер с единицы: он же номер части в запросе. */
+  /** Индекс с нуля. В запросе модели номер части начинается с единицы. */
   index: number;
   /** Первая и последняя строка включительно, 1-based: совпадает с редактором. */
   fromLine: number;
@@ -46,7 +46,7 @@ function linesOf(source: string): Line[] {
  * Одна строка, которая сама длиннее лимита (минифицированный файл, длинная
  * константа), режется принудительно: иначе она заняла бы фрагмент целиком и
  * нарушила бы обещание о размере. Это единственное место, где шов приходится
- * на середину строки, и вызывающий узнаёт об этом через `cutInsideLine`.
+ * на середину строки; номер строки остаётся прежним на всех её участках.
  */
 export function splitSource(source: string, limit: number, overlapLines: number): Fragment[] {
   const lines = linesOf(source);
@@ -66,12 +66,26 @@ export function splitSource(source: string, limit: number, overlapLines: number)
       last += 1;
     }
 
-    /**
-     * Первая строка не помещается в лимит. Отдаём её отдельным фрагментом
-     * целиком: разрезать по знакам значило бы сломать строку, а такие файлы
-     * (минимизированный JSON, собранный бандл) правят не по строкам.
-     */
-    if (last === from) last = from + 1;
+    if (last === from) {
+      // У такой строки нет соседних границ для разреза. Передаём все части,
+      // включая хвост, и не делим пару UTF-16 между двумя запросами.
+      const line = lines[from]!.text;
+      for (let start = 0; start < line.length;) {
+        let end = Math.min(start + cap, line.length);
+        if (end < line.length && /[\uD800-\uDBFF]/u.test(line.charAt(end - 1))) end--;
+        fragments.push({
+          index: fragments.length,
+          fromLine: from + 1,
+          toLine: from + 1,
+          text: line.slice(start, end),
+          overlapsBefore: false,
+          overlapsAfter: false,
+        });
+        start = end;
+      }
+      index++;
+      continue;
+    }
 
     const part = lines.slice(from, last);
     const text = part.map((line) => line.text).join('\n');
@@ -89,7 +103,8 @@ export function splitSource(source: string, limit: number, overlapLines: number)
 
     // Следующий фрагмент начинается на несколько строк раньше, чтобы шов
     // был виден с обеих сторон.
-    index = Math.max(from + 1, last - overlap);
+    // Не переотправляем целые фрагменты при большом числе строк перекрытия.
+    index = last - Math.min(overlap, Math.floor((last - from) / 2));
   }
 
   return fragments;

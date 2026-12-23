@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import type { AtomicNode, CoreSettings, NodeGraph } from '@cognidoc/contracts';
+import type { SyntaxNode } from '../../syntax/node';
 import { FileStore } from '../being/fileStore';
 import { buildDependencyGraph } from '../graph/importGraph';
 import { inspectNodeGraphConfig } from '../orchestration/generation';
 import { readSelection } from '../orchestration/selected';
+import { callContract, contractLinks, type CallContract } from './callContract';
 import { indexGraph, indexInteractions, type Context } from './context';
 import { manifests, moduleContext } from './moduleContext';
 import { investigateRelations } from './relations';
@@ -24,6 +26,7 @@ type FocusInput = {
 const MAX_FILES = 24;
 const MAX_SOURCE = 9000;
 const MAX_CONTEXT = 24000;
+const MAX_TYPES = 6;
 
 function local(graph: NodeGraph, node?: AtomicNode): node is AtomicNode {
   return !!node && !node.external && node.projectId === graph.projectId && node.role !== 'excluded';
@@ -87,6 +90,9 @@ function plan(graph: NodeGraph, root: AtomicNode, ctx: Context, depth: number) {
     if (local(graph, node)) paths.add(node.relPath);
   };
   const { routes: chain, limited } = routes(ctx, root, depth);
+  // Вызовы в теле не должны вытеснять типы параметров и результата.
+  const contracts = contractLinks(ctx, root).slice(0, MAX_TYPES);
+  for (const { node } of contracts) add(node.id);
   for (const step of chain) if (step.level === 1) add(step.node.id);
   const tests = (graph.testLinks ?? [])
     .filter((t) => t.productionId === root.id)
@@ -97,19 +103,25 @@ function plan(graph: NodeGraph, root: AtomicNode, ctx: Context, depth: number) {
       .filter((link) => link.node.test)
       .slice(0, 3))
       add(link.node.id);
-  for (const step of chain) if (step.level > 1) add(step.node.id);
   // При импорте через посредника без его исходника теряется связь с объявлением.
-  const targets = new Set([root.id, ...chain.map((step) => step.node.id)]);
+  const targets = new Set([
+    root.id,
+    ...contracts.map((link) => link.node.id),
+    ...chain.map((step) => step.node.id),
+  ]);
+  // Сохраняем возможность разрешить реэкспорт и на втором шаге цепочки.
+  const callers = new Set([root.relPath, ...chain.map((step) => step.node.relPath)]);
   for (const edge of graph.explicit) {
     if (edge.kind !== 'imports' || edge.status !== 'resolved') continue;
     const caller = ctx.byId.get(edge.from);
     if (
       caller &&
-      paths.has(caller.relPath) &&
+      (callers.has(caller.relPath) || paths.has(caller.relPath)) &&
       edge.bindings?.some((b) => b.status === 'resolved' && b.to && targets.has(b.to))
     )
       add(edge.to);
   }
+  for (const step of chain) if (step.level > 1) add(step.node.id);
   // В публикации ещё нет карты передачи результата. Проверяем соседние вызовы
   // в коде потребителя и даём scenarioContext подтвердить передачу по AST.
   if (depth > 1)
@@ -173,7 +185,7 @@ export async function prepareNodeFocus(input: FocusInput): Promise<{
   fingerprint: string;
   fileCount: number;
   current(): Promise<boolean>;
-  materialize(): { node: AtomicNode; context: string; limits: string[] };
+  materialize(): { node: AtomicNode; context: string; limits: string[]; contract?: CallContract };
 }> {
   const { graph, nodeId, settings = {}, signal } = input;
   const published = indexGraph(graph, new Map());
@@ -222,7 +234,10 @@ export async function prepareNodeFocus(input: FocusInput): Promise<{
     },
     materialize() {
       signal?.throwIfAborted();
-      const syntax = createNodeSyntaxIndex();
+      let targetTree: SyntaxNode | undefined;
+      const syntax = createNodeSyntaxIndex(undefined, (tree, file) => {
+        if (file.relPath === root.relPath) targetTree = tree;
+      });
       const session = { being, store, syntax, config };
       const structure = buildDependencyGraph(being, store, syntax);
       const parsed = buildNodeStructure(session, structure, graph.projectId);
@@ -298,6 +313,11 @@ export async function prepareNodeFocus(input: FocusInput): Promise<{
       if (missing.size) limits.push('Недоступно файлов контекста — ' + missing.size + '.');
       const own = parsed.snippets.get(node.id);
       if (!own?.trim()) throw new Error('Исходный код выбранного узла недоступен.');
+      const contract = callContract(targetTree, node, own);
+      const types = contractLinks(ctx, node, contract?.toLine ?? node.fromLine);
+      const priority = types.slice(0, MAX_TYPES);
+      const typeIds = new Set(priority.map((link) => link.node.id));
+      if (types.length > priority.length) limits.push('Показана часть связанных типов.');
       const source = numbered(own, node.fromLine, MAX_SOURCE);
       if (source.includes('[… пропуск …]'))
         limits.push('Показаны начало и конец большого объявления.');
@@ -305,19 +325,61 @@ export async function prepareNodeFocus(input: FocusInput): Promise<{
         'Текущий исходник ' + node.relPath + ':' + node.fromLine + '–' + node.toLine,
         source,
       ];
+      // Сохраняем определения целиком, если они помещаются в долю бюджета каждого типа.
+      const typeBudget = Math.min(1600, Math.floor(4200 / Math.max(priority.length, 1)));
+      for (const { node: target, edge } of priority) {
+        const body = parsed.snippets.get(target.id);
+        if (!body) continue;
+        const excerpt = numbered(body, target.fromLine, typeBudget);
+        const alias = edge.reference === target.name ? '' : ' (в коде ' + edge.reference + ')';
+        parts.push(
+          'Связанный тип ' + target.name + alias + ' в ' + target.relPath + ':' + target.fromLine,
+          excerpt,
+        );
+        if (excerpt.includes('[… пропуск …]'))
+          limits.push('Определение ' + target.name + ' показано частично.');
+      }
       const hint = ctx.known.get(node.id);
       if (hint)
         parts.push(
           'Предыдущий разбор, требует проверки по коду. ' +
             [hint.description, ...hint.questions].join(' ').slice(0, 600),
         );
-      parts.push(...scenario.context);
       const left = () => MAX_CONTEXT - 1800 - parts.join('\n').length;
       const add = (value: string) => {
         if (value.length < left()) parts.push(value);
         else if (!limits.includes('Контекст ограничен бюджетом.'))
           limits.push('Контекст ограничен бюджетом.');
       };
+      for (const entry of scenario.context) add(entry);
+      // Имя лишь ранжирует уже разрешённые связи. Например, для facts.bindings
+      // полезно видеть объявление элемента массива, на которое ссылается поле.
+      if (depth > 1 && priority.length) {
+        const words = new Set(own.match(/[\p{L}\p{N}_$]+/gu));
+        const seen = new Set(typeIds);
+        for (const field of parsed.nodes) {
+          if (!field.parentId || !typeIds.has(field.parentId) || !words.has(field.name)) continue;
+          for (const { edge, node: target, incoming } of ctx.neighbours.get(field.id) ?? []) {
+            if (incoming || edge.kind !== 'uses' || !local(slice, target) || seen.has(target.id))
+              continue;
+            const text = parsed.snippets.get(target.id);
+            if (!text || seen.size >= typeIds.size + 3) continue;
+            seen.add(target.id);
+            add(
+              'Определение для поля ' +
+                ctx.byId.get(field.parentId)!.name +
+                '.' +
+                field.name +
+                ' в ' +
+                target.relPath +
+                ':' +
+                target.fromLine +
+                '\n' +
+                numbered(text, target.fromLine, 600),
+            );
+          }
+        }
+      }
       for (const answer of hint?.answers?.slice(0, 2) ?? [])
         if (answer.sources.every((id) => fresh.has(id)))
           add(
@@ -341,6 +403,7 @@ export async function prepareNodeFocus(input: FocusInput): Promise<{
       }
       // Краткие цитаты вдоль обеих цепочек прежде расширенных тел соседей.
       for (const step of chain.routes) {
+        if (typeIds.has(step.node.id)) continue;
         const line = ctx.rows(step.caller.id)[step.line - step.caller.fromLine];
         add(
           'Переход ' +
@@ -401,6 +464,7 @@ export async function prepareNodeFocus(input: FocusInput): Promise<{
           );
       }
       for (const step of chain.routes) {
+        if (typeIds.has(step.node.id)) continue;
         const text = parsed.snippets.get(step.node.id);
         if (!text) continue;
         add(
@@ -420,7 +484,12 @@ export async function prepareNodeFocus(input: FocusInput): Promise<{
       const bounds = [...limits, ...graph.limitations.slice(0, 3).map((x) => x.slice(0, 220))].join(
         ' ',
       );
-      return { node, context: parts.join('\n') + '\nГраницы исследования. ' + bounds, limits };
+      return {
+        node,
+        contract,
+        context: parts.join('\n') + '\nГраницы исследования. ' + bounds,
+        limits,
+      };
     },
   };
 }

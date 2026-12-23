@@ -1,3 +1,4 @@
+import { lstat } from 'node:fs/promises';
 import { isAbsolute, join, normalize, relative } from 'pathe';
 
 /**
@@ -26,14 +27,17 @@ export function resolveInside(projectDir: string, relPath: string): string {
   }
 
   const segments = segmentsOf(relPath);
+  if (!segments.length || segments.includes('.') || segments.some((s) => s.includes(':'))) {
+    throw new UnsafePathError(`нужен путь к файлу внутри проекта: ${relPath}`);
+  }
 
   if (segments.includes('..')) {
     throw new UnsafePathError(`выход за пределы проекта запрещён: ${relPath}`);
   }
-  if (segments.some((segment) => FORBIDDEN_SEGMENTS.includes(segment))) {
+  if (segments.some((segment) => FORBIDDEN_SEGMENTS.includes(segment.toLowerCase()))) {
     throw new UnsafePathError(`служебный каталог изменять нельзя: ${relPath}`);
   }
-  if (FORBIDDEN_NAMES.includes(segments.at(-1) ?? '')) {
+  if (FORBIDDEN_NAMES.includes(segments.at(-1)?.toLowerCase() ?? '')) {
     throw new UnsafePathError(`этот файл изменять нельзя: ${relPath}`);
   }
 
@@ -48,6 +52,27 @@ export function resolveInside(projectDir: string, relPath: string): string {
   return absolute;
 }
 
+/** Проверяем и ещё не существующие файлы, у которых ссылка может оказаться выше. */
+export async function assertNoLinks(projectDir: string, absolute: string): Promise<void> {
+  const back = relative(projectDir, absolute);
+  if (!back || back === '..' || back.startsWith('../') || isAbsolute(back)) {
+    throw new UnsafePathError(`нужен путь к файлу внутри проекта: ${absolute}`);
+  }
+  let path = projectDir;
+  for (const part of back.split('/')) {
+    path = join(path, part);
+    try {
+      const stat = await lstat(path);
+      if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink > 1)) {
+        throw new UnsafePathError(`нельзя изменять файл по ссылке: ${path}`);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+  }
+}
+
 /**
  * Имя пакета для npm: без флагов, путей и подстановок оболочки.
  *
@@ -56,19 +81,9 @@ export function resolveInside(projectDir: string, relPath: string): string {
  * послушно поставит пакет из локального каталога.
  */
 export function assertSafePackageName(name: string): void {
-  const forbidden = ['..', '\\', ';', '&', '|', '$', '`', '<', '>', ' '];
-
-  if (name.startsWith('-')) {
-    throw new UnsafePathError(`имя пакета не может начинаться с дефиса: ${name}`);
-  }
-  if (forbidden.some((token) => name.includes(token))) {
+  const spec =
+    /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[~^]?[a-z0-9][a-z0-9.+_-]*)?$/i;
+  if (!spec.test(name) || name.includes('..')) {
     throw new UnsafePathError(`недопустимое имя пакета: ${name}`);
-  }
-
-  const slashes = name.split('/').length - 1;
-  const scoped = name.startsWith('@') && slashes === 1;
-
-  if (slashes > 0 && !scoped) {
-    throw new UnsafePathError(`путь вместо имени пакета: ${name}`);
   }
 }

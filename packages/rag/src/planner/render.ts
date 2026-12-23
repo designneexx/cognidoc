@@ -1,7 +1,7 @@
 import type { RagConfig } from '../config';
 import type { CorpusSource } from '../corpus/load';
 import type { CorpusPage } from '../corpus/types';
-import { allocateByNeed } from '../retrieve/budget';
+import { allocateByNeed, truncate } from '../retrieve/budget';
 import type { SentFile } from './files';
 import { fragmentHeader, splitSource, type Fragment } from './fragments';
 import type { FileSelection } from './select';
@@ -33,6 +33,7 @@ export type Chunked = {
   /** Описание роли: короткое, нужно каждому фрагменту. */
   description: string;
   fragments: Fragment[];
+  totalFragments?: number;
 };
 
 export type Material = {
@@ -136,7 +137,7 @@ export function renderNewFile(path: string): string {
 export function renderChunkedNote(chunk: Chunked): string {
   return [
     `### ${chunk.path}`,
-    `Файл крупный: исходник показан не здесь, а частями (${chunk.fragments.length}).`,
+    `Файл крупный: исходник показан не здесь, а частями (${chunk.totalFragments ?? chunk.fragments.length}).`,
     chunk.summary ? `Назначение: ${chunk.summary}` : '',
     chunk.description ? `Описание: ${chunk.description.slice(0, 800)}` : '',
     'Не утверждай, что исходника нет: его части придут отдельными запросами.',
@@ -153,7 +154,7 @@ export function renderFragment(chunk: Chunked, fragment: Fragment): string {
   ].filter(Boolean);
 
   return [
-    fragmentHeader(chunk.path, fragment, chunk.fragments.length),
+    fragmentHeader(chunk.path, fragment, chunk.totalFragments ?? chunk.fragments.length),
     chunk.summary ? `Назначение: ${chunk.summary}` : '',
     seams.length > 0 ? `Швы: ${seams.join('; ')}` : '',
     '',
@@ -178,6 +179,7 @@ export function renderMaterial(
   selection: FileSelection,
   budget: number,
   config: RagConfig,
+  outline = false,
 ): Material {
   const byPath = new Map(source.pages.map((page) => [page.path, page]));
   const edit = selection.edit.map((path) => byPath.get(path)).filter(isPage);
@@ -197,7 +199,11 @@ export function renderMaterial(
    * Новые цели — отдельными блоками: у них нет ни текста, ни доли бюджета.
    * Путь, уже найденный в корпусе, сюда не попадает: это обычная правка.
    */
-  const creates = selection.create.filter((path) => !byPath.has(path)).map(renderNewFile);
+  const creates = selection.create
+    .filter((path) => !byPath.has(path))
+    .map((path) =>
+      outline ? `### ${path}\nНОВЫЙ ФАЙЛ. Опиши его назначение в шаге.` : renderNewFile(path),
+    );
 
   /** Сколько знаков этого запроса реально занято. Считается по факту, не по резерву. */
   let used = creates.reduce((sum, text) => sum + text.length, 0);
@@ -219,13 +225,39 @@ export function renderMaterial(
 
     const size = Math.max(2_000, Math.min(config.planChunkChars, Math.max(share, 2_000)));
     const chunk = chunkOf(page, size, config.planOverlapLines);
+    const ranges = source.research?.excerpts.filter((item) => item.path === page.path) ?? [];
+    if (ranges.length) {
+      // Подсказку передаём в общий запрос вместе с карточкой, не вырезая её
+      // из будущих фрагментов. Для записи по-прежнему требуется уникальный find.
+      const excerpt = ranges[0]!;
+      chunk.description = [
+        truncate(chunk.description, 400),
+        `Строки ${excerpt.fromLine}–${excerpt.toLine}: ${truncate(excerpt.text, 340)}`,
+      ].join('\n');
+    }
     chunked.push(chunk);
-    /**
-     * Фрагменты уходят отдельными запросами — по ним пройдут ВСЕ части файла.
-     * Это `chunks`: покрытие полное, хотя в одном запросе видна часть.
-     * `partial` означал бы, что остального модель не увидит вовсе.
-     */
-    sent.push({ path: page.path, content: 'chunks', chars: raw.length });
+    const count = chunk.fragments.length;
+    if (config.planMaxFragments > 0 && count > config.planMaxFragments) {
+      // Адресные участки узлового исследования имеют приоритет над префиксом.
+      const relevant = (part: Fragment) =>
+        ranges.some((r) => r.fromLine <= part.toLine && r.toLine >= part.fromLine);
+      chunk.totalFragments = count;
+      chunk.fragments = chunk.fragments
+        .sort((a, b) => Number(relevant(b)) - Number(relevant(a)))
+        .slice(0, config.planMaxFragments)
+        .sort((a, b) => a.index - b.index);
+      missing.push(
+        `${page.path}: лимит фрагментов. Показано ${chunk.fragments.length} из ${count}. Остальное не проверено.`,
+      );
+      sent.push({
+        path: page.path,
+        content: 'partial',
+        chars: chunk.fragments.reduce((n, p) => n + p.text.length, 0),
+      });
+    } else {
+      sent.push({ path: page.path, content: 'chunks', chars: raw.length });
+    }
+    used += renderChunkedNote(chunk).length;
   });
 
   /**
@@ -244,13 +276,21 @@ export function renderMaterial(
 
   read.forEach((page, index) => {
     const raw = page.raw ?? '';
-    const part = raw.slice(0, readLimits[index] ?? 0);
-    const cut = part.length < raw.length;
+    const limit = readLimits[index] ?? 0;
+    const cut = limit < raw.length;
+    const ranges = cut ? (source.research?.excerpts.filter((r) => r.path === page.path) ?? []) : [];
+    const part = ranges.length
+      ? truncate(
+          ranges.map((r) => `Строки ${r.fromLine}–${r.toLine}:\n${r.text}`).join('\n'),
+          limit,
+        )
+      : raw.slice(0, limit);
     const block = [
       `### ${page.path}`,
       'ТОЛЬКО ЧТЕНИЕ: правки сюда не применяются — это контекст, а не цель.',
       `Назначение: ${page.summary}`,
     ];
+    if (page.nodeEvidence) block.push(truncate(page.text, Math.min(800, Math.floor(limit / 2))));
 
     if (cut) {
       /**

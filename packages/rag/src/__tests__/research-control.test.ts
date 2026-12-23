@@ -12,6 +12,23 @@ function deferred<T>() {
 }
 
 describe('управление исследованием', () => {
+  it('отменяет только текущий вызов по его собственному сигналу', async () => {
+    const control = createResearchControl();
+    const caller = new AbortController();
+    const complete = vi.fn((_params: CompleteParams) => new Promise<string>(() => {}));
+    const task = controlledLlm({ complete } as unknown as Llm, control).complete({
+      model: 'test',
+      messages: [],
+      signal: caller.signal,
+    });
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    const reason = new Error('отмена отдельного вызова');
+    caller.abort(reason);
+    await expect(task).rejects.toBe(reason);
+    expect(complete.mock.calls[0]?.[0].signal?.reason).toBe(reason);
+    expect(control.signal.aborted).toBe(false);
+  });
+
   it('пауза удерживает следующий вызов модели, продолжение запускает его', async () => {
     const control = createResearchControl();
     const complete = vi.fn<(params: CompleteParams) => Promise<string>>(async () => 'ready');

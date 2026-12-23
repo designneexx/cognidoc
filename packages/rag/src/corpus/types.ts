@@ -204,6 +204,8 @@ export type CorpusPage = {
    * означает разное, и без пометки фрагмент выглядел бы всем содержимым.
    */
   readonly rawMode?: 'full' | 'fragment';
+  /** Объём всего файла для графа ответа, в том числе при выдаче фрагмента. */
+  readonly codeLines?: number;
   readonly nodes: RawNode[];
   /**
    * Прямые связи уровня файла из документации.

@@ -115,7 +115,15 @@ export function createExplorer(
         state.enough = true;
         break;
       }
-      const changed = await act(decision, read, state, options, request, decisionRevision);
+      const changed = await act(
+        decision,
+        read,
+        state,
+        options,
+        request,
+        decisionRevision,
+        nodes?.analyse,
+      );
       if (guidance.snapshot().revision !== decisionRevision) continue;
       const questionsAdded =
         initializedRevision !== revision &&
@@ -171,6 +179,7 @@ async function directory(
   state: Exploration,
   options: ExploreOptions,
   request: ExploreRequest,
+  reads?: Set<string>,
 ): Promise<boolean> {
   path = path.replaceAll('\\', '/').replace(/\/$/, '') || '.';
   if (state.directories.has(path)) return false;
@@ -186,6 +195,12 @@ async function directory(
     return true;
   } catch (error) {
     request.control.signal.throwIfAborted();
+    // Модель иногда кладёт файл в list вместо read. Читаем через обычные
+    // проверки доступа и дедупликацию, сохраняя предел файлов за шаг.
+    if (reads && (error as NodeJS.ErrnoException).code === 'ENOTDIR' && reads.size < 12) {
+      reads.add(path);
+      return false;
+    }
     state.errors.push(String(error));
     return false;
   }
@@ -217,15 +232,17 @@ async function act(
   options: ExploreOptions,
   request: ExploreRequest,
   revision: number,
+  analyseNodes?: (path: string, request: ExploreRequest) => boolean,
 ): Promise<boolean> {
   let changed = false;
   const stale = async (): Promise<boolean> => {
     await request.control.checkpoint();
     return request.guidance?.snapshot().revision !== revision;
   };
+  const reads = new Set(decision.read);
   for (const path of decision.list) {
     if (await stale()) return changed;
-    changed = (await directory(path, state, options, request)) || changed;
+    changed = (await directory(path, state, options, request, reads)) || changed;
   }
   for (const query of decision.queries) {
     if (await stale()) return changed;
@@ -259,7 +276,7 @@ async function act(
     }
   }
   // Сначала материал контекста, затем анализ: contexts может ссылаться на любой read этого шага.
-  for (const path of decision.read) {
+  for (const path of reads) {
     if (await stale()) return changed;
     if (state.newFiles >= MAX_FILES && !state.files.has(path)) break;
     changed = (await readOne(path, false, read, state, request)) || changed;
@@ -267,6 +284,13 @@ async function act(
   for (const path of decision.analyse) {
     if (await stale()) return changed;
     if (state.newFiles >= MAX_FILES && !state.files.has(path)) break;
+    if (analyseNodes) {
+      // Файл мог уже попасть в read этого или более раннего шага.
+      changed = (await readOne(path, false, read, state, request)) || changed;
+      if (await stale()) return changed;
+      changed = analyseNodes(path, request) || changed;
+      continue;
+    }
     changed =
       (await readOne(
         path,

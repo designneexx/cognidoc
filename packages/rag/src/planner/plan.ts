@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { applyToText, resolveInside } from '@cognidoc/apply';
+import { applyToText, assertNoLinks, resolveInside } from '@cognidoc/apply';
 import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply';
 import { estimateContextMessagesTokens } from '@cognidoc/contracts';
+import { controlledLlm } from '../chat/control';
 import type { RagConfig } from '../config';
 import { contextCharsOf } from '../config';
 import type { CorpusSource } from '../corpus/load';
@@ -10,19 +12,20 @@ import { readSource } from '../corpus/source';
 import type { SourceStatus } from '../corpus/types';
 import type { Llm } from '../llm';
 import { truncate } from '../retrieve/budget';
-import { attempt, type Attempt } from './attempt';
+import { attempt, stepKey, type Attempt } from './attempt';
 import { diffsOf, type FileDiff } from './diff';
 import type { PlanEmitter } from './events';
 import { withFallbackSteps } from './fallback';
 import {
   absenceClaims,
+  fileReport,
   reportsOf,
   statusOf,
   type FileContent,
   type FileReport,
   type SentFile,
 } from './files';
-import { demoteWholeWrites } from './merge';
+import { demoteWholeWrites, editHistory, repeatedHook } from './merge';
 import {
   renderChunkedNote,
   renderFragment,
@@ -30,8 +33,8 @@ import {
   type Chunked,
   type Material,
 } from './render';
-import { selectFiles, type FileSelection } from './select';
-import { PLAN_SYSTEM, REPORT_SYSTEM } from './system';
+import { resolveNewPath, selectFiles, type FileSelection } from './select';
+import { OUTLINE_SYSTEM, PLAN_SYSTEM, REPORT_SYSTEM } from './system';
 
 /**
  * Планировщик правок.
@@ -65,6 +68,8 @@ import { PLAN_SYSTEM, REPORT_SYSTEM } from './system';
 
 export type PlanBuildResult = {
   instructions: Instructions;
+  /** Редактор может сверить и файлы контекста, которые не будут изменены. */
+  sources?: { path: string; sha256: string | null }[];
   /** Markdown-отчёт о плане, исходниках и выполненных проверках. */
   report: string;
   /**
@@ -89,6 +94,9 @@ export type PlanBuildResult = {
 };
 
 export type PlanParams = {
+  mode?: 'instructions' | 'outline';
+  context?: string;
+  signal?: AbortSignal;
   task: string;
   source: CorpusSource;
   inventory: string;
@@ -113,7 +121,8 @@ function budgetOf(params: PlanParams): number {
     contextCharsOf(params.config) -
     params.inventory.length -
     PLAN_SYSTEM.length -
-    params.task.length;
+    params.task.length -
+    (params.context?.length ?? 0);
   // Половина остаётся фрагменту и пояснениям повторного запроса: общий материал
   // сопровождает каждый фрагмент крупного файла и не должен занимать окно целиком.
   return Math.max(0, Math.floor((available - 4000) / 2));
@@ -135,19 +144,21 @@ function budgetOf(params: PlanParams): number {
 export function maxTokensOf(config: RagConfig, content: string, system = PLAN_SYSTEM): number {
   const wanted = Math.floor(config.outputCharBudget / 2.2);
   const inputTokens = estimateContextMessagesTokens([{ content: system }, { content }]);
-  // Ноль — окно не ограничено: потолок ответа задаёт только бюджет выхода.
+  // Размер окна и максимальная длина одного ответа у сервера могут различаться.
   const room =
     config.contextTokens > 0
       ? config.contextTokens - Math.ceil(config.contextTokens * 0.1) - inputTokens
       : Number.POSITIVE_INFINITY;
 
-  return Math.max(0, Math.min(wanted, room));
+  return Math.max(0, Math.min(wanted, room, config.planMaxOutputTokens ?? 16_384));
 }
 
 async function chooseFiles(params: PlanParams): Promise<FileSelection> {
   params.emit?.({ type: 'stage', stage: 'select', note: 'Выбираю файлы, которые придётся менять' });
 
   let selection = await selectFiles({
+    signal: params.signal,
+    context: params.context,
     task: params.task,
     source: params.source,
     llm: params.llm,
@@ -158,8 +169,11 @@ async function chooseFiles(params: PlanParams): Promise<FileSelection> {
   const read = new Set(selection.read);
   const create = new Set(selection.create);
 
-  while (selection.missing.length > 0) {
+  // Каждый повтор ограничен, даже если модель каждый раз придумывает новые пути.
+  for (let i = 0; selection.missing.length > 0 && i < 2; i++) {
     const next = await selectFiles({
+      signal: params.signal,
+      context: params.context,
       task: `${params.task}\n\nПредыдущий отбор не нашёл:\n${selection.missing
         .map((item) => `- ${item}`)
         .join('\n')}\nВыбери дополнительные файлы, содержащие необходимые данные.`,
@@ -191,7 +205,7 @@ async function chooseFiles(params: PlanParams): Promise<FileSelection> {
     selection = {
       edit: [...edit],
       create: [...create],
-      read: [...read],
+      read: [...read].filter((path) => !edit.has(path)),
       missing: next.missing,
     };
     if (selection.missing.length === 0 || !added) break;
@@ -272,6 +286,7 @@ function requestText(
 
   return [
     `Задача: ${params.task}`,
+    params.context,
     '',
     'ПЕРЕЧЕНЬ ВСЕХ ЧАСТЕЙ ПРОЕКТА:',
     params.inventory,
@@ -387,6 +402,25 @@ function realStep(
   }
 
   if (scope.allowed.has(file)) return { step: { ...step, file } };
+  // В outline нет write, из которого обычно узнаём имя нового файла.
+  // Для нового шага остаётся тем же ограничение на соседние каталоги.
+  if (scope.outline && !scope.known.has(file)) {
+    const candidate = resolveNewPath(step.file);
+    if (
+      'path' in candidate &&
+      candidate.path === file &&
+      [...scope.anchors].some(
+        (anchor) =>
+          anchor.includes('/') && file.startsWith(anchor.slice(0, anchor.lastIndexOf('/') + 1)),
+      )
+    ) {
+      scope.known.add(file);
+      scope.allowed.add(file);
+      scope.content.set(file, 'new');
+      scope.promote?.(file);
+      return { step: { ...step, file } };
+    }
+  }
 
   /**
    * Файл был выбран для чтения, но шаг называет его местом правки.
@@ -511,6 +545,7 @@ function realOperations(
  * `anchors` — каталоги, рядом с которыми план может создавать новые файлы.
  */
 type PlanScope = {
+  outline: boolean;
   known: Set<string>;
   allowed: Set<string>;
   read: Set<string>;
@@ -543,6 +578,7 @@ type PlanScope = {
  * ровно один раз: читатель не должен видеть дубль, и итог тоже.
  */
 type Draft = {
+  shown: Set<string>;
   summary: string;
   steps: PlanStep[];
   operations: Operation[];
@@ -553,7 +589,15 @@ type Draft = {
 };
 
 function createDraft(): Draft {
-  return { summary: '', steps: [], operations: [], dropped: [], notes: [], raws: [] };
+  return {
+    shown: new Set(),
+    summary: '',
+    steps: [],
+    operations: [],
+    dropped: [],
+    notes: [],
+    raws: [],
+  };
 }
 
 async function findAdditionalFiles(
@@ -582,6 +626,8 @@ async function findAdditionalFiles(
   }
 
   const next = await selectFiles({
+    signal: params.signal,
+    context: params.context,
     task: `${params.task}\n\nПервый план сообщает о нехватке исходников. Найди по оглавлению дополнительные файлы, которые разрешают эту нехватку. Сообщение модели:\n${report}`,
     source: params.source,
     llm: params.llm,
@@ -654,9 +700,10 @@ function absorb(draft: Draft, result: Attempt, scope: PlanScope, notes: string[]
    */
   const cut = isTruncated(result);
   const rawOps = result.instructions.operations;
-  const { operations, notes: cutNotes } = cut
-    ? dropCutTail(rawOps)
-    : { operations: rawOps, notes: [] as string[] };
+  const { operations, notes: cutNotes } =
+    cut && !scope.outline
+      ? dropCutTail(rawOps)
+      : { operations: rawOps, notes: cut ? ['Ответ с шагами плана оборван по длине.'] : [] };
 
   /**
    * Создаваемые файлы регистрируются до шагов: шаг и операция одной правки
@@ -682,13 +729,8 @@ function absorb(draft: Draft, result: Attempt, scope: PlanScope, notes: string[]
       draft.notes.push(checked.promoted);
     }
 
-    const item = checked.step;
-    const duplicate = draft.steps.some(
-      (existing) =>
-        existing.file === item.file &&
-        existing.title === item.title &&
-        existing.action.slice(0, 80) === item.action.slice(0, 80),
-    );
+    const item = scope.outline ? { ...checked.step, code: '' } : checked.step;
+    const duplicate = draft.steps.some((existing) => stepKey(existing) === stepKey(item));
 
     if (!duplicate) draft.steps.push(item);
   }
@@ -696,7 +738,7 @@ function absorb(draft: Draft, result: Attempt, scope: PlanScope, notes: string[]
   const checkedOps = realOperations(operations, scope);
 
   for (const operation of checkedOps.operations) {
-    const duplicate = draft.operations.some((existing) => {
+    const duplicate = draft.operations.find((existing) => {
       if (existing.op === 'install' && operation.op === 'install') {
         return existing.packages.join(',') === operation.packages.join(',');
       }
@@ -710,6 +752,18 @@ function absorb(draft: Draft, result: Attempt, scope: PlanScope, notes: string[]
     });
 
     if (!duplicate) draft.operations.push(operation);
+    else if (
+      (duplicate.op === 'patch' &&
+        operation.op === 'patch' &&
+        duplicate.replace !== operation.replace) ||
+      (duplicate.op === 'write' &&
+        operation.op === 'write' &&
+        duplicate.content !== operation.content)
+    ) {
+      draft.notes.push(
+        `${operation.path}: конфликт версий правки. Проверьте вручную, оставлено первое предложение.`,
+      );
+    }
   }
 
   draft.notes.push(...checkedOps.problems, ...cutNotes);
@@ -865,15 +919,31 @@ async function callPlan(
   content: string,
   scope: PlanScope,
 ): Promise<Attempt> {
-  const shown = new Set<string>();
+  const system = params.mode === 'outline' ? OUTLINE_SYSTEM : PLAN_SYSTEM;
+  const historyLimit = Math.min(2600, Math.floor(budgetOf(params) / 5));
+  const history =
+    params.mode === 'outline' && draft.steps.length
+      ? truncate(
+          'Уже предложенные шаги. Не повторяй их:\n' +
+            draft.steps
+              .slice(-8)
+              .map((step) => `${step.file} ${step.entity}: ${step.action}`)
+              .join('\n'),
+          historyLimit,
+        )
+      : editHistory(draft.operations, historyLimit);
+  if (history && maxTokensOf(params.config, content + '\n\n' + history, system) >= 1024) {
+    content += '\n\n' + history;
+  }
 
   const run = (text: string): Promise<Attempt> =>
     attempt({
       llm: params.llm,
       model: params.config.answerModel,
-      system: PLAN_SYSTEM,
+      system,
       content: text,
-      maxTokens: maxTokensOf(params.config, text),
+      stepsOnly: scope.outline,
+      maxTokens: maxTokensOf(params.config, text, system),
       onStep: (step) => {
         /**
          * Сверка до показа, а не после.
@@ -890,11 +960,18 @@ async function callPlan(
           draft.notes.push(checked.promoted);
         }
 
-        const key = `${checked.step.file}|${checked.step.order}|${checked.step.title}`;
-        if (shown.has(key)) return;
+        const key = stepKey(scope.outline ? { ...checked.step, code: '' } : checked.step);
+        if (draft.shown.has(key)) return;
 
-        shown.add(key);
-        params.emit?.({ type: 'step', step: checked.step });
+        draft.shown.add(key);
+        params.emit?.({
+          type: 'step',
+          step: {
+            ...checked.step,
+            order: draft.shown.size,
+            ...(scope.outline ? { code: '' } : {}),
+          },
+        });
       },
       onSummary: (text2) => {
         if (draft.summary) return;
@@ -915,7 +992,9 @@ async function callPlan(
       note: `Ответ не разобрался — прошу заново (${used} из ${MAX_PARSE_RETRIES})`,
     });
 
-    const again = await run(repairPrompt(content, repairReason(result), isTruncated(result)));
+    const again = await run(
+      repairPrompt(content, repairReason(result), params.mode !== 'outline' && isTruncated(result)),
+    );
 
     /**
      * Повтор мог оказаться хуже: тогда остаётся первая попытка. Но разобранный
@@ -1056,7 +1135,7 @@ async function planChunked(
     params.emit?.({
       type: 'stage',
       stage: 'write',
-      note: `Файл ${chunk.path}: часть ${fragment.index + 1} из ${chunk.fragments.length}`,
+      note: `Файл ${chunk.path}: часть ${fragment.index + 1} из ${chunk.totalFragments ?? chunk.fragments.length}`,
     });
 
     /**
@@ -1123,35 +1202,17 @@ function whyNoOperations(draft: Draft, material: Material, stop: string): string
 async function verifyPatches(
   operations: Operation[],
   projectDir: string,
-  creates: Set<string> = new Set(),
+  originals: Map<string, string | null>,
 ): Promise<{ operations: Operation[]; problems: string[] }> {
   const problems: string[] = [];
   const kept: Operation[] = [];
-  const texts = new Map<string, string | undefined>();
+  const texts = new Map(originals);
   const root = resolve(projectDir);
 
   const outside = (path: string): boolean => {
     const rel = relative(root, resolve(root, path));
 
     return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-  };
-
-  const textOf = async (path: string): Promise<string | undefined> => {
-    if (texts.has(path)) return texts.get(path);
-
-    let text: string | undefined;
-
-    if (!outside(path)) {
-      try {
-        text = await readFile(resolve(root, path), 'utf8');
-      } catch {
-        text = undefined;
-      }
-    }
-
-    texts.set(path, text);
-
-    return text;
   };
 
   for (const operation of operations) {
@@ -1165,27 +1226,46 @@ async function verifyPatches(
       continue;
     }
 
+    const before = texts.get(operation.path);
+    if (before === undefined) {
+      problems.push(`${operation.path}: файл не прочитан или уже удалён — операция отброшена`);
+      continue;
+    }
+
     /** `write` создаёт или переписывает: правки дальше считаются по новому тексту. */
     if (operation.op === 'write') {
+      if (before !== originals.get(operation.path)) {
+        problems.push(
+          `${operation.path}: полная запись затронула бы ранее предложенную правку, требуется проверка.`,
+        );
+        continue;
+      }
+      const repeated = repeatedHook(operation.path, before ?? '', operation.content);
+      if (repeated) {
+        problems.push(
+          `${operation.path}: возможный повтор вызова ${repeated}. Проверьте шаг вручную, запись отброшена.`,
+        );
+        continue;
+      }
       texts.set(operation.path, operation.content);
       kept.push(operation);
       continue;
     }
 
     if (operation.op === 'delete') {
+      if (before === null || before !== originals.get(operation.path)) {
+        problems.push(
+          `${operation.path}: удаление конфликтует с другими правками, требуется проверка.`,
+        );
+        continue;
+      }
       texts.delete(operation.path);
       kept.push(operation);
       continue;
     }
 
-    const before = await textOf(operation.path);
-
-    if (before === undefined) {
-      problems.push(
-        creates.has(normalisePath(operation.path))
-          ? `${operation.path}: файла ещё нет — для нового файла нужна операция write`
-          : `${operation.path}: файл не читается — правка участком отброшена`,
-      );
+    if (before === null) {
+      problems.push(`${operation.path}: файла ещё нет — для нового файла нужна операция write`);
       continue;
     }
 
@@ -1205,6 +1285,14 @@ async function verifyPatches(
       continue;
     }
 
+    if (outcome.text === before) continue;
+    const repeated = repeatedHook(operation.path, before, outcome.text);
+    if (repeated) {
+      problems.push(
+        `${operation.path}: возможный повтор вызова ${repeated}. Проверьте шаг вручную, правка отброшена.`,
+      );
+      continue;
+    }
     texts.set(operation.path, outcome.text);
     kept.push(operation);
   }
@@ -1226,6 +1314,7 @@ async function loadSelectedSources(
   projectDir: string,
   source: CorpusSource,
   selection: FileSelection,
+  originals: Map<string, string | null>,
 ): Promise<{
   source: CorpusSource;
   missing: string[];
@@ -1248,7 +1337,13 @@ async function loadSelectedSources(
     if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
       missing.push(`${page.path}: путь выходит за пределы проекта`);
       unread.push({ path: page.path, source: 'unreadable' });
-      pages.push(page);
+      continue;
+    }
+    try {
+      await assertNoLinks(root, resolveInside(root, page.path));
+    } catch {
+      missing.push(`${page.path}: чтение по ссылке или служебному пути запрещено`);
+      unread.push({ path: page.path, source: 'unreadable' });
       continue;
     }
 
@@ -1256,7 +1351,15 @@ async function loadSelectedSources(
      * Потолок снят: планировщик режет крупный файл сам, а diff считается по
      * полному тексту. Обрезка здесь дала бы ложное «удалили весь хвост».
      */
-    const read = readSource(root, page.path, new Map(), Number.MAX_SAFE_INTEGER);
+    // Исследователь уже прочитал файл. Используем именно его снимок, чтобы
+    // выводы, отправленный текст и отпечаток относились к одной версии.
+    const read =
+      source.research &&
+      page.raw !== undefined &&
+      page.rawMode !== 'fragment' &&
+      (page.rawState === 'ok' || page.rawState === 'empty')
+        ? { text: page.raw, status: page.rawState }
+        : readSource(root, page.path, new Map(), Number.MAX_SAFE_INTEGER);
 
     if (read.status === 'missing' || read.status === 'unreadable') {
       missing.push(
@@ -1265,10 +1368,10 @@ async function loadSelectedSources(
           : `${page.path}: файл не читается`,
       );
       unread.push({ path: page.path, source: read.status });
-      pages.push(page);
       continue;
     }
 
+    originals.set(page.path, read.text);
     pages.push({ ...page, raw: read.text, rawState: read.status });
   }
 
@@ -1334,6 +1437,7 @@ async function buildReport(
     const report = result.text.trim();
     if (report) return report;
   } catch (error) {
+    params.signal?.throwIfAborted();
     const reason = error instanceof Error ? error.message : String(error);
     return [
       '## Статус отчёта',
@@ -1364,6 +1468,19 @@ async function buildReport(
 }
 
 export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
+  const signal = params.signal;
+  signal?.throwIfAborted();
+  if (signal) {
+    params = {
+      ...params,
+      llm: controlledLlm(params.llm, {
+        signal,
+        async checkpoint() {
+          signal.throwIfAborted();
+        },
+      }),
+    };
+  }
   // Перечень — навигация, а не редактируемый исходник. Ограничиваем его отдельно,
   // чтобы размер репозитория не вытеснил задачу и фактические цели правки.
   params = {
@@ -1371,8 +1488,15 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
     inventory: truncate(params.inventory, Math.floor(contextCharsOf(params.config) * 0.1)),
   };
   const selection = await chooseFiles(params);
-  const loaded = await loadSelectedSources(params.projectDir, params.source, selection);
-  const material = renderMaterial(loaded.source, selection, budgetOf(params), params.config);
+  const originals = new Map<string, string | null>();
+  const loaded = await loadSelectedSources(params.projectDir, params.source, selection, originals);
+  const material = renderMaterial(
+    loaded.source,
+    selection,
+    budgetOf(params),
+    params.config,
+    params.mode === 'outline',
+  );
 
   /**
    * Материал дополняется повторами и не заменяется: файл, показанный целиком,
@@ -1444,12 +1568,17 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
    * пакете или рядом с файлом «для чтения» — посторонняя цель.
    */
   const scope: PlanScope = {
+    outline: params.mode === 'outline',
     known,
     allowed: new Set([...selection.edit, ...selection.create].map(normalisePath)),
     read: new Set(selection.read.map(normalisePath)),
     content: new Map(),
     projectDir: params.projectDir,
-    anchors: new Set(selection.edit.map(normalisePath)),
+    anchors: new Set(
+      [...selection.edit, ...(params.mode === 'outline' ? selection.create : [])].map(
+        normalisePath,
+      ),
+    ),
   };
 
   /**
@@ -1472,6 +1601,10 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
    */
   scope.promote = (path: string): void => {
     const report = reports.get(path);
+    if (!report && scope.content.get(path) === 'new') {
+      emitReports([fileReport({ path, content: 'new', editable: true })]);
+      return;
+    }
     if (!report) return;
 
     emitReports([{ ...report, editable: true, status: statusOf(report.content, true) }]);
@@ -1494,12 +1627,14 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
       params.projectDir,
       loaded.source,
       additional,
+      originals,
     );
     const additionalMaterial = renderMaterial(
       loadedAdditional.source,
       additional,
-      budgetOf(params),
+      Math.max(0, budgetOf(params) - materialText(material).length),
       params.config,
+      scope.outline,
     );
 
     /**
@@ -1578,7 +1713,9 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
    * обрывается на последних файлах. Добор идёт после плана, поэтому весь
    * контекст уже собран, а каждый вызов возвращает один файл.
    */
-  await fillMissingCreates(params, draft, scope, missing, materialText(currentMaterial));
+  if (params.mode !== 'outline') {
+    await fillMissingCreates(params, draft, scope, missing, materialText(currentMaterial));
+  }
 
   /**
    * «Исходник не предоставлен» о файле, который передан целиком, — не мнение,
@@ -1615,8 +1752,21 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
    */
   const corpus = new Set(params.source.pages.map((page) => normalisePath(page.path)));
   const created = new Set([...known].filter((path) => !corpus.has(path)));
-  const verified = await verifyPatches(filled.operations, params.projectDir, created);
-  const finalInstructions: Instructions = { ...filled, operations: verified.operations };
+  for (const path of created) originals.set(path, null);
+  const verified = await verifyPatches(filled.operations, params.projectDir, originals);
+  const sources = [...originals].map(([path, text]) => ({
+    path,
+    sha256: text === null ? null : createHash('sha256').update(text, 'utf8').digest('hex'),
+  }));
+  const targets = new Set(
+    verified.operations.flatMap((op) => (op.op === 'install' ? [] : [op.path])),
+  );
+  const baseFiles = sources.filter(({ path }) => targets.has(path));
+  const finalInstructions: Instructions = {
+    ...filled,
+    operations: verified.operations,
+    ...(baseFiles.length ? { baseFiles } : {}),
+  };
 
   /**
    * Отказ возвращается отказом, а не пустым планом.
@@ -1630,7 +1780,7 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
     const reasons = [
       ...missing,
       ...verified.problems,
-      ...whyNoOperations(draft, material, first.stop),
+      ...(scope.outline ? [] : whyNoOperations(draft, material, first.stop)),
       ...draft.dropped.map((item) => `${item.where}: ${item.reason}`),
       ...draft.notes,
     ].filter(Boolean);
@@ -1642,7 +1792,7 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
      * а ломается обычно ближе к концу, там, где лежит правка. Путь печатается
      * в сообщении, чтобы его было видно сразу.
      */
-    const saved = await saveRawFailures(params, draft.raws);
+    const saved = params.mode === 'outline' ? [] : await saveRawFailures(params, draft.raws);
     const where = saved.length > 0 ? `. Сырые ответы: ${saved.join(', ')}` : '';
 
     throw new Error(
@@ -1652,31 +1802,57 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
     );
   }
 
-  params.emit?.({ type: 'stage', stage: 'diff', note: 'Считаю изменения по файлам' });
+  if (!scope.outline) {
+    params.emit?.({ type: 'stage', stage: 'diff', note: 'Считаю изменения по файлам' });
+  }
 
-  const diffs = diffsOf(params.projectDir, finalInstructions.operations);
+  const diffs = diffsOf(params.projectDir, finalInstructions.operations, originals);
   const finalMissing = [
     ...missing,
     ...verified.problems,
-    ...whyNoOperations(draft, material, first.stop),
+    ...(scope.outline ? draft.notes : whyNoOperations(draft, material, first.stop)),
     ...draft.dropped.map((item) => `${item.where}: ${item.reason}`),
   ];
-  const report = await buildReport(params, {
-    task: params.task,
-    source: materialText(currentMaterial),
-    instructions: finalInstructions,
-    diffs,
-    files: [...reports.values()],
-    missing: finalMissing,
-    checks: verified.problems,
-  });
+  const report =
+    params.mode === 'outline'
+      ? finalInstructions.summary
+      : await buildReport(params, {
+          task: params.task,
+          source: materialText(currentMaterial),
+          instructions: finalInstructions,
+          diffs,
+          files: [...reports.values()],
+          missing: finalMissing,
+          checks: verified.problems,
+        });
 
+  // При изменении файла за время подготовки нельзя подменить исходный снимок при
+  // построении diff или подписать новую версию. Повторную проверку делает apply.
+  for (const { path, sha256 } of sources) {
+    signal?.throwIfAborted();
+    if (!targets.has(path) && params.mode !== 'outline') continue;
+    const absolute = resolveInside(params.projectDir, path);
+    await assertNoLinks(params.projectDir, absolute);
+    try {
+      const current = await readFile(absolute, { signal });
+      if (sha256 !== null && createHash('sha256').update(current).digest('hex') === sha256)
+        continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (sha256 === null) continue;
+    }
+    throw new Error(
+      `${path}: файл изменился во время планирования или уже существует. Повторите планирование.`,
+    );
+  }
+  signal?.throwIfAborted();
   return {
     instructions: finalInstructions,
+    sources,
     diffs,
     report,
     missing: finalMissing,
-    truncated: material.chunked.map((item) => item.path),
+    truncated: currentMaterial.chunked.map((item) => item.path),
     files: [...reports.values()],
   };
 }

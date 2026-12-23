@@ -36,8 +36,20 @@ export const focusRequestSchema = z.object({
 });
 
 /** Запрос на составление плана правок. */
-export const planRequestSchema = z.object({
-  task: z.string().min(1).max(128000),
-});
+const task = z.string().trim().min(1).max(128000);
+export const planRequestSchema = z.union([
+  z.object({
+    task,
+    mode: z.literal('instructions').optional(),
+    context: z.string().max(12000).optional(),
+  }),
+  z.object({
+    task,
+    mode: z.literal('outline'),
+    context: z.string().max(12000).optional(),
+    workspace: z.string().min(1).max(4096),
+    generation: z.string().min(1).max(512),
+  }),
+]);
 
 export type PlanRequest = z.infer<typeof planRequestSchema>;

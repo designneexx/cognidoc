@@ -7,6 +7,7 @@ import { parseDocumentation } from '../corpus/load';
 import { resolveSourceRoot } from '../corpus/root';
 import type { DocIndex } from '../index-store';
 import { getOrResearchNode } from '../index-store/nodeResearch';
+import { createDeepNodeDocuments } from './nodeDeep';
 
 export type NodeRequest = { nodeId: string; generatedAt: string };
 type Step = { type: 'stage'; stage: string; note: string; step: number; total: number };
@@ -63,26 +64,59 @@ function projectSnapshot(index: DocIndex, projectDir: string) {
   };
 }
 
-/** В отличие от чата исследование принадлежит узлу. Переподключение получает
+function nodeProject(index: DocIndex, projectDir: string, provided?: CoreSettings) {
+  const namespace = randomUUID();
+  const snapshot = projectSnapshot(index, projectDir);
+
+  async function open(generatedAt: string, signal?: AbortSignal) {
+    const doc = await snapshot();
+    signal?.throwIfAborted();
+    if (doc.generatedAt !== generatedAt)
+      throw new Error('Граф проекта изменился. Обновите документацию и выберите узел заново.');
+    async function validate(focus: { current(): Promise<boolean> }) {
+      const current = await snapshot();
+      if (
+        current.generationId !== doc.generationId ||
+        current.digest !== doc.digest ||
+        !(await focus.current())
+      )
+        throw new Error(
+          'Во время исследования изменились исходники или граф. Обновите данные и повторите выбор.',
+        );
+    }
+    return { doc, validate };
+  }
+
+  async function configure() {
+    const settings =
+      provided ?? (await loadProjectConfig({ start: projectDir })).settings.core ?? {};
+    const transport = settings.customLlm ?? settings.llm;
+    const providerKey = transport?.nodeResearchKey;
+    return {
+      settings,
+      identity: transport
+        ? (typeof providerKey === 'string' && providerKey.trim()) || namespace
+        : '',
+    };
+  }
+  return { index, open, configure };
+}
+
+export type NodeProject = ReturnType<typeof nodeProject>;
+
+/** Обычное исследование принадлежит узлу. Переподключение получает
  * уже пройденные шаги, а уход со страницы не отменяет запись для других читателей. */
 export function createNodeDocuments(index: DocIndex, projectDir: string, provided?: CoreSettings) {
   const active = new Map<string, Flight>();
-  const namespace = randomUUID();
-  const snapshot = projectSnapshot(index, projectDir);
-  return async function documentNode(
+  const project = nodeProject(index, projectDir, provided);
+  async function documentNode(
     { nodeId, generatedAt }: NodeRequest,
     send: Send,
     disconnected?: AbortSignal,
   ): Promise<void> {
     send(status('start', 'Проверяю актуальность графа проекта.', 1));
-    const doc = await snapshot();
-    disconnected?.throwIfAborted();
-    if (doc.generatedAt !== generatedAt)
-      throw new Error('Граф проекта изменился. Обновите документацию и выберите узел заново.');
-    const settings =
-      provided ?? (await loadProjectConfig({ start: projectDir })).settings.core ?? {};
-    const transport = settings.customLlm ?? settings.llm;
-    const providerKey = transport?.nodeResearchKey;
+    const { doc, validate } = await project.open(generatedAt, disconnected);
+    const { settings, identity } = await project.configure();
     send(status('sources', 'Сверяю исходники узла, его потребителей, зависимостей и тестов.', 2));
     const focus = await prepareNodeFocus({
       rootDir: doc.rootDir,
@@ -101,22 +135,11 @@ export function createNodeDocuments(index: DocIndex, projectDir: string, provide
           doc.generationId,
           nodeId,
           focus.fingerprint,
-          transport ? (typeof providerKey === 'string' && providerKey.trim()) || namespace : '',
+          identity,
         ]),
       )
       .digest('hex');
     const key = { projectId: index.config.projectId, nodeId, fingerprint };
-    const validate = async () => {
-      const current = await snapshot();
-      if (
-        current.generationId !== doc.generationId ||
-        current.digest !== doc.digest ||
-        !(await focus.current())
-      )
-        throw new Error(
-          'Во время исследования изменились исходники или граф. Обновите данные и повторите выбор.',
-        );
-    };
     let flight = active.get(fingerprint);
     if (!flight) {
       const history: Step[] = [];
@@ -137,12 +160,13 @@ export function createNodeDocuments(index: DocIndex, projectDir: string, provide
                 3,
               ),
             );
-            const { node, context, limits } = focus.materialize();
+            const { node, context, limits, contract } = focus.materialize();
             const signal = AbortSignal.timeout(30 * 60_000);
             const article = await abortable(
               researchNode({
                 node,
                 context,
+                contract,
                 settings,
                 signal,
                 progress: (stage, note, step) => emit(status(stage, note, step + 3)),
@@ -150,7 +174,7 @@ export function createNodeDocuments(index: DocIndex, projectDir: string, provide
               signal,
             );
             emit(status('saving', 'Проверяю версию исходников перед записью в PostgreSQL.', 10));
-            await validate();
+            await validate(focus);
             const bounds = [...limits];
             const selected = doc.nodeGraph.nodes.find((n) => n.id === nodeId);
             if (
@@ -181,11 +205,12 @@ export function createNodeDocuments(index: DocIndex, projectDir: string, provide
     flight.listeners.add(send);
     try {
       const answer = await abortable(flight.result, disconnected);
-      if (answer.cached) await validate();
+      if (answer.cached) await validate(focus);
       disconnected?.throwIfAborted();
       send({ type: 'done', nodeId, ...answer });
     } finally {
       flight.listeners.delete(send);
     }
-  };
+  }
+  return Object.assign(documentNode, createDeepNodeDocuments(project));
 }

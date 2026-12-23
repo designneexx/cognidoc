@@ -70,6 +70,7 @@ export type AttemptParams = {
   system: string;
   content: string;
   maxTokens: number;
+  stepsOnly?: boolean;
   /** Куда отдавать шаги и сводку по мере написания. */
   onStep?: (step: PlanStep) => void;
   onSummary?: (text: string) => void;
@@ -120,7 +121,7 @@ export async function attempt(params: AttemptParams): Promise<Attempt> {
    * оборваться — тогда `JSON.parse` упадёт, а люди уже читают показанные шаги.
    * Терять их из-за этого нельзя.
    */
-  const parsed = parseLenientOrEmpty(result.text);
+  const parsed = parseLenientOrEmpty(result.text, params.stepsOnly);
 
   /**
    * Текст сохраняется и тогда, когда разбор прошёл, но плана не получилось.
@@ -159,7 +160,10 @@ export async function attempt(params: AttemptParams): Promise<Attempt> {
  * Починку пунктуации делает `parseLenientJson`: `"title:` без кавычки —
  * не повод платить за повтор, если смысл ответа сохранён.
  */
-function parseLenientOrEmpty(raw: string): ReturnType<typeof parseInstructionsLenient> & {
+function parseLenientOrEmpty(
+  raw: string,
+  stepsOnly = false,
+): ReturnType<typeof parseInstructionsLenient> & {
   problem?: string;
   issue?: ParseIssue;
   repaired: string[];
@@ -177,6 +181,13 @@ function parseLenientOrEmpty(raw: string): ReturnType<typeof parseInstructionsLe
     };
   }
 
+  // Отпечатки добавляет buildPlan по прочитанным файлам. Ответ модели не
+  // является источником этих данных даже при внешне корректном формате.
+  if (lenient.value && typeof lenient.value === 'object') {
+    Reflect.deleteProperty(lenient.value, 'baseFiles');
+    // В агентном режиме даже сломанная операция не повод повторять запрос.
+    if (stepsOnly) Reflect.deleteProperty(lenient.value, 'operations');
+  }
   return {
     ...parseInstructionsLenient(lenient.value),
     repaired: lenient.repaired,
@@ -184,13 +195,32 @@ function parseLenientOrEmpty(raw: string): ReturnType<typeof parseInstructionsLe
   };
 }
 
-/** Шаги из потока дополняют разбор: порядок — по номеру, дубли отброшены. */
+/** Модель иногда нумерует несколько разных шагов единицей. */
+export function stepKey(step: PlanStep): string {
+  const code = step.code.trim();
+  const label = step.entity.trim();
+  const declared =
+    /^(?:export\s+)?(?:const|let|var|class|function|interface|type|enum)\s+([\w$]+)/u.exec(
+      code,
+    )?.[1];
+  const entity =
+    declared && (!label || label.split(/[^\w$]+/u).includes(declared)) ? declared : label;
+  // В ответах по фрагментам модель меняет заголовок и угадывает разные
+  // номера строк для одной и той же вставки. Совпадения «return 0» мало.
+  if (entity && code.length > entity.length && code.includes(entity)) {
+    return JSON.stringify([step.file, entity, code]);
+  }
+  return JSON.stringify([step.file, entity, step.place, step.title, step.action, code]);
+}
+
+/** Номер задаёт порядок, но не определяет, одинаковы ли шаги. */
 function mergeSteps(parsed: PlanStep[], streamed: PlanStep[]): PlanStep[] {
-  const byOrder = new Map<number, PlanStep>();
+  const unique = new Map<string, PlanStep>();
 
   for (const step of [...parsed, ...streamed]) {
-    if (!byOrder.has(step.order)) byOrder.set(step.order, step);
+    const key = stepKey(step);
+    if (!unique.has(key)) unique.set(key, step);
   }
 
-  return [...byOrder.values()].sort((left, right) => left.order - right.order);
+  return [...unique.values()].sort((left, right) => left.order - right.order);
 }

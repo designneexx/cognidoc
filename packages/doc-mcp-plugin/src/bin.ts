@@ -1,8 +1,10 @@
+#!/usr/bin/env node
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { loadConfig } from './config';
 import { createIndexProvider } from './docs/index-provider';
 import { createIndexCache } from './docs/load';
 import { log } from './logger';
+import { createRagBridge } from './mcp/ragBridge';
 import { createServer } from './server';
 
 /**
@@ -18,16 +20,27 @@ import { createServer } from './server';
  */
 async function main(): Promise<void> {
   const config = loadConfig();
-  const provider = createIndexProvider(config.projectDir);
+  const bridge = config.ragUrl ? createRagBridge(config.projectDir, config.ragUrl) : undefined;
+  const provider = bridge ?? (await createIndexProvider(config.projectDir));
   const getIndex = createIndexCache(provider.documents, config.cacheTtlMs);
 
   log.info(`корень проекта: ${config.projectDir}`);
-  log.info('документация: PostgreSQL, активное поколение; поиск по смыслу с откатом на слова');
+  log.info(
+    bridge
+      ? 'документация и планирование через локальный RAG'
+      : 'документация: PostgreSQL, активное поколение',
+  );
 
-  const server = createServer(getIndex, config, provider.semantic);
+  const server = createServer(
+    getIndex,
+    config,
+    'semantic' in provider ? provider.semantic : undefined,
+    bridge,
+  );
   const transport = new StdioServerTransport();
 
   const shutdown = async (reason: string): Promise<void> => {
+    await server.close();
     log.info(`завершение: ${reason}`);
     try {
       await provider.close();

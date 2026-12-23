@@ -1,6 +1,9 @@
 // Расширения обязательны: в опубликованных декларациях путь без `.js`
 // не разрешится у потребителя с `moduleResolution: NodeNext`.
+export { combineAbortSignals } from './abort.js';
 export type { CachedResponse, ResponseCache } from './cache.js';
+export { estimateCodeLines } from './code-lines.js';
+export type { DeepNodeItem, DeepNodePlan, DeepNodeEvent } from './deep-node.js';
 export {
   contextInputTokens,
   contextReserveTokens,

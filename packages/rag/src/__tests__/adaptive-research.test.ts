@@ -102,6 +102,36 @@ afterEach(async () => {
 });
 
 describe('adaptive file research', () => {
+  it('передаёт собственный объём файла при чтении, обновлении описания и выдаче из кеша', async () => {
+    const text = ['function add(n) {', '  // шаг', '  n++;', '', '  return n;', '}', ''].join(
+      '\r\n',
+    );
+    const f = await fixture({ 'add.ts': text });
+    for (const stage of ['source', 'cache']) {
+      f.events.length = 0;
+      const model = llm([
+        { read: ['add.ts'] },
+        {
+          enough: true,
+          fileDescriptions: [{ path: 'add.ts', description: 'Увеличивает число на единицу.' }],
+        },
+      ]);
+      await f.run(model);
+      expect(f.events.find((event) => event.type === 'reading')?.source).toEqual({
+        state: 'ok',
+        chars: text.length,
+        codeLines: 2,
+      });
+      const updates = f.events.filter((event) => event.type === 'research-file');
+      expect(updates.map((event) => [event.stage, event.codeLines])).toEqual([
+        [stage, 2],
+        [stage, 2],
+      ]);
+      expect(model.prompts.join('\n')).not.toContain('codeLines');
+    }
+    expect(core.analyse).not.toHaveBeenCalled();
+  });
+
   it('получает описания из текущего шага, включая enough, без повторного чтения и анализа', async () => {
     const f = await fixture({ 'a.ts': 'export const a = 1;', 'b.ts': 'export const b = 2;' });
     const description =

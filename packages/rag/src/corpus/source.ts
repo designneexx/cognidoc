@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { estimateCodeLines } from '@cognidoc/contracts';
 import { join } from 'pathe';
-import type { SourceStatus } from './types';
+import type { CorpusPage, SourceStatus } from './types';
 
 /**
  * Чтение исходника с исходом, а не только с текстом.
@@ -22,6 +23,32 @@ export type SourceRead = {
 };
 
 export type SourceCache = Map<string, SourceRead>;
+
+/** Размер отрывка и описания страницы ничего не говорит о длине исходника. */
+export function readingSource(page: CorpusPage) {
+  const state = page.rawState ?? 'ok';
+  const raw = page.raw;
+  const codeLines =
+    page.codeLines ??
+    (state === 'empty'
+      ? 0
+      : state === 'ok' && page.rawMode !== 'fragment' && raw !== undefined
+        ? estimateCodeLines(raw, page.path)
+        : undefined);
+  return { state, chars: raw?.length ?? 0, codeLines };
+}
+
+/** Сохраняем объём оригинала до замены raw срезом. Getter исходника вызывается один раз. */
+export function sourceFragment(page: CorpusPage, raw: string): CorpusPage {
+  const original = { ...page };
+  return {
+    ...original,
+    codeLines: readingSource(original).codeLines,
+    raw,
+    rawState: 'ok',
+    rawMode: 'fragment',
+  };
+}
 
 /** Читает исходник один раз на путь и запоминает не только текст, но и исход чтения. */
 export function readSource(

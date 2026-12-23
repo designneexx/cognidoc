@@ -38,6 +38,8 @@ describe('assertSafePackageName', () => {
   it('пропускает обычные имена', () => {
     expect(() => assertSafePackageName('zod')).not.toThrow();
     expect(() => assertSafePackageName('@scope/pkg')).not.toThrow();
+    expect(() => assertSafePackageName('@scope/pkg@^1.2.3')).not.toThrow();
+    expect(() => assertSafePackageName('typescript@next')).not.toThrow();
   });
 
   it('не принимает флаг вместо имени', () => {
@@ -48,4 +50,11 @@ describe('assertSafePackageName', () => {
     expect(() => assertSafePackageName('a; rm -rf /')).toThrow(UnsafePathError);
     expect(() => assertSafePackageName('../local-tarball')).toThrow(UnsafePathError);
   });
+
+  it.each(['', 'npm@', 'a\nb', 'a%b', 'pkg"other', 'pkg@https://example.org'])(
+    'отклоняет аргумент %j вне формата npm-имени',
+    (name) => {
+      expect(() => assertSafePackageName(name)).toThrow(UnsafePathError);
+    },
+  );
 });

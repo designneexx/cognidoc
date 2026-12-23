@@ -22,6 +22,7 @@ export type ResearchFinding = {
 
 export type ResearchFile = {
   path: string;
+  codeLines?: number;
   round: number;
   stage: 'source' | 'documentation' | 'cache';
   description: string;
@@ -127,7 +128,11 @@ export type ChatEvent =
       path: string;
       chars: number;
       truncated: boolean;
-      source: { state: 'ok' | 'empty' | 'missing' | 'unreadable' | 'capped'; chars: number };
+      source: {
+        state: 'ok' | 'empty' | 'missing' | 'unreadable' | 'capped';
+        chars: number;
+        codeLines?: number;
+      };
     }
   | { type: 'missing'; round: number; items: MissingItem[] }
   | {

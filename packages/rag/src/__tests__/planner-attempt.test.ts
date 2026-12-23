@@ -41,6 +41,12 @@ function config(overrides: Partial<RagConfig> = {}): RagConfig {
 }
 
 describe('потолок ответа и окно модели', () => {
+  it('при окне 32K ограничивает ответ даже на коротком запросе', () => {
+    const large = config({ contextTokens: 32_768, outputCharBudget: 120_000 });
+    expect(maxTokensOf(large, 'задача')).toBe(16_384);
+    expect(maxTokensOf({ ...large, planMaxOutputTokens: 4096 }, 'задача')).toBe(4096);
+  });
+
   it('не просит больше, чем осталось в окне после материала', () => {
     // Русская последовательность плотнее прежней оценки по символам.
     const tokens = maxTokensOf(config({ contextTokens: 8192 }), 'м'.repeat(20_000));
@@ -61,6 +67,33 @@ describe('потолок ответа и окно модели', () => {
 });
 
 describe('разбор ответа при сбое', () => {
+  it('сохраняет разные шаги с одним номером и не дублирует их из потока', async () => {
+    const step = { order: 1, title: 'Виджет', file: 'src/ui.ts', action: 'Смена цвета' };
+    const text = JSON.stringify({
+      steps: [step, { ...step, action: 'Смена размера' }, { ...step, order: 3 }],
+      operations: [{ op: 'patch' }],
+    });
+    const result = await attempt({ ...params, llm: llmOf(text), stepsOnly: true });
+    expect(result.instructions.steps.map((item) => item.action)).toEqual([
+      'Смена цвета',
+      'Смена размера',
+    ]);
+    expect(result.instructions.operations).toEqual([]);
+    expect(result.dropped).toEqual([]);
+  });
+
+  it('игнорирует подставленные моделью отпечатки и сохраняет сам план', async () => {
+    for (const sha256 of ['ошибка', '0'.repeat(64)]) {
+      const text = JSON.stringify({
+        baseFiles: [{ path: 'src/a.ts', sha256 }],
+        steps: [{ order: 1, file: 'src/a.ts', title: 'шаг', action: 'правлю' }],
+      });
+      const { instructions } = await attempt({ ...params, llm: llmOf(text) });
+      expect(instructions.baseFiles).toBeUndefined();
+      expect(instructions.steps).toHaveLength(1);
+    }
+  });
+
   it('сохраняет шаги, показанные из потока, когда JSON оборван', async () => {
     /**
      * Обрыв по пределу вывода — обычный случай на слабой модели. Шаги,

@@ -187,11 +187,102 @@ describe('адресный контекст визуализации', () => {
     expect(next.context).toContain('Гипотеза снимка, перепроверить');
   });
 
+  it('сохраняет параметры, void и поля объекта при конкуренции за места с вызовами', async () => {
+    const input = await publication(
+      {
+        'facts.ts':
+          'type Binding = { local: string; original: string };\nexport type TreeFacts = { bindings: Binding[]; exports: string[]; comments?: string[]; };',
+        'index.ts': "export { TreeFacts } from './facts';",
+        'types.ts': 'export type SyntaxNode = { startIndex: number; type: string };',
+        'adapters.ts': [
+          "import type { TreeFacts as Facts } from './index';",
+          "import type { SyntaxNode } from './types';",
+          ...Array.from({ length: 7 }, (_, i) => 'function fn' + i + '() { return 0; }'),
+          'function jsModule(',
+          '  node: SyntaxNode,',
+          '  specifier: string | undefined,',
+          '  facts: Facts,',
+          '): void {',
+          '  if (!specifier) return;',
+          '  fn0(); fn1(); fn2(); fn3(); fn4(); fn5(); fn6();',
+          '  facts.bindings.push({local: node.type, original: specifier});',
+          '}',
+        ].join('\n'),
+        'decoy.ts': 'export type Facts = { unrelatedType: true };',
+      },
+      'jsModule',
+    );
+    const prepared = await prepareNodeFocus(input);
+    const { context, contract } = prepared.materialize();
+    expect(contract?.parameters).toEqual([
+      'node: SyntaxNode',
+      'specifier: string | undefined',
+      'facts: Facts',
+    ]);
+    expect(contract?.signature).toContain('): void');
+    expect(contract?.result).toBe('void');
+    expect(context).toContain('Связанный тип TreeFacts (в коде Facts)');
+    expect(context).toContain('comments?: string[]');
+    expect(context).toContain('type Binding = { local: string; original: string };');
+    expect(context).toContain('startIndex: number');
+    expect(context).not.toContain('unrelatedType');
+    expect(context).toContain('if (!specifier) return;');
+    expect(context.length).toBeLessThanOrEqual(24000);
+    writeFileSync(
+      join(input.rootDir, 'facts.ts'),
+      'export type TreeFacts = { bindings: string[] };',
+    );
+    expect(await prepared.current()).toBe(false);
+    expect((await prepareNodeFocus(input)).materialize().context).not.toContain(
+      'comments?: string[]',
+    );
+  });
+
+  it('разбирает возврат стрелочной функции и не путает указанные типы с одноимёнными', async () => {
+    const input = await publication(
+      {
+        'types.ts': 'export type TreeFacts = { fields: string[] };',
+        'app.ts':
+          "import type {TreeFacts} from './types';\nexport const treeFacts = (text: string): TreeFacts => ({fields: [text]});",
+      },
+      'treeFacts',
+    );
+    const { contract, context } = (await prepareNodeFocus(input)).materialize();
+    expect(contract?.result).toBe('TreeFacts');
+    expect(contract?.parameters).toEqual(['text: string']);
+    expect(context).toContain('fields: string[]');
+  });
+
+  it('сохраняет аннотацию Python и значение параметра по умолчанию', async () => {
+    const input = await publication(
+      { 'app.py': 'def price(n: int = 0) -> int:\n    return n * 2\n' },
+      'price',
+    );
+    const { contract } = (await prepareNodeFocus(input)).materialize();
+    expect(contract).toMatchObject({ parameters: ['n: int = 0'], result: 'int' });
+  });
+
+  it('различает корень дерева и функцию, занимающую файл целиком', async () => {
+    const input = await publication(
+      { 'app.ts': 'export function cost(n: number): number { return n * 2; }' },
+      'cost',
+    );
+    const { contract } = (await prepareNodeFocus(input)).materialize();
+    expect(contract).toMatchObject({
+      signature: 'export function cost(n: number): number',
+      parameters: ['n: number'],
+      result: 'number',
+    });
+  });
+
   it('использует и адаптеры других языков', async () => {
     const input = await publication(
       { 'totals.py': 'def subtotal(items):\n    return sum(items)\n' },
       'subtotal',
     );
-    expect((await prepareNodeFocus(input)).materialize().context).toContain('return sum(items)');
+    const { context, contract } = (await prepareNodeFocus(input)).materialize();
+    expect(context).toContain('return sum(items)');
+    expect(contract?.parameters).toEqual(['items']);
+    expect(contract?.result).toBeUndefined();
   });
 });

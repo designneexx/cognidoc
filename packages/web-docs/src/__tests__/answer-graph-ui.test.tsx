@@ -34,6 +34,62 @@ const graph: AnswerResearchGraph = {
 };
 
 describe('3D граф конкретного ответа', () => {
+  it('считает общие зависимости один раз и не суммирует порядок чтения, потребителей и непрочитанные файлы', () => {
+    const ids = ['sourceCode', 'otherFunc', 'childFunction', 'deepFunc', 'caller'];
+    const nodes = ids.map((id, index) => ({
+      ...graph.nodes[0]!,
+      id,
+      path: id + '.ts',
+      order: index + 1,
+      codeLines: [3, 1, 2, 2, 100][index],
+    }));
+    const edges: AnswerResearchGraph['edges'] = [
+      { source: 'sourceCode', target: 'otherFunc', kind: 'dependency' },
+      { source: 'sourceCode', target: 'childFunction', kind: 'dependency' },
+      { source: 'childFunction', target: 'otherFunc', kind: 'dependency' },
+      { source: 'childFunction', target: 'deepFunc', kind: 'dependency' },
+      { source: 'deepFunc', target: 'unread', kind: 'dependency' },
+      { source: 'caller', target: 'sourceCode', kind: 'dependency' },
+      { source: 'deepFunc', target: 'caller', kind: 'sequence' },
+    ];
+    const initial = answerSceneData({ nodes: nodes.slice(0, 2), edges });
+    const result = answerSceneData(
+      { nodes, edges },
+      new Map([
+        ['unread.ts', 1000],
+        ['sourceCode.ts', 2000],
+      ]),
+    );
+    expect(initial.nodes[0]?.lines).toBe(4);
+    expect(result.nodes.map((n) => n.lines)).toEqual([8, 1, 5, 2, 108]);
+    expect(result.nodes[0]!.size).toBeGreaterThan(result.nodes[2]!.size);
+    expect(result.nodes[0]!.color).not.toBe(result.nodes[1]!.color);
+    expect(result.nodes[4]!.color).toBe('#e34b4b');
+    const label = answerNodeLabel(result.nodes[0]!);
+    expect(label).toContain('Строк с зависимостями ≈ 8 · своих 3');
+  });
+
+  it('использует данные документации для старого чата и различает пустой файл и отсутствие измерений', () => {
+    const old = answerSceneData(
+      graph,
+      new Map([
+        ['entry.ts', 11],
+        ['handler.ts', 2],
+      ]),
+    );
+    expect(old.nodes.map((n) => n.lines)).toEqual([11, 13]);
+    const missing = answerSceneData(graph);
+    expect(answerNodeLabel(missing.nodes[0]!)).toContain('Объём кода неизвестен');
+    expect(missing.nodes.every((n) => Number.isFinite(n.size))).toBe(true);
+    const partial = answerSceneData(graph, new Map([['entry.ts', 11]]));
+    expect(answerNodeLabel(partial.nodes[1]!)).toContain('Строк в зависимостях ≈ 11');
+    const empty = answerSceneData(
+      { nodes: [{ ...graph.nodes[0]!, codeLines: 0 }], edges: [] },
+      new Map([['entry.ts', 11]]),
+    );
+    expect(answerNodeLabel(empty.nodes[0]!)).toContain('Строк с зависимостями ≈ 0 · своих 0');
+  });
+
   it('сохраняет порядок и неподвижные позиции при добавлении файлов', () => {
     const first = answerSceneData({ nodes: [graph.nodes[0]!], edges: [] });
     const next = answerSceneData(graph);
@@ -73,6 +129,7 @@ describe('3D граф конкретного ответа', () => {
       </MemoryRouter>,
     );
     expect(html).toContain('3D граф ответа');
+    expect(html).toContain('Строки с зависимостями');
     expect(html).toContain('entry.ts');
     expect(html).toContain('handler.ts');
     expect(html).not.toContain('unread.ts');

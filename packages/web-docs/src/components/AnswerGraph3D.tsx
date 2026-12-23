@@ -67,7 +67,13 @@ export function AnswerGraph3D({
           </p>
           <div className="answer-graph__legend">
             <span>→ Порядок чтения</span>
-            <span>→ Связи файлов</span>
+            <span>→ Зависимости файлов</span>
+            <span
+              className="visualization__volume"
+              title="Размер и цвет учитывают код файла и всех его зависимостей в графе ответа. Каждый файл учитывается один раз. Порядок чтения на расчёт не влияет."
+            >
+              Строки с зависимостями
+            </span>
           </div>
           {mounted && graph && !unavailable && (
             <GraphBoundary onUnavailable={() => setUnavailable(true)}>

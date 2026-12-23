@@ -46,6 +46,8 @@ export type Exploration = {
   calls: number;
   chars: number;
   analysisEvidence: Map<string, Record<string, string>>;
+  /** Только в режиме узловой публикации. Маршруты относятся к этому вопросу. */
+  nodeAnalyses?: Map<string, string>;
   attempts: Set<string>;
   queries: Set<string>;
   findings: { text: string; sources: string[] }[];

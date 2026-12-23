@@ -7,24 +7,12 @@ import {
   type ResearchedNode,
 } from '../ask/nodeResearch';
 import { loadDocumentation, nodeTitle } from '../docs/doc';
+import { DeepNodePanel } from './DeepNodePanel';
 import { MarkdownView } from './MarkdownView';
+import { NodeResearchProgress } from './NodeResearchProgress';
 import { SourceLink } from './SourceLink';
 
 type Props = { node: AtomicNode; generatedAt: string; onBack: () => void };
-
-function Elapsed() {
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    const started = Date.now();
-    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  return (
-    <span>
-      Прошло {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
-    </span>
-  );
-}
 
 export function NodeResearchPanel({ node, generatedAt, onBack }: Props) {
   const [retry, setRetry] = useState(0);
@@ -90,56 +78,34 @@ export function NodeResearchPanel({ node, generatedAt, onBack }: Props) {
       <SourceLink className="visualization__source" path={node.relPath} line={node.fromLine}>
         {node.relPath} · строки графа {node.fromLine}–{node.toLine}
       </SourceLink>
-      <div className="visualization__status">
-        <strong role="status">{summary}</strong>
-        {pending && <Elapsed key={retry} />}
-      </div>
-      {pending && (
-        <progress
-          aria-label="Ход исследования"
-          max={current?.total}
-          value={current ? Math.max(0, current.step - 1) : undefined}
-        />
-      )}
-      {error && (
-        <div role="alert">
-          <p>{error}</p>
-          <button
-            type="button"
-            onClick={() => {
-              setHistory([]);
-              setError('');
-              setReconnecting(false);
-              setRetry((value) => value + 1);
-            }}
-          >
-            Повторить
-          </button>{' '}
-          <button type="button" onClick={() => void loadDocumentation(true)}>
-            Обновить граф
-          </button>
-        </div>
-      )}
-      {history.length > 0 && (
-        <details
-          className="visualization__trace"
-          key={pending ? 'work' : 'complete'}
-          open={pending || !!error}
-        >
-          <summary>
-            Ход исследования {pending && current && `· этап ${current.step} из ${current.total}`}
-          </summary>
-          <ol>
-            {history.map(({ note }, index) => (
-              <li key={index}>{note}</li>
-            ))}
-          </ol>
-        </details>
-      )}
+      <NodeResearchProgress summary={summary} pending={pending} history={history} failed={!!error}>
+        {error && (
+          <div role="alert">
+            <p>{error}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setHistory([]);
+                setError('');
+                setReconnecting(false);
+                setRetry((value) => value + 1);
+              }}
+            >
+              Повторить
+            </button>{' '}
+            <button type="button" onClick={() => void loadDocumentation(true)}>
+              Обновить граф
+            </button>
+          </div>
+        )}
+      </NodeResearchProgress>
       {result && (
-        <div className="visualization__markdown">
-          <MarkdownView markdown={result.markdown} />
-        </div>
+        <>
+          <div className="visualization__markdown">
+            <MarkdownView markdown={result.markdown} />
+          </div>
+          <DeepNodePanel nodeId={node.id} generatedAt={generatedAt} />
+        </>
       )}
     </article>
   );

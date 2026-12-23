@@ -89,6 +89,27 @@ describe('загрузка форматов', () => {
     expect(settings.rag?.maxPages).toBe(3);
   });
 
+  it('при сборке .mts сохраняет пакеты проекта и путь к соседнему файлу', () => {
+    const { dir, cleanup } = projectWith({
+      'node_modules/example/package.json': JSON.stringify({ exports: { import: './index.mjs' } }),
+      'node_modules/example/index.mjs': 'export const pages = 4;',
+      'count.txt': '2',
+      'cognidoc.config.mts': [
+        'import { pages } from "example";',
+        'import { readFileSync } from "node:fs";',
+        // enum заставляет Node со strip-only пройти через сборку esbuild.
+        'enum Extra { size = 1 }',
+        'const extra = Number(readFileSync(new URL("./count.txt", import.meta.url)));',
+        'export default { rag: { maxPages: pages + extra + Extra.size } };',
+      ].join('\n'),
+    });
+    try {
+      expect(loadInNode(dir)).toMatchObject({ ok: true, settings: { rag: { maxPages: 7 } } });
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
   it('собирает .cts как CommonJS', () => {
     /**
      * `export =` — синтаксис, которого нет в strip-only режиме Node, поэтому
@@ -96,7 +117,12 @@ describe('загрузка форматов', () => {
      * подменяет `import()` и собственный загрузчик не задействовал бы.
      */
     const { dir, cleanup } = projectWith({
-      'cognidoc.config.cts': 'export = { core: { maxRetries: 5 } };',
+      'node_modules/example/package.json': JSON.stringify({ exports: { require: './index.cjs' } }),
+      'node_modules/example/index.cjs': 'exports.retries = 5;',
+      'cognidoc.config.cts': [
+        'import { retries } from "example";',
+        'export = { core: { maxRetries: retries } };',
+      ].join('\n'),
     });
 
     try {

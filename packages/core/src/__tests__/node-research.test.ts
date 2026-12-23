@@ -108,6 +108,80 @@ describe('исследование одного узла для Визуализ
     expect(requests[5].text).toContain(responses.methodologist);
   }, 30000);
 
+  it('принимает другую разметку, сохраняя ограду последнего примера кода', async () => {
+    const answer =
+      '### Входы\nСписок позиций.\n### Результат\nСумма.\n\n```py\nreturn sum(items)\n```';
+    const { options, complete } = fixture((r) =>
+      r.role === 'writer' ? { text: answer } : undefined,
+    );
+    await expect(researchNode(options)).resolves.toBe(answer);
+    expect(complete).toHaveBeenCalledTimes(6);
+  });
+
+  it('исправляет только статью, сообщает номер попытки и не теряет факты и контракт', async () => {
+    let attempt = 0;
+    const { options, complete, progress } = fixture((r) => {
+      if (r.role !== 'writer') return;
+      const answers = [
+        'Короткая карточка.',
+        '## Ход работы\nСумма.\n## Результат\n',
+        '```markdown\r\n' + document + '\r\n```',
+      ];
+      return { text: answers[attempt++] };
+    });
+    const signature = 'def subtotal(items):';
+    const result = await researchNode({
+      ...options,
+      contract: { signature, parameters: ['items'], toLine: 7 },
+      settings: { ...options.settings, maxRetries: 3 },
+    });
+    expect(result).toContain(signature);
+    expect(result).toContain('## Назначение');
+    expect(result).not.toContain('Короткая карточка');
+    expect(complete.mock.calls.map(([r]) => r.role)).toEqual([...roles, 'writer', 'writer']);
+    const calls = complete.mock.calls.map(([r]) => r);
+    for (const r of calls) expect(r.text).toContain('1. items');
+    for (const r of calls.slice(5)) {
+      expect(r.text).toContain(verdict.supported[0].statement);
+      expect(r.text).toContain(responses.methodologist);
+      expect(estimateContextMessagesTokens(r.messages)).toBeLessThanOrEqual(
+        contextInputTokens(32768),
+      );
+    }
+    expect(calls[6].text).toContain('минимум два');
+    expect(calls[7].text).toContain('пуст');
+    expect(calls[7].text).not.toContain('Короткая карточка');
+    expect(progress.mock.calls.at(-1)).toEqual(['writer', expect.stringContaining('3 из 3'), 6, 6]);
+  });
+
+  it('не дублирует приведённую автором сигнатуру и не трактует отсутствие типа как void', async () => {
+    const contract = { signature: 'def subtotal(items):', parameters: ['items'], toLine: 7 };
+    const answer = document + '\n\n```python\n' + contract.signature + '\n```';
+    const { options, complete } = fixture((r) =>
+      r.role === 'writer' ? { text: answer } : undefined,
+    );
+    await expect(researchNode({ ...options, contract })).resolves.toBe(answer);
+    expect(complete.mock.calls.at(-1)![0].text).not.toContain('Объявленный тип результата — void');
+  });
+
+  it('прерывает повтор при отмене и не публикует черновик', async () => {
+    const controller = new AbortController();
+    let attempt = 0;
+    const { options, complete } = fixture((r) => {
+      if (r.role !== 'writer') return;
+      if (++attempt === 2) controller.abort();
+      return { text: 'Не статья.' };
+    });
+    await expect(
+      researchNode({
+        ...options,
+        signal: controller.signal,
+        settings: { ...options.settings, maxRetries: 3 },
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(complete).toHaveBeenCalledTimes(7);
+  });
+
   it('вмещает сложный запрос в 32К, отмечает пропуски, повторяет неудачный XTXT Критика', async () => {
     let attempts = 0;
     const { options, complete, progress } = fixture((r) =>
@@ -149,7 +223,10 @@ describe('исследование одного узла для Визуализ
       'строки исходного кода',
     );
     expect(complete).not.toHaveBeenCalled();
-    await expect(researchNode(options)).rejects.toThrow('полный документ');
+    await expect(
+      researchNode({ ...options, settings: { ...options.settings, maxRetries: 2 } }),
+    ).rejects.toThrow(/полный документ.*Попыток — 2.*минимум два/);
+    expect(complete).toHaveBeenCalledTimes(7);
   });
   it('не вызывает Писателя, когда все цитаты не подтверждены', async () => {
     const { options, complete } = fixture((r) =>

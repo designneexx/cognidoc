@@ -169,7 +169,11 @@ export async function runChat(params: ChatParams): Promise<void> {
     };
   const alive = params.isAlive ?? ((): boolean => true);
   const reasoning = params.mode === 'reasoning' || params.mode === 'full';
+  // Исследователь уже сообщил о чтении каждого пути. Повторная передача
+  // сохранённого материала ответчику и авторам разделов не читает файл заново.
+  const prepared = new Set(params.prepared?.paths);
   const send = (event: ChatEvent): void => {
+    if (event.type === 'reading' && prepared.has(event.path)) return;
     if (alive()) params.emit(event);
   };
 

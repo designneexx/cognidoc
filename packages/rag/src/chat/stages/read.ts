@@ -1,4 +1,5 @@
 import type { CorpusSource } from '../../corpus/load';
+import { readingSource, sourceFragment } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
 import type { Emit } from '../events';
 import { pinPage, takePage, type ChatState } from '../state';
@@ -207,12 +208,7 @@ export function readNames(params: {
     const found = sliceFor(named, pages, params.source);
     if (!found || found.text.length === 0 || params.state.candidates.has(found.page.path)) continue;
 
-    const sliced: CorpusPage = {
-      ...found.page,
-      raw: found.text,
-      rawState: 'ok',
-      rawMode: 'fragment',
-    };
+    const sliced = sourceFragment(found.page, found.text);
     takePage(params.state, sliced, Number.MAX_SAFE_INTEGER - 1);
     // Имя названо в вопросе, а не в разделе: без закрепления поздние разделы
     // вытеснят эту единицу своими попаданиями и объявят исходник недоступным.
@@ -224,7 +220,7 @@ export function readNames(params: {
       path: found.page.path,
       chars: found.text.length,
       truncated: found.toLine - found.fromLine >= MAX_SLICE_LINES,
-      source: { state: 'ok', chars: found.text.length },
+      source: readingSource(sliced),
     });
   }
 

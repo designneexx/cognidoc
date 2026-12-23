@@ -123,6 +123,9 @@ export function parseInstructionsLenient(input: unknown): ParsedInstructions {
 
   const steps = parseSteps(raw.steps, dropped);
   const operations = parseOperations(raw.operations, dropped);
+  // Потеря повреждённого снимка превратила бы план в старую инструкцию без защиты.
+  const baseFiles = instructionsSchema.shape.baseFiles.safeParse(raw.baseFiles);
+  if (!baseFiles.success) throw new Error('Некорректный снимок файлов baseFiles');
 
   const summary =
     typeof raw.summary === 'string' && raw.summary.trim().length > 0
@@ -132,7 +135,13 @@ export function parseInstructionsLenient(input: unknown): ParsedInstructions {
         : 'План правки';
 
   return {
-    instructions: { version: 1, summary, steps, operations },
+    instructions: {
+      version: 1,
+      summary,
+      steps,
+      operations,
+      ...(baseFiles.data ? { baseFiles: baseFiles.data } : {}),
+    },
     dropped,
   };
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -53,6 +54,7 @@ function config(overrides: Partial<RagConfig> = {}): RagConfig {
 type Reply = { text: string; stop?: CompleteResult['stop'] };
 
 type Counter = {
+  reportCalls: number;
   planCalls: number;
   planPrompts: string[];
   selectCalls: number;
@@ -66,7 +68,13 @@ function stubLlm(params: {
 }): Llm & { counter: Counter } {
   // Счётчик живёт отдельным объектом: геттер через Object.assign копирует
   // значение один раз, и `planCalls` навсегда остался бы нулём.
-  const counter: Counter = { planCalls: 0, planPrompts: [], selectCalls: 0, selectPrompts: [] };
+  const counter: Counter = {
+    reportCalls: 0,
+    planCalls: 0,
+    planPrompts: [],
+    selectCalls: 0,
+    selectPrompts: [],
+  };
 
   const answer = (text: string, stop: CompleteResult['stop'] = 'stop'): CompleteResult => ({
     text,
@@ -86,6 +94,10 @@ function stubLlm(params: {
       return answer(await llm.complete(p));
     },
     async stream(p: CompleteParams, onDelta: (text: string) => void): Promise<CompleteResult> {
+      if (!p.json) {
+        counter.reportCalls++;
+        return answer('Предложение подготовлено. Тесты не запускались.');
+      }
       counter.planCalls += 1;
       counter.planPrompts.push(p.messages.map((message) => message.content).join('\n'));
 
@@ -530,6 +542,7 @@ describe('повтор после непригодного ответа', () => 
     });
 
     expect(llm.counter.planCalls).toBe(1);
+    expect(llm.counter.reportCalls).toBe(1);
   });
 });
 
@@ -548,6 +561,55 @@ describe('правка участком проверяется по файлу',
 
     return dir;
   }
+
+  it('сворачивает разные описания одной вставки, сохраняя следующий шаг для той же сущности', async () => {
+    const file = 'src/plan.ts';
+    const root = projectWith(file, 'const RETRIES = 2;\n');
+    const step = {
+      order: 1,
+      title: 'Увеличить лимит',
+      file,
+      entity: 'RETRIES',
+      place: 'строка 1',
+      action: 'Поставить 3',
+      code: 'const RETRIES = 3;',
+    };
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [file] }),
+      plan: () => ({
+        text: JSON.stringify({
+          summary: 'Лимит',
+          steps: [
+            step,
+            {
+              ...step,
+              entity: 'константа RETRIES',
+              title: 'Сменить число попыток',
+              action: 'Повысить лимит',
+              place: 'строка 626',
+            },
+            { ...step, code: 'export { RETRIES };' },
+          ],
+          operations: [],
+        }),
+      }),
+    });
+    const events: PlanEvent[] = [];
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page(file)]),
+      inventory: file,
+      projectDir: root,
+      llm,
+      config: config(),
+      emit: (event) => events.push(event),
+    });
+    expect(events.filter((event) => event.type === 'step')).toHaveLength(2);
+    expect(result.instructions.steps.map((item) => item.code)).toEqual([
+      step.code,
+      'export { RETRIES };',
+    ]);
+  });
 
   it('отбрасывает неоднозначный участок и оставляет шаг', async () => {
     const path = 'src/a.ts';
@@ -744,6 +806,199 @@ describe('правка участком проверяется по файлу',
     // Показ обязан идти по порядку: вторая правка считается по тексту после первой.
     expect(result.diffs).toHaveLength(2);
     expect(result.diffs[1]?.after).toContain('export const a = 3;');
+    expect(result.instructions.baseFiles).toEqual([
+      {
+        path,
+        sha256: createHash('sha256').update('export const a = 1;\n').digest('hex'),
+      },
+    ]);
+  });
+
+  it.each(['useCalendar({b: 1, a: 2});', 'useCalendar({a: 0, b: 1, c: 3});'])(
+    'отмечает повтор %s для ручной проверки, не стирая первый вызов',
+    async (other) => {
+      const path = 'src/calendar.ts';
+      const first = 'useCalendar({a: 1, b: 2});';
+      const root = projectWith(path, '// before\nreturn calendar;\n');
+      const llm = stubLlm({
+        select: () => JSON.stringify({ edit: [path] }),
+        plan: () => ({
+          text: JSON.stringify({
+            summary: 'Календарь',
+            steps: [{ title: 'Вызов', file: path, order: 1, action: 'Настроить календарь' }],
+            operations: [
+              { op: 'patch', path, find: '// before', replace: first },
+              {
+                op: 'patch',
+                path,
+                find: 'return calendar;',
+                replace: other + '\nreturn calendar;',
+              },
+            ],
+          }),
+        }),
+      });
+      const result = await buildPlan({
+        task: 'Добавь календарь',
+        source: sourceOf([page(path)]),
+        inventory: path,
+        projectDir: root,
+        llm,
+        config: config(),
+      });
+      expect(result.instructions.operations).toHaveLength(1);
+      expect(result.missing.join(' ')).toContain('возможный повтор вызова useCalendar');
+      expect(result.diffs[0]?.after).toBe(first + '\nreturn calendar;\n');
+    },
+  );
+
+  it('не склеивает вызовы хука в разных функциях', async () => {
+    const path = 'src/calendar.ts';
+    const before = 'function A(){\nuseCalendar({a:1,b:2});\n}\nfunction B(){\n// here\n}';
+    const root = projectWith(path, before);
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path] }),
+      plan: () => ({
+        text: planJson({ file: path, find: '// here', replace: 'useCalendar({b:1,a:2});' }),
+      }),
+    });
+    const result = await buildPlan({
+      task: 'Календарь в B',
+      source: sourceOf([page(path)]),
+      inventory: path,
+      projectDir: root,
+      llm,
+      config: config(),
+    });
+    expect(result.diffs[0]?.after.match(/useCalendar/gu)).toHaveLength(2);
+  });
+
+  it('отказывает при изменении файла пользователем в процессе планирования', async () => {
+    const path = 'src/a.ts';
+    const root = projectWith(path, 'x\r\n');
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path] }),
+      plan: () => {
+        writeFileSync(join(root, path), 'x\r\n// developer\r\n');
+        return { text: planJson({ file: path }) };
+      },
+    });
+    await expect(
+      buildPlan({
+        task: 'правка',
+        source: sourceOf([page(path)]),
+        inventory: path,
+        projectDir: root,
+        llm,
+        config: config(),
+      }),
+    ).rejects.toThrow('файл изменился во время планирования');
+    expect(readFileSync(join(root, path), 'utf8')).toBe('x\r\n// developer\r\n');
+  });
+
+  it('возвращает агенту шаги и исходные отпечатки без операций, генерации кода и отчёта', async () => {
+    const path = 'src/a.ts';
+    const created = 'src/new.ts';
+    const body = 'x\r\n';
+    const root = projectWith(path, body);
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path], create: [created] }),
+      plan: () => ({ text: planJson({ file: path }) }),
+    });
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page(path)]),
+      inventory: path,
+      projectDir: root,
+      llm,
+      config: config(),
+      mode: 'outline',
+    });
+    expect(result.instructions.operations).toEqual([]);
+    expect(result.instructions.steps).toHaveLength(1);
+    expect(result.instructions.steps[0]?.code).toBe('');
+    expect(result.sources).toEqual([
+      { path, sha256: createHash('sha256').update(body).digest('hex') },
+      { path: created, sha256: null },
+    ]);
+    expect(result.diffs).toEqual([]);
+    expect(llm.counter.planCalls).toBe(1);
+    expect(llm.counter.reportCalls).toBe(0);
+    expect(llm.counter.planPrompts[0]).toContain('Не генерируй реализации');
+  });
+
+  it('в уточнении не превращает файл из предыдущей задачи в цель создания', async () => {
+    const path = 'src/quote.ts';
+    const root = projectWith(path, 'x\n');
+    writeFileSync(join(root, 'src/discount.ts'), 'y\n');
+    const context = 'Предыдущий план затрагивал src/discount.ts';
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path] }),
+      plan: () => ({ text: planJson({ file: path, operations: false }) }),
+    });
+    const result = await buildPlan({
+      task: 'Меняй только src/quote.ts',
+      context,
+      source: sourceOf([page(path)]),
+      inventory: path,
+      projectDir: root,
+      llm,
+      config: config(),
+      mode: 'outline',
+    });
+    expect(llm.counter.selectPrompts[0]).toContain(context);
+    expect(llm.counter.planPrompts[0]).toContain(context);
+    expect(result.sources?.map((file) => file.path)).toEqual([path]);
+  });
+
+  it('в outline допускает новый файл, названный только шагом, рядом с целью', async () => {
+    const path = 'src/a.ts';
+    const file = 'src/a.test.ts';
+    const root = projectWith(path, 'x\n');
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path] }),
+      plan: () => ({ text: planJson({ file, operations: false }) }),
+    });
+    const events: PlanEvent[] = [];
+    const result = await buildPlan({
+      task: 'добавь тест',
+      source: sourceOf([page(path)]),
+      inventory: path,
+      projectDir: root,
+      llm,
+      config: config(),
+      mode: 'outline',
+      emit: (event) => events.push(event),
+    });
+    expect(result.sources).toContainEqual({ path: file, sha256: null });
+    expect(result.instructions.operations).toEqual([]);
+    expect(result.missing).toEqual([]);
+    expect(result.files.find((f) => f.path === file)?.content).toBe('new');
+    expect(events.some((e) => e.type === 'stage' && e.stage === 'diff')).toBe(false);
+  });
+
+  it('не продолжает отбор при отмене незавершённого вызова модели', async () => {
+    const controller = new AbortController();
+    const llm = stubLlm({ plan: () => ({ text: planJson({ file: 'a.ts' }) }) });
+    let received: AbortSignal | undefined;
+    llm.complete = async (input) => {
+      received = input.signal;
+      controller.abort(new Error('Остановлено редактором'));
+      return new Promise<string>(() => {});
+    };
+    await expect(
+      buildPlan({
+        task: 'правка',
+        source: sourceOf([page('a.ts')]),
+        inventory: 'a.ts',
+        projectDir: ROOT,
+        llm,
+        config: config(),
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow('Остановлено редактором');
+    expect(received?.aborted).toBe(true);
+    expect(llm.counter.planCalls).toBe(0);
   });
 });
 
@@ -813,6 +1068,7 @@ describe('создание нового файла', () => {
     expect(result.instructions.steps[0]?.file).toBe(NEW);
     expect(result.instructions.operations).toHaveLength(1);
     expect(result.diffs[0]).toMatchObject({ path: NEW, added: true });
+    expect(result.instructions.baseFiles).toEqual([{ path: NEW, sha256: null }]);
   });
 
   it('новый файл рядом с правимым создаётся, даже если отбор его не назвал', async () => {

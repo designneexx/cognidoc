@@ -1,0 +1,13 @@
+{
+  "servers": {
+    "cognidoc": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["C:/Users/designexx/Desktop/first_project/packages/doc-mcp-plugin/dist/bin.cjs"],
+      "env": {
+        "COGNIDOC_PROJECT_DIR": "${workspaceFolder}",
+        "COGNIDOC_RAG_URL": "http://127.0.0.1:4455"
+      }
+    }
+  }
+}

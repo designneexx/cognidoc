@@ -25,6 +25,32 @@ const file = (
 });
 
 describe('граф материалов ответа', () => {
+  it('сохраняет измерение файла при обновлении описания и уточняет его при повторном чтении', () => {
+    const initial = reading('a.ts');
+    const first = recordResearchGraph(undefined, {
+      ...initial,
+      source: { ...initial.source, codeLines: 3 },
+    });
+    const next = recordResearchGraph(first, file('a.ts'));
+    expect(next.nodes[0]?.codeLines).toBe(3);
+    const refreshed = recordResearchGraph(next, {
+      ...initial,
+      source: { ...initial.source, codeLines: 6 },
+    });
+    expect(refreshed.nodes).toEqual([{ ...next.nodes[0], codeLines: 6 }]);
+    const cached = recordResearchGraph(refreshed, {
+      ...file('b.ts'),
+      stage: 'cache',
+      codeLines: 0,
+    });
+    expect(
+      recordResearchGraph(JSON.parse(JSON.stringify(cached)), reading('b.ts')).nodes.map(
+        (n) => n.codeLines,
+      ),
+    ).toEqual([6, 0]);
+    expect(first.nodes[0]?.codeLines).toBe(3);
+  });
+
   it('сохраняет порядок чтения и не добавляет непрочитанные зависимости', () => {
     let graph = recordResearchGraph(undefined, reading('src/a.ts'));
     graph = recordResearchGraph(

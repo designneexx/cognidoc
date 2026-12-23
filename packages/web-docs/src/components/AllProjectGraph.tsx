@@ -1,6 +1,8 @@
 import ForceGraph3D, { type ForceGraph3DInstance } from '3d-force-graph';
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
+import { graphLights, volumeColor } from './graphAppearance';
+import { volumeLabel, volumeRatio } from './graphVolume';
 import type { ProjectItem } from './projectGraphModel';
 
 type ProjectNode = {
@@ -20,28 +22,6 @@ type ProjectLink = {
   kind: 'structure' | 'dependency';
 };
 type GraphApi = ForceGraph3DInstance<ProjectNode, ProjectLink>;
-
-function volumeColor(volume: number): string {
-  const stops = [
-    { at: 0, rgb: [57, 185, 128] },
-    { at: 0.5, rgb: [228, 207, 70] },
-    { at: 0.75, rgb: [237, 135, 61] },
-    { at: 1, rgb: [227, 75, 75] },
-  ];
-  const value = Math.max(0, Math.min(1, volume));
-  let index = 0;
-  while (index < stops.length - 2 && value > stops[index + 1]!.at) index++;
-  const from = stops[index]!;
-  const to = stops[index + 1]!;
-  const amount = (value - from.at) / (to.at - from.at);
-  return `#${from.rgb
-    .map((channel, i) =>
-      Math.round(channel + (to.rgb[i]! - channel) * amount)
-        .toString(16)
-        .padStart(2, '0'),
-    )
-    .join('')}`;
-}
 
 function escapeHtml(value: string): string {
   return value.replace(
@@ -89,6 +69,8 @@ function nodeLabel(node: ProjectItem, center: boolean) {
     escapeHtml(nodeHeading(node)) +
     '</strong><p>' +
     escapeHtml(info) +
+    '</p><p>' +
+    volumeLabel(node.ownLines, node.lines, node.estimated) +
     '</p>' +
     (node.description ? '<p>' + escapeHtml(node.description) + '</p>' : '') +
     '<p>' +
@@ -115,21 +97,25 @@ function sphericalPosition(
 /** Фиксированные координаты удерживают граф на месте при навигации и наведении. */
 function buildVisibleGraph(level: ProjectItem) {
   const total = level.children.length;
-  const maximum = level.children.reduce((value, child) => Math.max(value, child.lines), 1);
+  const maximum = level.children.reduce(
+    (value, child) => Math.max(value, child.lines),
+    level.lines,
+  );
+  function sphere(item: ProjectItem, x: number, y: number, z: number): ProjectNode {
+    const volume = volumeRatio(item.lines, maximum);
+    const size = (total <= 14 ? 9 : 4) + volume * 7;
+    return { id: item.id, size, color: volumeColor(volume), x, y, z, fx: x, fy: y, fz: z };
+  }
   const ids = new Set(level.children.map((child) => child.id));
   const links: ProjectLink[] = [];
-  const nodes = [
-    { id: level.id, size: 17, color: '#579fff', x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: 0 },
-  ];
+  const nodes = [sphere(level, 0, 0, 0)];
   level.children.forEach((child, i) => {
     const angle = (i * 2 * Math.PI) / total;
     const { x, y, z } =
       total <= 14
         ? { x: 160 * Math.sin(angle), y: 160 * Math.cos(angle), z: 45 * Math.sin(angle * 3) }
         : sphericalPosition(i, total, 165);
-    const volume = Math.sqrt(child.lines / maximum);
-    const size = (total <= 14 ? 9 : 4) + volume * 7;
-    nodes.push({ id: child.id, size, color: volumeColor(volume), x, y, z, fx: x, fy: y, fz: z });
+    nodes.push(sphere(child, x, y, z));
     links.push({ source: level.id, target: child.id, kind: 'structure' });
     for (const target of child.dependencies)
       if (ids.has(target)) links.push({ source: child.id, target, kind: 'dependency' });
@@ -218,6 +204,7 @@ export function ProjectGraph3D(props: SceneProps) {
       graph
         .width(container.clientWidth)
         .height(container.clientHeight)
+        .lights(graphLights())
         .cooldownTicks(0)
         .nodeLabel((n) => nodeLabel(items.get(n.id)!, n.id === level.id))
         .nodeThreeObject((n) => {

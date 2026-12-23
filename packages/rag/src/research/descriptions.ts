@@ -16,6 +16,7 @@ export function describeResearchFile(file: ResearchFile, round: number, descript
   return {
     type: 'research-file' as const,
     path: file.path,
+    codeLines: file.codeLines,
     round,
     stage: file.reused
       ? ('cache' as const)

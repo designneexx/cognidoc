@@ -20,8 +20,12 @@
     "yalc:push": "yalc push"
   },
   "dependencies": {
+    "@cognidoc/apply": "^0.1.0",
+    "@cognidoc/config": "^0.1.0",
     "@cognidoc/rag": "^0.1.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "dotenv": "^17.4.2",
+    "eventsource-parser": "^3.1.1",
     "pathe": "^2.0.3",
     "zod": "^3.24.1"
   },

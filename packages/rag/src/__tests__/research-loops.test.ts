@@ -90,6 +90,18 @@ async function fixture() {
   return { rootDir, store, search, run };
 }
 
+it('читает файл из list ровно один раз, если модель перепутала его с каталогом', async () => {
+  const { run } = await fixture();
+  const { result, events } = await run([
+    { list: ['cli.ts'], enough: false },
+    { list: ['cli.ts'], read: ['cli.ts'], enough: false },
+  ]);
+  expect(result.paths).toEqual(['cli.ts']);
+  expect(events.filter((event) => event.type === 'reading')).toHaveLength(1);
+  expect(result.limitation).not.toContain('ENOTDIR');
+  expect(core.analyse).not.toHaveBeenCalled();
+});
+
 it('does not reanalyse the same file when the implicit context grows or the model repeats analyse', async () => {
   const f = await fixture();
   const run = await f.run([
@@ -103,6 +115,45 @@ it('does not reanalyse the same file when the implicit context grows or the mode
   ).toHaveLength(1);
   expect(run.result.rounds).toBe(3);
   expect(run.result.limitation).toBeDefined();
+});
+
+it('does not restart a partial analysis or report the same source again when the implicit context grows', async () => {
+  const f = await fixture();
+  core.analyse.mockImplementationOnce(async (selection: Selection) => ({
+    ...(await core.inspect(selection)),
+    complete: false,
+    failures: ['context-limited: anatomy-roles'],
+    pages: { 'cli.ts': { relPath: 'cli.ts', purpose: 'Недостаточный материал' } },
+  }));
+  const run = await f.run([
+    { read: ['cli.ts', 'config.ts'], analyse: ['cli.ts'] },
+    { read: ['helper.ts'], analyse: ['./cli.ts'] },
+    { inspect: [{ path: 'cli.ts', fromLine: 1, toLine: 1 }], analyse: ['cli.ts'] },
+    { enough: true },
+  ]);
+  expect(core.analyse).toHaveBeenCalledTimes(1);
+  expect(
+    run.events.filter((event) => event.type === 'reading' && event.path === 'cli.ts'),
+  ).toHaveLength(1);
+  expect(run.prompts[1]).toContain('ограничен окном');
+  expect(run.prompts[3]).toContain('ВЫБРАННЫЙ ФРАГМЕНТ cli.ts:1–1');
+  expect(run.result.source.pages[0]?.text).not.toContain('Недостаточный материал');
+});
+
+it('does not fill the 32K analysis window with large unrelated implicit neighbours', async () => {
+  const f = await fixture();
+  await writeFile(
+    join(f.rootDir, 'config.ts'),
+    'export const t = "very long source";\n'.repeat(2500),
+  );
+  const run = await f.run(
+    [{ read: ['config.ts', 'helper.ts'], analyse: ['cli.ts'] }, { enough: true }],
+    { ...config, contextTokens: 32768, contextCharBudget: 60000 },
+  );
+  expect(core.analyse).toHaveBeenCalledWith(
+    expect.objectContaining({ contextPaths: ['helper.ts'] }),
+  );
+  expect(run.result.source.lines('config.ts')).toHaveLength(2501);
 });
 
 it('permits a justified expansion but blocks a return to already analysed evidence', async () => {

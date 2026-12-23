@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { estimateCodeLines } from '@cognidoc/contracts';
+import { describe, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '../chat/events';
 import { readNamedSources, readNames, namedIn, nameOfCandidate } from '../chat/stages/read';
 import { createState, materialPages, takePage } from '../chat/state';
@@ -29,7 +30,10 @@ function corpus(files: Record<string, string>, pages: CorpusPage[]): CorpusSourc
   return {
     pages,
     lines,
-    slice: (path, from, to) => lines(path).slice(from - 1, to).join('\n'),
+    slice: (path, from, to) =>
+      lines(path)
+        .slice(from - 1, to)
+        .join('\n'),
   };
 }
 
@@ -68,15 +72,41 @@ function state() {
 }
 
 describe('чтение исходника по именам', () => {
+  it('передаёт размер полного файла при чтении фрагмента и пропускает его без оригинала', () => {
+    const events: ChatEvent[] = [];
+    const full = 'const before = 1;\n' + BENCH + '\nconst after = 2;';
+    const raw = vi.fn(() => full);
+    readNamedSources({
+      question: 'Bench.run() и Task.run()',
+      source: corpus({ 'src/bench.ts': full, 'src/task.ts': TASK }, [
+        {
+          ...page('src/bench.ts'),
+          get raw() {
+            return raw();
+          },
+        },
+        page('src/task.ts'),
+      ]),
+      state: state(),
+      emit: (event) => events.push(event),
+    });
+    const readings = events.filter((event) => event.type === 'reading');
+    expect(readings.map((e) => e.source.codeLines)).toEqual([
+      estimateCodeLines(full, 'src/bench.ts'),
+      undefined,
+    ]);
+    expect(raw).toHaveBeenCalledOnce();
+  });
+
   it('читает тела Bench.run и Task.run из файлов', () => {
     const events: ChatEvent[] = [];
     const current = state();
     const added = readNamedSources({
       question: 'Восстанови цепочку вызовов Bench.run() и Task.run()',
-      source: corpus(
-        { 'src/bench.ts': BENCH, 'src/task.ts': TASK },
-        [page('src/bench.ts'), page('src/task.ts')],
-      ),
+      source: corpus({ 'src/bench.ts': BENCH, 'src/task.ts': TASK }, [
+        page('src/bench.ts'),
+        page('src/task.ts'),
+      ]),
       state: current,
       emit: (event) => events.push(event),
     });

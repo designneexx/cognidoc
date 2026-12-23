@@ -1,4 +1,4 @@
-import type { AtomicNode, ExplicitRelation } from '@cognidoc/contracts';
+import { estimateCodeLines, type AtomicNode, type ExplicitRelation } from '@cognidoc/contracts';
 import { createSyntaxIndex, type SyntaxIndex } from '../../syntax';
 import type { ParsedFile, SyntaxDecl } from '../../syntax/types';
 import { createFingerprint } from '../io/snapshots';
@@ -19,6 +19,7 @@ export type NodeStructure = {
 };
 
 type SourcePart = {
+  body?: SyntaxDecl['body'];
   name: string;
   kind: string;
   declaration: string;
@@ -32,10 +33,14 @@ type SourcePart = {
 
 type NodeSyntaxIndex = SyntaxIndex & { facts: Map<string, TreeFacts> };
 
-export function createNodeSyntaxIndex(restored?: Map<string, ParsedFile>): NodeSyntaxIndex {
+export function createNodeSyntaxIndex(
+  restored?: Map<string, ParsedFile>,
+  inspect?: Parameters<typeof createSyntaxIndex>[0],
+): NodeSyntaxIndex {
   const facts = new Map<string, TreeFacts>();
   const index = createSyntaxIndex((root, file, content) => {
     facts.set(file.relPath, treeFacts(root, file, content));
+    inspect?.(root, file, content);
   }, restored);
   return { ...index, facts };
 }
@@ -127,6 +132,28 @@ function sourceParts(parsed: ParsedFile, content: string, facts?: TreeFacts): So
   return result.sort((a, b) => a.from - b.from || b.to - a.to);
 }
 
+/** Пробелы сохраняют позиции исходника, включая CRLF и суррогатные пары.
+ * Один и тот же текст измеряется на уровне файла и его объявлений. */
+function measuredSource(content: string, parts: SourcePart[], facts: TreeFacts): string {
+  const ignored = [...facts.commentSpans];
+  for (const { from, to, body } of parts) {
+    if (!body) continue;
+    if (from < body.from) ignored.push({ from, to: body.from });
+    if (body.to < to) ignored.push({ from: body.to, to });
+  }
+  if (!ignored.length) return content;
+  const pieces: string[] = [];
+  let cursor = 0;
+  for (const { from, to } of ignored.sort((a, b) => a.from - b.from)) {
+    if (to <= cursor) continue;
+    if (from > cursor) pieces.push(content.slice(cursor, from));
+    pieces.push(content.slice(Math.max(from, cursor), to).replace(/[^\n]/g, ' '));
+    cursor = to;
+  }
+  pieces.push(content.slice(cursor));
+  return pieces.join('');
+}
+
 function addParts(
   module: NodeModule,
   parts: SourcePart[],
@@ -134,6 +161,9 @@ function addParts(
   result: NodeStructure,
 ): void {
   const { file, spans } = module;
+  const measured = module.facts ? measuredSource(content, parts, module.facts) : content;
+  const fallbackPath = module.facts ? undefined : file.relPath;
+  file.codeLines = estimateCodeLines(measured, fallbackPath);
   const stack: typeof spans = [];
   const counts = new Map<string, number>();
   for (const part of parts) {
@@ -158,6 +188,7 @@ function addParts(
       declaration,
       fromLine,
       toLine,
+      codeLines: estimateCodeLines(measured.slice(part.from, part.to), fallbackPath),
       hash: createFingerprint({ snippet }, 'atom.content.v1').inputHash,
       incomplete: incomplete || module.truncated,
     };

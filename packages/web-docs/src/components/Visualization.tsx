@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { loadDocumentation, useDocumentation, type Documentation } from '../docs/doc';
 import { GraphBoundary } from './AnswerGraph3D';
+import { volumeLabel } from './graphVolume';
 import { NodeResearchPanel } from './NodeResearchPanel';
 import { openItem, projectTree, searchProject, trail, type ProjectItem } from './projectGraphModel';
 import './Visualization.css';
@@ -112,9 +113,11 @@ function Navigator({
               onFocus={() => onHover(entry.id)}
               onBlur={() => onHover(undefined)}
               title={
-                entity
+                (entity
                   ? 'Исследовать ' + entry.label + ' · ' + detail
-                  : 'Открыть ' + (entry.path || entry.label)
+                  : 'Открыть ' + (entry.path || entry.label)) +
+                '\n' +
+                volumeLabel(entry.ownLines, entry.lines, entry.estimated)
               }
               onClick={() => {
                 setQuery('');
@@ -261,7 +264,12 @@ export function ProjectExplorer({ doc }: { doc: GraphDocument }) {
               </span>
               {!unavailable && (
                 <>
-                  <span className="visualization__volume">Объём кода</span>
+                  <span
+                    className="visualization__volume"
+                    title="Собственные строки и все зависимости по исходящим связям. Каждая зависимость учитывается один раз."
+                  >
+                    Строки с зависимостями
+                  </span>
                   <span className="visualization__relation">Зависимости</span>
                   <span>Перетаскивание вращает граф, колесо меняет масштаб.</span>
                 </>

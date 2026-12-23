@@ -1,4 +1,68 @@
 import type { Operation } from '@cognidoc/apply';
+import { truncate } from '../retrieve/budget';
+
+/** Для следующего вызова передаём только изменения, а не ещё одну копию исходников. */
+export function editHistory(operations: Operation[], budget: number): string {
+  if (!operations.length || !budget) return '';
+  const recent = operations
+    .slice(-10)
+    .reverse()
+    .map((op) => {
+      if (op.op === 'install') return 'install ' + op.packages.join(', ');
+      if (op.op === 'patch') {
+        return `${op.path}: ${truncate(op.find, 180)} → ${truncate(op.replace, 350)}`;
+      }
+      return `${op.path}: ${op.op}`;
+    });
+  return truncate(
+    [
+      'Уже предложенные операции (последние сначала). Учитывай их результат при выборе find.',
+      'Не повторяй правки. Для уточнения замени ранее предложенный код через patch.',
+      ...recent,
+    ].join('\n'),
+    budget,
+  );
+}
+
+/**
+ * Маркер для ручной проверки, а не правило слияния вызовов. Ищем только
+ * соседние самостоятельные вызовы хуков с простыми объектами параметров,
+ * чьи наборы ключей совпали или один расширяет другой. Разные функции,
+ * присваивания и повторения в разных компонентах не объединяем.
+ */
+export function repeatedHook(path: string, before: string, after: string): string | undefined {
+  if (!/\.[cm]?[jt]sx?$/iu.test(path)) return;
+  const pairs = (text: string) => {
+    const found = new Map<string, number>();
+    let previous: { name: string; keys: Set<string> } | undefined;
+    for (const line of text.split(/\r?\n/u)) {
+      if (!line.trim()) continue;
+      const call = /^\s*(use[A-Z]\w*)\s*\(\s*\{([^{}]*)\}\s*\)\s*;?\s*$/u.exec(line);
+      if (!call) {
+        previous = undefined;
+        continue;
+      }
+      const name = call[1]!;
+      const keys = new Set(
+        call[2]!.split(',').flatMap((field) => /^\s*([\w$]+)\s*:/u.exec(field)?.[1] ?? []),
+      );
+      if (
+        previous?.name === name &&
+        Math.min(keys.size, previous.keys.size) >= 2 &&
+        ([...keys].every((k) => previous!.keys.has(k)) ||
+          [...previous.keys].every((k) => keys.has(k)))
+      ) {
+        found.set(name, (found.get(name) ?? 0) + 1);
+      }
+      previous = { name, keys };
+    }
+    return found;
+  };
+  const added = pairs(after);
+  if (!added.size) return;
+  const initial = pairs(before);
+  for (const [name, count] of added) if (count > (initial.get(name) ?? 0)) return name;
+}
 
 /**
  * Склейка ответов по фрагментам одного файла.

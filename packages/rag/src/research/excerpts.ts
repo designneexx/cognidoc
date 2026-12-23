@@ -126,6 +126,8 @@ export function renderResearchContext(
   const files = [...state.files.values()];
   const ledger = files.flatMap((file) => [
     `${file.path} (${file.level}), fingerprint=${file.fingerprint.slice(0, 12)}, описание для графа: ${state.fileDescriptions?.has(file.path) ? 'готово' : 'ещё не сформировано'}`,
+    ...(state.nodeAnalyses?.has(file.path) ? [state.nodeAnalyses.get(file.path)!] : []),
+    ...(file.limitation ? [file.limitation] : []),
     ...Object.entries(file.dependencies ?? {}).map(
       ([path, hash]) => `Контекст ${file.path}: ${path}#${hash.slice(0, 12)}`,
     ),

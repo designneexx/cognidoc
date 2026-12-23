@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
-import { extname, join, resolve } from 'node:path';
+import { extname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
+import { build, type Plugin } from 'esbuild';
 import { NATIVE_EXTENSIONS } from './find';
 
 /**
@@ -18,12 +19,37 @@ import { NATIVE_EXTENSIONS } from './find';
  * временный каталог, а не рядом с конфигом: чужой каталог проекта не должен
  * получать мусор, который потом попадёт в разбор.
  *
- * Зависимости не бандлятся (`packages: 'external'`): конфиг волен
+ * Зависимости не бандлятся (`projectPackages`): конфиг волен
  * импортировать пакет из `node_modules`, и собирать его внутрь временного
  * файла значило бы дублировать чужой код и ломать нативные модули.
  */
 
-type Loaded = { value: unknown; cleaned: () => void };
+/** Node ищет внешние пакеты от временного модуля. Разрешаем их от исходника,
+ * сохраняя условия exports для import и require и нативную загрузку пакетов. */
+const projectPackages: Plugin = {
+  name: 'project-packages',
+  setup(config) {
+    config.onResolve({ filter: /^[^./]/ }, async (args) => {
+      if (args.pluginData || isAbsolute(args.path) || isBuiltin(args.path)) return;
+      const kind =
+        args.kind === 'import-statement' && config.initialOptions.format === 'cjs'
+          ? 'require-call'
+          : args.kind;
+      const result = await config.resolve(args.path, {
+        resolveDir: args.resolveDir,
+        importer: args.importer,
+        kind,
+        pluginData: true,
+      });
+      if (result.errors.length) return { errors: result.errors };
+      const esm = kind === 'import-statement' || kind === 'dynamic-import';
+      return {
+        path: esm ? pathToFileURL(result.path).href : result.path,
+        external: true,
+      };
+    });
+  },
+};
 
 /**
  * Сообщение об ошибке из чего угодно, что ею прикидывается.
@@ -110,7 +136,7 @@ async function importTypeScriptNative(file: string): Promise<unknown | undefined
 }
 
 /** Сборка esbuild: путь для рантаймов, которые TypeScript не понимают сами. */
-async function importTypeScriptBundled(file: string): Promise<Loaded> {
+async function importTypeScriptBundled(file: string): Promise<unknown> {
   const dir = mkdtempSync(join(tmpdir(), 'cognidoc-config-'));
   const { format, ext } = formatOf(file);
   // Расширение выхода выбирается по формату, а не по исходнику: `.ts` на
@@ -124,8 +150,9 @@ async function importTypeScriptBundled(file: string): Promise<Loaded> {
       bundle: true,
       platform: 'node',
       format,
-      target: 'node20',
-      packages: 'external',
+      target: 'node18',
+      define: { 'import.meta.url': JSON.stringify(pathToFileURL(file).href) },
+      plugins: [projectPackages],
       sourcemap: 'inline',
       logLevel: 'silent',
     });
@@ -134,10 +161,11 @@ async function importTypeScriptBundled(file: string): Promise<Loaded> {
     throw new Error(describeBuildError(error, file));
   }
 
-  return {
-    value: (await import(pathToFileURL(target).href)) as unknown,
-    cleaned: () => rmSync(dir, { recursive: true, force: true }),
-  };
+  try {
+    return (await import(pathToFileURL(target).href)) as unknown;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -171,15 +199,8 @@ async function importTypeScript(file: string): Promise<unknown> {
     return module.default ?? module;
   }
 
-  const bundled = await importTypeScriptBundled(file);
-
-  try {
-    const module = bundled.value as { default?: unknown };
-
-    return module.default ?? module;
-  } finally {
-    bundled.cleaned();
-  }
+  const module = (await importTypeScriptBundled(file)) as { default?: unknown };
+  return module.default ?? module;
 }
 
 export async function loadModule(file: string, projectRoot: string): Promise<unknown> {

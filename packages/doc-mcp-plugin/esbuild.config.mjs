@@ -12,6 +12,8 @@ execSync(
 
 await esbuild.build({
   entryPoints: ['src/index.ts', 'src/bin.ts'],
+  // Загрузчик TypeScript-конфигов разрешает нативный esbuild из своего пакета.
+  external: ['@cognidoc/config'],
   bundle: true,
   platform: 'node',
   format: 'cjs',

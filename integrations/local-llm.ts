@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { ChatProvider, ChatRequest, LlmProvider } from '@cognidoc/contracts';
+import {
+  combineAbortSignals,
+  type ChatProvider,
+  type ChatRequest,
+  type LlmProvider,
+} from '@cognidoc/contracts';
 import { completeResponse, stopOf, streamResponse } from './local-llm-response.ts';
 
 export type LocalLlmOptions = {
@@ -39,11 +44,6 @@ function chatPrompt(request: ChatRequest, model: string): Prompt {
   };
 }
 
-function requestSignal(timeout: number, signal?: AbortSignal): AbortSignal {
-  const deadline = AbortSignal.timeout(timeout);
-  return signal ? AbortSignal.any([signal, deadline]) : deadline;
-}
-
 async function post(url: string, body: Prompt, signal: AbortSignal): Promise<Response> {
   const response = await fetch(url, {
     method: 'POST',
@@ -67,9 +67,14 @@ export function createLocalLlm(options: LocalLlmOptions = {}): {
   const baseURL = (options.baseURL ?? 'http://localhost:3000').replace(/\/$/, '');
   const model = options.model ?? 'gpt-4o-mini';
   const timeout = options.timeoutMs ?? 120_000;
-  const complete = async (body: Prompt, signal?: AbortSignal) => {
-    const response = await post(`${baseURL}/complete`, body, requestSignal(timeout, signal));
-    return completeResponse(await response.json(), body.model);
+  const complete = async (body: Prompt, parent?: AbortSignal) => {
+    const { signal, dispose } = combineAbortSignals(AbortSignal.timeout(timeout), parent);
+    try {
+      const response = await post(`${baseURL}/complete`, body, signal);
+      return completeResponse(await response.json(), body.model);
+    } finally {
+      dispose();
+    }
   };
   return {
     core: {
@@ -95,9 +100,16 @@ export function createLocalLlm(options: LocalLlmOptions = {}): {
         return { text: result.text, stop: stopOf(result.finishReason) };
       },
       async stream(request, onDelta) {
-        const signal = requestSignal(timeout, request.signal);
-        const response = await post(`${baseURL}/stream`, chatPrompt(request, model), signal);
-        return streamResponse(response, onDelta, signal);
+        const { signal, dispose } = combineAbortSignals(
+          AbortSignal.timeout(timeout),
+          request.signal,
+        );
+        try {
+          const response = await post(`${baseURL}/stream`, chatPrompt(request, model), signal);
+          return await streamResponse(response, onDelta, signal);
+        } finally {
+          dispose();
+        }
       },
     },
   };

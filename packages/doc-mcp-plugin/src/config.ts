@@ -1,18 +1,16 @@
 import { resolve } from 'pathe';
 
 /**
- * Настройки сервера читаются из окружения, а не из файла в пакете.
- *
- * Плагин ставится один раз и работает в разных репозиториях: путь к корню
- * проекта не может быть зашит, иначе копия сервера понадобится на каждый
- * проект. Документация берётся из PostgreSQL — адрес базы и проект задаются
- * переменными `COGNIDOC_DATABASE_URL` и `COGNIDOC_PROJECT_ID`.
+ * Корень и транспорт задаёт клиент MCP. Для прямого доступа к PostgreSQL
+ * провайдер затем загружает .env и настройки индекса выбранного проекта.
  */
 export type DocMcpConfig = {
   /** Корень разбираемого проекта: от него считаются относительные пути. */
   projectDir: string;
   /** Сколько миллисекунд доверять индексу, прежде чем сверить поколение в базе. */
   cacheTtlMs: number;
+  /** Явное подключение к уже запущенной Вики этого проекта. */
+  ragUrl?: string;
 };
 
 const DEFAULT_TTL_MS = 30_000;
@@ -30,7 +28,18 @@ function intEnv(name: string, fallback: number): number {
 }
 
 export function loadConfig(): DocMcpConfig {
-  const projectDir = resolve(env('COGNIDOC_PROJECT_DIR') ?? process.cwd());
+  // npm run serve --workspace меняет cwd на каталог пакета. У клиента,
+  // запущенного из другого npm-скрипта, INIT_CWD может относиться к иному проекту.
+  const workspace =
+    env('npm_package_name') === '@cognidoc/doc-mcp' && env('npm_lifecycle_event') === 'serve';
+  const projectDir = resolve(
+    env('COGNIDOC_PROJECT_DIR') ?? (workspace ? env('INIT_CWD') : undefined) ?? process.cwd(),
+  );
 
-  return { projectDir, cacheTtlMs: intEnv('COGNIDOC_CACHE_TTL_MS', DEFAULT_TTL_MS) };
+  const ragUrl = env('COGNIDOC_RAG_URL');
+  return {
+    projectDir,
+    cacheTtlMs: intEnv('COGNIDOC_CACHE_TTL_MS', DEFAULT_TTL_MS),
+    ...(ragUrl ? { ragUrl } : {}),
+  };
 }

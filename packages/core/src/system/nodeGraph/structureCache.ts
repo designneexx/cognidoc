@@ -13,7 +13,7 @@ import { createNodeSyntaxIndex } from './structure';
 type SyntaxSnapshot = { parsed: ParsedFile; facts: TreeFacts };
 
 /** Менять при изменениях извлечения объявлений, ссылок или языковых правил. */
-const RULES = 'node-syntax.v4';
+const RULES = 'node-syntax.v5';
 
 /**
  * Прогреваем индекс до синхронной сборки графа. В снимке только факты одного
@@ -69,6 +69,7 @@ export async function prepareNodeSyntax(
       Array.isArray(value.facts.imports) &&
       Array.isArray(value.facts.moduleSyntax) &&
       Array.isArray(value.facts.extra) &&
+      Array.isArray(value.facts.commentSpans) &&
       Array.isArray(value.facts.statements)
     ) {
       restored.set(file.id, value.parsed);

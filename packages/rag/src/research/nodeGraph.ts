@@ -1,26 +1,49 @@
+import type { AtomicNode } from '@cognidoc/contracts';
 import { inspectNodeGraphConfig } from '@cognidoc/core';
 import { documentNodes, type DocumentedNode } from '../corpus/nodeGraph';
 import type { CorpusPage, CorpusSource, HypothesisLink } from '../corpus/types';
 import { truncate } from '../retrieve/budget';
 import { lexicalScores } from '../retrieve/lexical';
 import { exactTermsOf } from '../retrieve/lexical-tokens';
-import { SOURCE_PENDING_PURPOSE } from './files';
-import type { Exploration, ExploreOptions } from './types';
+import { researchPath, SOURCE_PENDING_PURPOSE } from './files';
+import { inspectLines } from './inspect';
+import type { Exploration, ExploreOptions, ExploreRequest } from './types';
 
 /** Граф помогает выбрать исходники, но не заменяет их чтение и не попадает в файловый кэш. */
 export function createNodeResearch({ initial, settings }: ExploreOptions) {
-  const records = documentNodes(initial);
   const generation = initial?.generation;
-  if (!initial || !records?.size || !generation?.nodeGraph || generation.dryRun) return;
+  if (!initial || !generation?.nodeGraph) return;
   const identity = inspectNodeGraphConfig(settings, generation.mode);
-  if (
-    identity.configFingerprint !== generation.configFingerprint ||
-    identity.rulesVersion !== generation.rulesVersion
-  )
-    return;
+  // Режим выбирает публикация. Несовместимые адреса и карточки отбрасываем,
+  // но не запускаем вместо них конвейер файловой генерации.
+  const graph =
+    !generation.dryRun &&
+    identity.configFingerprint === generation.configFingerprint &&
+    identity.rulesVersion === generation.rulesVersion &&
+    initial.nodeGraph?.version === 1
+      ? initial.nodeGraph
+      : undefined;
+  const records = graph && documentNodes(initial);
   const indexed = new Map<CorpusPage, DocumentedNode>();
   const byPath = new Map<string, DocumentedNode[]>();
-  for (const record of records.values()) {
+  const declarations = new Map<string, AtomicNode[]>();
+  for (const node of graph?.nodes ?? []) {
+    if (
+      node.external ||
+      node.projectId !== graph?.projectId ||
+      node.kind === 'файл' ||
+      node.kind === 'file' ||
+      !Number.isSafeInteger(node.fromLine) ||
+      !Number.isSafeInteger(node.toLine) ||
+      node.fromLine < 1 ||
+      node.toLine < node.fromLine
+    )
+      continue;
+    const group = declarations.get(node.relPath) ?? [];
+    group.push(node);
+    declarations.set(node.relPath, group);
+  }
+  for (const record of records?.values() ?? []) {
     const { node } = record;
     const group = byPath.get(node.relPath) ?? [];
     group.push(record);
@@ -55,6 +78,7 @@ export function createNodeResearch({ initial, settings }: ExploreOptions) {
 
   // Один порядок на вопрос и его текущий фокус. Состояние разных чатов не разделяется.
   return (state: Exploration) => {
+    const analysed = (state.nodeAnalyses = new Map<string, string>());
     let focus: string | undefined;
     let ranked: DocumentedNode[] = [];
     const current = (path: string) => {
@@ -80,6 +104,52 @@ export function createNodeResearch({ initial, settings }: ExploreOptions) {
       });
     };
     return {
+      analyse(input: string, request: ExploreRequest): boolean {
+        let path: string;
+        try {
+          path = researchPath(input);
+        } catch {
+          // Ошибку недоступного пути уже обработало чтение.
+          return false;
+        }
+        if (!state.files.has(path)) return false;
+        const key = JSON.stringify(['nodes', path, focus]);
+        if (state.attempts.has(key)) return false;
+        state.attempts.add(key);
+        const group = current(path) ? declarations.get(path) : undefined;
+        if (!group?.length) {
+          const note = `Для ${path} нет актуальных адресов узлов. Использую исходник, нужные строки доступны через inspect.`;
+          analysed.set(path, note);
+          request.emit({ type: 'stage', stage: 'gate', note });
+          return true;
+        }
+        // Даже в fast и при неполной публикации имя может указывать на
+        // декларацию без авторской карточки. Текст всегда берём из снимка read.
+        const names = new Set((focus ?? '').toLowerCase().match(/[\p{L}\p{N}_$]+/gu) ?? []);
+        const named = group.filter((node) => names.has(node.name.toLowerCase()));
+        const matches = ranked
+          .filter((item) => item.node.relPath === path && group.includes(item.node))
+          .map((item) => item.node);
+        const candidates = [
+          ...new Set([...named, ...matches, ...group.filter((node) => node.role === 'primary')]),
+        ];
+        const chosen = (candidates.length ? candidates : group).slice(0, 3);
+        const addresses = chosen
+          .map((node) => `${node.name}:${node.fromLine}–${node.toLine}`)
+          .join(', ');
+        const note = `Узлы ${path} — ${addresses}. Для других строк используй inspect.`;
+        analysed.set(path, note);
+        request.emit({ type: 'stage', stage: 'search', note });
+        for (const { fromLine, toLine } of chosen) {
+          // Показываем вход и выход крупной реализации. Середину можно
+          // проверить по точному адресу, не повторяя чтение или анализ.
+          if (toLine - fromLine >= 200) {
+            inspectLines({ path, fromLine, toLine: fromLine + 99 }, state, request);
+            inspectLines({ path, fromLine: toLine - 99, toLine }, state, request);
+          } else inspectLines({ path, fromLine, toLine }, state, request);
+        }
+        return true;
+      },
       hints(question: string) {
         if (focus !== question) {
           focus = question;

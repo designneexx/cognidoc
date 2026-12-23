@@ -1,6 +1,6 @@
 import type { RagConfig } from '../../config';
 import { isTestPath, type CorpusSource } from '../../corpus/load';
-import { sourceNotice } from '../../corpus/source';
+import { readingSource, sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
 import { extractJson } from '../../json';
 import type { ChatMessage, Llm } from '../../llm';
@@ -703,7 +703,7 @@ export async function writeSections(params: {
         path: page.path,
         chars: (page.raw || page.text).length,
         truncated: truncated.includes(page.path),
-        source: { state: page.rawState ?? 'ok', chars: (page.raw ?? '').length },
+        source: readingSource(page),
       });
     }
 

@@ -87,6 +87,9 @@ export async function consult<In, Out>(
   }
 }
 
+/** Ошибку формата после всех попыток можно отличить от отказа провайдера и отмены. */
+export class AuthorFormatError extends Error {}
+
 function ensureAuthorEnabled(ctx: AuthorContext, role: AuthorRole): void {
   // В узловой ветке fast ограничивает размер контекста и глубину вопросов.
   if (ctx.config.nodeGraph && (role === 'engineer' || role === 'resolver')) return;
@@ -202,7 +205,7 @@ async function consultWithRetry<In, Out>(
     return value;
   }
 
-  throw new Error(
+  throw new AuthorFormatError(
     `${who}: ответ нужной формы не получен за ${ctx.config.maxRetries} попыток. ` +
       `Последнее, что мешало: ${lastErrors.join('; ')}`,
   );
@@ -356,10 +359,10 @@ export async function consultProse<In>(
     );
   }
 
-  const text = completion.text
-    .replace(/^```(?:markdown|md)?\n?/, '')
-    .replace(/\n?```$/, '')
-    .trim();
+  // Снимаем лишь общую обёртку статьи. Ограда последнего примера принадлежит коду.
+  const raw = completion.text.trim();
+  const wrapped = /^```(?:markdown|md)?[ \t]*\r?\n([\s\S]*)\r?\n```$/i.exec(raw);
+  const text = wrapped ? wrapped[1].trim() : raw;
   if (!fitted.limited && completion.finishReason !== 'length')
     await ctx.cache.set(cacheKey, spec.role, text);
   return text;

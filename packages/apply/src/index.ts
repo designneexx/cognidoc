@@ -16,4 +16,4 @@ export {
   type Operation,
   type PlanStep,
 } from './schema';
-export { resolveInside, UnsafePathError } from './safety';
+export { assertNoLinks, resolveInside, UnsafePathError } from './safety';

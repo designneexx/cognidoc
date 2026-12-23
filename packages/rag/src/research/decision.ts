@@ -19,7 +19,7 @@ const SYSTEM = [
   'Лимиты одного шага: read до 12 путей, analyse до 6, list до 6, queries до 5 строк, resolvedQuestions до 12 объектов. Не пытайся перечислить все файлы за один шаг: оставшиеся выбирай на следующих шагах.',
   'В первом шаге questions — декомпозиция исходного вопроса на конкретные вопросы исследования. Сначала вопросы, затем выбор материалов; не подменяй вопрос списком файлов.',
   'В последующих шагах следуй выбранным пользователем пунктам и уточнению. resolvedQuestions:[{id:"q1",sources:["прочитанный путь"]}] — твоя оценка достаточности сведений для пункта, не доказательство корректности; не отмечай без источников. Уже resolved пункты не удаляются.',
-  'read — прочитать конкретные файлы (манифесты, README, точный факт из кода). analyse — углублённо разобрать нужные реализации авторами core.',
+  'read — прочитать конкретные файлы (манифесты, README, точный факт из кода). analyse — углублённо разобрать нужные реализации.',
   'contexts — выбранный контекст каждого analyse: {"файл.ts":["контракт.ts","вызывающий.ts"]}, до 8 уже прочитанных или указанных в read файлов. Выбирай по связям и вопросу; пустой список — изолированный анализ.',
   'Один файл анализируй один раз. Состояние analysis и журнал показывают уже выполненную работу и её контекст. Повторный analyse допускается только с новым необходимым контекстом в contexts и объяснением reanalyse:{"файл.ts":"какой новый факт нужно проверить"}. Перестановка или сокращение прежнего контекста не требует анализа.',
   'inspect — показать строки уже прочитанного файла: [{path:"файл.ts",fromLine:100,toLine:160}], до 6 диапазонов, до 200 строк каждый. Это чтение сохранённого исходника без нового дорогого анализа. Для скрытого хвоста и проверки конкретного кода используй inspect.',
@@ -80,7 +80,11 @@ function decisionMessages(
 ): { role: 'system' | 'user'; content: string }[] {
   const budget = Math.min(160_000, contextCharsOf(request.config));
   const focusedQuestion = request.guidance?.question(request.question) ?? request.question;
-  const available = budget - SYSTEM.length - question.length;
+  const system = state.nodeAnalyses
+    ? SYSTEM +
+      '\nАктивна узловая документация. analyse выбирает объявления и строки по графу из уже прочитанных исходников либо читает файл один раз. Проверь их по коду. Для дополнительных строк используй inspect, для новых зависимостей и потребителей — read. Не повторяй analyse для показанных узлов.'
+    : SYSTEM;
+  const available = budget - system.length - question.length;
   const shown = [...state.excerpts.values()].map(
     (excerpt) => [excerpt, excerpt.fullyShown] as const,
   );
@@ -92,7 +96,7 @@ function decisionMessages(
     // Пробный рендер не должен помечать диапазоны как прочитанные моделью.
     restore();
     return [
-      { role: 'system', content: SYSTEM },
+      { role: 'system', content: system },
       {
         role: 'user',
         content: question + renderResearchContext(state, hints, routeEdges, focusedQuestion, limit),

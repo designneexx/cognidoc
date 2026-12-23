@@ -27,10 +27,12 @@ export async function getOrResearchNode(
   key: NodeResearchKey,
   run: () => Promise<string>,
   onWait?: () => void,
+  signal?: AbortSignal,
 ): Promise<{ markdown: string; cached: boolean }> {
   const address = [key.projectId, key.nodeId, key.fingerprint];
   let waiting = false;
   for (;;) {
+    signal?.throwIfAborted();
     const {
       rows: [row],
     } = await pool.query<Row>(
@@ -38,6 +40,7 @@ export async function getOrResearchNode(
        FROM cognidoc_node_research WHERE ${ADDRESS}`,
       address,
     );
+    signal?.throwIfAborted();
     if (row?.state === 'completed') {
       if (!row.markdown?.trim()) throw new Error('В базе отсутствует текст готового документа.');
       return { markdown: row.markdown, cached: true };
@@ -60,13 +63,13 @@ export async function getOrResearchNode(
         [...attempt, row?.attempt_id],
       );
       if (claim.rowCount === 1) {
-        return { markdown: await complete(pool, attempt, run), cached: false };
+        return { markdown: await complete(pool, attempt, run, signal), cached: false };
       }
       // Между SELECT и INSERT другой сервер уже начал работу с этим отпечатком.
     }
     if (!waiting) onWait?.();
     waiting = true;
-    await delay(500);
+    await delay(500, undefined, { signal });
   }
 }
 
@@ -74,6 +77,7 @@ async function complete(
   pool: pg.Pool,
   attempt: string[],
   run: () => Promise<string>,
+  signal?: AbortSignal,
 ): Promise<string> {
   const timer = setInterval(() => {
     void pool
@@ -82,7 +86,9 @@ async function complete(
   }, HEARTBEAT_MS);
   timer.unref();
   try {
+    signal?.throwIfAborted();
     const markdown = await run();
+    signal?.throwIfAborted();
     if (!markdown.trim()) throw new Error('Авторы не подготовили документ по узлу.');
     const saved = await pool.query(
       `UPDATE cognidoc_node_research SET state = 'completed', markdown = $5, updated_at = now()

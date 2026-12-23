@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { CoreSettings } from '@cognidoc/contracts';
+import { estimateCodeLines, type CoreSettings } from '@cognidoc/contracts';
 import { analyseSelectedFiles, inspectSelectedFiles } from '@cognidoc/core';
 import type { RunControl } from '../chat/control';
 import type { RawDocumentation, RawPage } from '../corpus/types';
@@ -10,6 +10,7 @@ import { shareResearch } from './shared';
 type Documented = { page: RawPage; level: 'source' | 'analysis' };
 export type ResearchFile = ReadFile &
   Documented & {
+    codeLines?: number;
     reused: boolean;
     /** Фактический контекст этого документа; не объединение контекстов прежних анализов. */
     dependencies: Record<string, string>;
@@ -45,6 +46,19 @@ function includesHashes(actual: Fingerprints, expected: Fingerprints): boolean {
 /** Документация файла переиспользуется только с тем же исходником и известным контекстом. */
 export function createFileResearch(options: CacheOptions) {
   const shared = shareResearch<ResearchFile>();
+  const graph = options.initial?.nodeGraph;
+  const published = new Map<string, number>();
+  for (const node of graph?.nodes ?? []) {
+    if (
+      !node.external &&
+      node.projectId === graph?.projectId &&
+      (node.kind === 'файл' || node.kind === 'file') &&
+      typeof node.codeLines === 'number' &&
+      Number.isSafeInteger(node.codeLines) &&
+      node.codeLines >= 0
+    )
+      published.set(node.relPath, node.codeLines);
+  }
   const namespace = options.settings.llm || options.settings.customLlm ? randomUUID() : '';
   return async (
     path: string,
@@ -54,10 +68,17 @@ export function createFileResearch(options: CacheOptions) {
     expectedContext?: Fingerprints,
   ): Promise<ResearchFile> => {
     await control.checkpoint();
-    const file = await readResearchFile(options.rootDir, path, control.signal);
+    const read = await readResearchFile(options.rootDir, path, control.signal);
+    const current = options.initial?.generation?.fileFingerprints?.[read.path] === read.fingerprint;
+    const file = {
+      ...read,
+      codeLines:
+        (current ? published.get(read.path) : undefined) ?? estimateCodeLines(read.text, read.path),
+    };
     const contextPaths = analyse
       ? [...new Set(context.map(researchPath))].filter((item) => item !== file.path).sort()
       : [];
+    await control.checkpoint();
     const identity = await inspectSelectedFiles({
       rootDir: options.rootDir,
       paths: [file.path],
@@ -66,6 +87,11 @@ export function createFileResearch(options: CacheOptions) {
       signal: control.signal,
     });
     if (identity.fingerprints[file.path] !== file.fingerprint) throw changed(file.path);
+    // После проверки пути и отпечатка ядром адреса и карточки сверяет
+    // createNodeResearch. Не смешиваем их с анализом из файлового кэша.
+    if (options.initial?.generation?.nodeGraph) {
+      return { ...file, page: sourcePage(file), level: 'source', dependencies: {}, reused: false };
+    }
     const requested = Object.fromEntries(
       contextPaths.map((item) => [item, identity.fingerprints[item]!]),
     );

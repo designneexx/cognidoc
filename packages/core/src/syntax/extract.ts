@@ -228,6 +228,16 @@ export function extractDecls(params: ExtractParams): SyntaxDecl[] {
               incomplete: touches(node, params.errors) || touches(outer, params.errors),
             });
 
+            if (kind === 'функция' || kind === 'метод' || kind === 'конструктор') {
+              const fn =
+                node.type === 'variable_declarator'
+                  ? node.childForFieldName('value')
+                  : node.type === 'decorated_definition'
+                    ? node.childForFieldName('definition')
+                    : node;
+              const body = fn?.childForFieldName('body');
+              if (body) decl.body = { from: body.startIndex, to: body.endIndex };
+            }
             found.push(decl);
             stack.push(decl);
             pushed = true;

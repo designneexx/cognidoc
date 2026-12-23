@@ -117,6 +117,7 @@ export type ChatEvent =
   | {
       type: 'research-file';
       path: string;
+      codeLines?: number;
       round: number;
       stage: 'source' | 'documentation' | 'cache';
       description: string;
@@ -150,7 +151,7 @@ export type ChatEvent =
       path: string;
       chars: number;
       truncated: boolean;
-      source: { state: SourceStatus; chars: number };
+      source: { state: SourceStatus; chars: number; codeLines?: number };
     }
   /** Чего не хватило и откуда это взять. Повод для добирающего круга. */
   | { type: 'missing'; round: number; items: MissingItem[] }

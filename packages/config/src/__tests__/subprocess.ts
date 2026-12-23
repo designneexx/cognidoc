@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
  * ровно то, что делает `npx cognidoc`.
  */
 
-const DIST = pathToFileURL(join(process.cwd(), 'packages', 'config', 'dist', 'index.js')).href;
+const DIST = pathToFileURL(join(process.cwd(), 'packages', 'config', 'dist', 'index.cjs')).href;
 
 const HARNESS = `
 const { loadProjectConfig } = await import(${JSON.stringify(DIST)});

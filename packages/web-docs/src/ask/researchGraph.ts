@@ -6,6 +6,8 @@ export type ResearchGraphNode = {
   order: number;
   round: number;
   stage: 'source' | 'documentation' | 'cache';
+  /** Собственные строки файла на момент чтения. У старых ответов поля нет. */
+  codeLines?: number;
   description: string;
   descriptionKind?: 'pending' | 'metadata' | 'analysis' | 'research';
   /** Кандидаты сохраняются, но ребро видно только после чтения обеих сторон. */
@@ -76,8 +78,11 @@ export function recordResearchGraph(
   const path = pathOf(event.path);
   if (!path) return graph;
   const previous = graph.nodes.find((node) => node.path === path);
-  if (event.type === 'reading' && previous) return graph;
-  const node: ResearchGraphNode = previous ?? {
+  const lines = event.type === 'reading' ? event.source.codeLines : event.codeLines;
+  const measured = lines !== undefined && Number.isSafeInteger(lines) && lines >= 0;
+  if (event.type === 'reading' && previous && (!measured || lines === previous.codeLines))
+    return graph;
+  const original: ResearchGraphNode = previous ?? {
     id: path,
     path,
     order: graph.nodes.length + 1,
@@ -86,6 +91,7 @@ export function recordResearchGraph(
     descriptionKind: 'pending',
     description: 'Исходник прочитан. Описание по результатам исследования ещё не получено.',
   };
+  const node = measured ? { ...original, codeLines: lines } : original;
   const updated =
     event.type === 'research-file'
       ? {

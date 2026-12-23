@@ -98,6 +98,19 @@ export type PlanStep = z.infer<typeof planStepSchema>;
 
 export const instructionsSchema = z.object({
   version: z.literal(1),
+  /** Состояние перед первой операцией над файлом. null означает создание. */
+  baseFiles: z
+    .array(
+      z.object({
+        path: z.string().min(1).max(400),
+        sha256: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .nullable(),
+      }),
+    )
+    .max(200)
+    .optional(),
   /** Что это за набор правок одной фразой. */
   summary: z.string().min(1).max(2000),
   /**

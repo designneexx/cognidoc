@@ -4,7 +4,7 @@ import * as esbuild from 'esbuild';
 import { cjsInterop } from '../../scripts/esbuild-cjs-interop.mjs';
 
 execSync(
-  'npx tsc -p tsconfig.build.json --emitDeclarationOnly && npx tsc-alias -p tsconfig.build.json',
+  'tsc -p tsconfig.build.json --emitDeclarationOnly && tsc-alias -p tsconfig.build.json',
   {
     stdio: 'inherit',
   },

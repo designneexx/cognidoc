@@ -104,6 +104,7 @@ function snapshotOf(projectDir: string, relPath: string): Snapshot {
 export function diffsOf(
   projectDir: string,
   operations: { op: string; path?: string; content?: string; find?: string; replace?: string }[],
+  originals?: ReadonlyMap<string, string | null>,
 ): FileDiff[] {
   const snapshots = new Map<string, Snapshot>();
   const current = new Map<string, string>();
@@ -119,7 +120,11 @@ export function diffsOf(
    */
   const initial = (path: string): Snapshot => {
     if (!snapshots.has(path)) {
-      const snapshot = snapshotOf(projectDir, path);
+      const original = originals?.get(path);
+      const snapshot =
+        original === undefined
+          ? snapshotOf(projectDir, path)
+          : { exists: original !== null, text: original ?? '' };
       snapshots.set(path, snapshot);
       current.set(path, snapshot.text);
     }

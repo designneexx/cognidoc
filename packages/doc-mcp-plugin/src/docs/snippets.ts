@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { join } from 'pathe';
+import { assertNoLinks, resolveInside } from '@cognidoc/apply';
 
 /**
  * Кусочки кода по адресам, которые уже знает документация.
@@ -36,7 +36,9 @@ export function createSnippetReader(projectDir: string): SnippetReader {
     let value: string[] | null;
 
     try {
-      const text = await readFile(join(projectDir, relPath), 'utf8');
+      const path = resolveInside(projectDir, relPath);
+      await assertNoLinks(projectDir, path);
+      const text = await readFile(path, 'utf8');
 
       value = text.length > MAX_FILE_BYTES ? null : text.split(/\r?\n/);
     } catch {

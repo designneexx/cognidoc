@@ -1,27 +1,67 @@
 {
-  "name": "@cognidoc/vscode-apply",
+  "name": "cognidoc-vscode-apply",
   "version": "0.1.0",
   "private": true,
-  "description": "Просмотр и применение планов Cognidoc в Visual Studio Code",
+  "displayName": "Cognidoc",
+  "description": "Спроси Вики, планирование, применение и проверка правок в Visual Studio Code",
   "type": "module",
-  "main": "./dist/extension.js",
+  "main": "./dist/extension.cjs",
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": ["Other"],
-  "activationEvents": ["onView:cognidocApply.plans"],
+  "activationEvents": ["onView:cognidocApply.plans", "onView:cognidocApply.chat"],
   "contributes": {
+    "mcpServerDefinitionProviders": [
+      { "id": "cognidocApply.docs", "label": "Cognidoc" }
+    ],
     "configuration": {
       "title": "Cognidoc Apply",
       "properties": {
+        "cognidocApply.generatorPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Абсолютный путь к dist/index.js пакета @cognidoc/cli для обновления документации. По умолчанию используется локальный пакет проекта."
+        },
+        "cognidocApply.checks": {
+          "type": "array",
+          "scope": "resource",
+          "default": [],
+          "description": "Дополнительные проверки и команды запуска из корня проекта. Используйте исполняемый файл и массив аргументов без командной оболочки. Запуск требует подтверждения.",
+          "items": {
+            "type": "object",
+            "required": ["label", "command", "args"],
+            "properties": {
+              "label": { "type": "string" },
+              "command": { "type": "string" },
+              "args": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "cognidocApply.mcpServerPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Абсолютный путь к dist/bin.cjs пакета @cognidoc/doc-mcp. Пустое значение отключает подключение MCP."
+        },
         "cognidocApply.serverUrl": {
           "type": "string",
+          "scope": "resource",
           "default": "http://localhost:4455",
           "description": "Адрес сервера Cognidoc RAG, публикующего планы правок."
         }
       }
     },
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "cognidoc", "title": "Cognidoc", "icon": "media/cognidoc.svg" }
+      ]
+    },
     "views": {
+      "cognidoc": [
+        { "type": "webview", "id": "cognidocApply.chat", "name": "Чат" }
+      ],
       "explorer": [
         {
           "id": "cognidocApply.plans",
@@ -30,6 +70,11 @@
       ]
     },
     "commands": [
+      {
+        "command": "cognidocApply.openChat",
+        "title": "Cognidoc: Открыть чат",
+        "icon": "$(comment-discussion)"
+      },
       {
         "command": "cognidocApply.refresh",
         "title": "Cognidoc: обновить планы"
@@ -45,6 +90,11 @@
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "cognidocApply.openChat",
+          "when": "view == cognidocApply.plans",
+          "group": "navigation"
+        },
         {
           "command": "cognidocApply.refresh",
           "when": "view == cognidocApply.plans",

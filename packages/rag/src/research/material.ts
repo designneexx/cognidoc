@@ -1,3 +1,4 @@
+import { contextInputTokens, estimateContextTokens } from '@cognidoc/contracts';
 import { renderPage } from '../corpus/render';
 import type { CorpusPage, CorpusSource, ResearchEvidence } from '../corpus/types';
 import type { ResearchDecision } from '../schemas/research';
@@ -5,6 +6,21 @@ import type { createFileResearch, ResearchFile } from './cache';
 import { describeResearchFile } from './descriptions';
 import { researchPath } from './files';
 import type { Exploration, ExploreRequest } from './types';
+
+/** Неявные соседи не должны вытеснять сам исходник и инструкции автора.
+ * Явный contexts из решения модели имеет приоритет и проверяется целиком. */
+function nearbyContext(path: string, state: Exploration, window: number): string[] {
+  let left = contextInputTokens(window) / 4;
+  const selected: string[] = [];
+  for (const file of [...state.files.values()].slice(-8).reverse()) {
+    if (file.path === path) continue;
+    const cost = Number.isFinite(left) ? estimateContextTokens(file.text) : 0;
+    if (cost > left) continue;
+    left -= cost;
+    selected.push(file.path);
+  }
+  return selected;
+}
 
 export async function readOne(
   path: string,
@@ -19,10 +35,18 @@ export async function readOne(
   try {
     path = researchPath(path);
     const previous = state.files.get(path);
-    if (previous && (!analyse || (previous.level === 'analysis' && !reason?.trim()))) return false;
-    if (previous?.level === 'analysis' && !contextPaths) return false;
+    if (previous && !analyse) return false;
+    const attempted =
+      previous && state.attempts.has(JSON.stringify([path, true, previous.fingerprint]));
+    if ((previous?.level === 'analysis' || attempted) && (!reason?.trim() || !contextPaths))
+      return false;
     const context = analyse
-      ? [...new Set(contextPaths?.map(researchPath) ?? [...state.files.keys()].slice(-8))]
+      ? [
+          ...new Set(
+            contextPaths?.map(researchPath) ??
+              nearbyContext(path, state, request.config.contextTokens),
+          ),
+        ]
           .filter((file) => file !== path)
           .sort()
       : [];
@@ -57,12 +81,18 @@ export async function readOne(
       analyse ? expectedContext : undefined,
     );
     await request.control.checkpoint();
-    state.files.set(path, file);
+    const same = previous?.fingerprint === file.fingerprint;
+    if (analyse) {
+      state.attempts.add(JSON.stringify([path, true, file.fingerprint]));
+      state.attempts.add(JSON.stringify([path, true, file.fingerprint, expectedContext]));
+    }
     if (file.limitation) {
-      state.attempts.add(JSON.stringify([path, analyse, file.fingerprint, expectedContext]));
       state.errors.push(file.limitation);
       request.emit({ type: 'stage', stage: 'gate', note: file.limitation });
+      // Не заменяем готовый анализ в этом же ответе неудачным уточнением.
+      if (same && previous.level === 'analysis') return false;
     }
+    state.files.set(path, file);
     state.known.add(path);
     if (!previous) state.newFiles++;
     // История свидетельств предотвращает A → B → A. Это не provenance текущего документа:
@@ -82,14 +112,21 @@ export async function readOne(
         newEdges.push(edge);
       }
     }
-    request.emit({
-      type: 'reading',
-      path,
-      chars: file.text.length,
-      truncated: false,
-      source: { state: file.text ? 'ok' : 'empty', chars: file.text.length },
-    });
+    if (!same)
+      request.emit({
+        type: 'reading',
+        path,
+        chars: file.text.length,
+        truncated: false,
+        source: {
+          state: file.text ? 'ok' : 'empty',
+          chars: file.text.length,
+          codeLines: file.codeLines,
+        },
+      });
+    if (same && file.limitation) return true;
     request.emit(describeResearchFile(file, state.rounds));
+    if (same && !newEdges.length) return true;
     request.emit({
       type: 'research',
       kind: 'source',
@@ -98,7 +135,9 @@ export async function readOne(
         ? file.level === 'analysis'
           ? 'Использую сохранённую документацию'
           : 'Использую сохранённый материал'
-        : 'Материал сохранён',
+        : state.nodeAnalyses
+          ? 'Исходник прочитан'
+          : 'Материал сохранён',
       paths: [path],
       edges: newEdges,
       fingerprints: { [path]: file.fingerprint },
@@ -173,6 +212,7 @@ export function sourceOf(files: Map<string, ResearchFile>, notes?: ResearchNotes
     text: renderPage(file.page),
     brief: `${file.page.title ?? file.path}: ${file.page.purpose ?? ''}`,
     raw: file.text,
+    codeLines: file.codeLines,
     rawState: file.text ? 'ok' : 'empty',
     nodes: file.page.nodes ?? [],
     dependsOn: (file.page.dependsOn ?? []).map((item) => item.relPath),

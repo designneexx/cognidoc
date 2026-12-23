@@ -73,6 +73,8 @@ export type RagConfig = {
   planOverlapLines: number;
   /** Сколько фрагментов допускается на один файл: дальше — честно в «не хватило». */
   planMaxFragments: number;
+  /** Независимый предел ответа провайдера, даже когда в окне остаётся больше места. */
+  planMaxOutputTokens?: number;
   /**
    * Потолок ответа модели в символах.
    *
@@ -222,6 +224,7 @@ export function loadRagConfig(settings: RagSettings = {}): RagConfig {
     planChunkChars: intEnv('RAG_PLAN_CHUNK_CHARS', 22_000),
     planOverlapLines: intEnv('RAG_PLAN_OVERLAP', 10),
     planMaxFragments: intEnv('RAG_PLAN_MAX_FRAGMENTS', 28),
+    planMaxOutputTokens: intEnv('RAG_PLAN_MAX_OUTPUT_TOKENS', 16_384),
     outputCharBudget: intEnv('RAG_OUTPUT_CHARS', 120_000),
 
     maxRounds: Math.max(1, pick(settings.maxRounds, intEnv('RAG_MAX_ROUNDS', 2))),

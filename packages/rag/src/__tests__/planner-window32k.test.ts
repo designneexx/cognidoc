@@ -1,12 +1,15 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { contextInputTokens, estimateContextMessagesTokens } from '@cognidoc/contracts';
 import { describe, expect, it } from 'vitest';
 import { loadRagConfig } from '../config';
 import type { CorpusPage } from '../corpus/types';
 import type { CompleteParams, Llm } from '../llm';
+import { splitSource } from '../planner/fragments';
 import { buildPlan } from '../planner/plan';
+import { renderMaterial } from '../planner/render';
 
 function page(path: string): CorpusPage {
   return {
@@ -22,6 +25,109 @@ function page(path: string): CorpusPage {
 }
 
 describe('планировщик с окном 32K', () => {
+  it('делит даже длинную строку без потерь и при лимите отдаёт приоритет найденному узлу', () => {
+    const path = 'src/data.ts';
+    const longLine = 'x'.repeat(1999) + '🌿' + 'x'.repeat(5999);
+    const parts = splitSource(longLine, 2000, 5);
+    expect(parts.every((part) => part.text.length <= 2000)).toBe(true);
+    expect(parts.map((part) => part.text).join('')).toBe(longLine);
+    expect(parts[1]?.text.startsWith('🌿')).toBe(true);
+    const tail = '// Важный узел в конце файла';
+    const material = renderMaterial(
+      {
+        pages: [{ ...page(path), raw: longLine + '\n' + tail, nodeEvidence: true }],
+        research: {
+          fileDescriptions: [],
+          findings: [],
+          excerpts: [{ path, fromLine: 2, toLine: 2, text: tail }],
+        },
+        lines: () => [],
+        slice: () => '',
+      },
+      { edit: [path], create: [], read: [], missing: [] },
+      3000,
+      { ...loadRagConfig({ contextTokens: 32768 }), planChunkChars: 2000, planMaxFragments: 1 },
+    );
+    expect(material.sent[0]?.content).toBe('partial');
+    expect(material.chunked[0]?.fragments.map((f) => f.text)).toEqual([tail]);
+    expect(material.missing[0]).toContain('Показано 1 из 6');
+  });
+
+  it('разбирает настоящий plan.ts по фрагментам с адресными данными из узлового исследования', async () => {
+    const root = fileURLToPath(new URL('../../../..', import.meta.url));
+    const path = 'packages/rag/src/planner/plan.ts';
+    const contextPath = 'packages/rag/src/planner/select.ts';
+    const calls: CompleteParams[] = [];
+    const config = loadRagConfig({ contextTokens: 32768, contextCharBudget: 38000 });
+    const llm: Llm = {
+      async complete(params) {
+        calls.push(params);
+        return JSON.stringify({ edit: [path], read: [contextPath] });
+      },
+      async completeFull(params) {
+        return { text: await this.complete(params), stop: 'stop' };
+      },
+      async stream(params, emit) {
+        calls.push(params);
+        const content = params.messages.at(-1)!.content;
+        const anchor = 'const MAX_PARSE_RETRIES = 2;';
+        const text = !params.json
+          ? 'Отчёт'
+          : JSON.stringify({
+              summary: 'Пересмотр лимита',
+              steps: [{ order: 1, title: 'Изменить лимит', file: path, action: 'Изменить лимит' }],
+              operations: content.includes(anchor)
+                ? [{ op: 'patch', path, find: anchor, replace: 'const MAX_PARSE_RETRIES = 3;' }]
+                : [],
+            });
+        emit(text);
+        return { text, stop: 'stop' };
+      },
+    };
+    const result = await buildPlan({
+      task: 'Пересмотри лимит повторов',
+      projectDir: root,
+      llm,
+      config,
+      inventory: 'Структура проекта\n'.repeat(5000),
+      source: {
+        pages: [
+          {
+            ...page(path),
+            nodeEvidence: true,
+            text: 'Карточка узла callPlan. Потребитель buildPlan.',
+          },
+          { ...page(contextPath), nodeEvidence: true, text: 'Карточка узла selectFiles.' },
+        ],
+        research: {
+          fileDescriptions: [],
+          findings: [],
+          excerpts: [
+            { path: contextPath, fromLine: 300, toLine: 301, text: '// SELECT_NODE_NEAR_TAIL' },
+          ],
+        },
+        lines: () => [],
+        slice: () => '',
+      },
+    });
+    for (const call of calls) {
+      expect(estimateContextMessagesTokens(call.messages)).toBeLessThanOrEqual(
+        contextInputTokens(32768, call.maxTokens),
+      );
+    }
+    const sent = calls.map((c) => c.messages.at(-1)!.content);
+    expect(sent[0]).toContain('Карточка узла callPlan');
+    expect(sent[1]).toContain('Карточка узла selectFiles');
+    expect(sent[1]).toContain('// SELECT_NODE_NEAR_TAIL');
+    const chunks = sent.filter((t) => t.includes('ИСХОДНИК (только этот участок)'));
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks[0]).toContain('export type PlanBuildResult');
+    expect(chunks.at(-1)).toContain('async function repairEmptyPlan');
+    expect(chunks.at(-1)).toContain('Уже предложенные операции');
+    expect(result.instructions.steps).toHaveLength(1);
+    expect(result.instructions.operations).toHaveLength(1);
+    expect(result.diffs[0]?.after).toContain('const MAX_PARSE_RETRIES = 3;');
+  });
   it('читает крупный файл частями при большом каталоге, сохраняя хвост для patch', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cognidoc-plan32k-'));
     const path = 'src/example.ts';

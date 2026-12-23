@@ -26,6 +26,65 @@ function analyse(files: Record<string, string>, projectId = 'app') {
 }
 
 describe('узловая структура', () => {
+  it('считает собственные строки тела для графа без изменения адресов и исходников', () => {
+    const content = [
+      'function sourceCode(a, b) {',
+      '  console.log(a, b);',
+      '  otherFunc();',
+      '  return childFunction(a, b);',
+      '} /* 3 строки кода */',
+      'function otherFunc() {',
+      '  return 0;',
+      '} /* 1 строка кода */',
+      'function childFunction(a, b) {',
+      '  otherFunc();',
+      '  return deepFunc(a, b);',
+      '} /* 2 строки кода */',
+      'function deepFunc(a, b) {',
+      "  console.log('Hello, world!');",
+      '  return 1;',
+      '} /* 2 строки кода */',
+    ].join('\r\n');
+    const { find, snippets } = analyse({ 'example.js': content });
+    expect(find('sourceCode')).toMatchObject({ fromLine: 1, toLine: 5, codeLines: 3 });
+    expect(find('otherFunc').codeLines).toBe(1);
+    expect(find('childFunction').codeLines).toBe(2);
+    expect(find('deepFunc').codeLines).toBe(2);
+    expect(find('example.js').codeLines).toBe(8);
+    expect(snippets.get(find('example.js').id)).toBe(content);
+  });
+
+  it('различает заголовок, пустое тело, многострочный комментарий и похожий текст в строке', () => {
+    const { find } = analyse({
+      'example.ts': [
+        'export function work(',
+        '  name: string, /* тип */',
+        '): string {',
+        '  // комментарий',
+        '',
+        '  console.log("🎨"); /* начало',
+        '    середина',
+        '    конец */ return name;',
+        '}',
+        'export const empty = () => { /* нет кода */ };',
+        'export const arrow = (n: number) => n + 1;',
+        'class Example { run() { return 42; } }',
+        'function literal() {',
+        '  return `данные',
+        '  // часть строки',
+        '  конец`;',
+        '}',
+      ].join('\n'),
+      'example.py': '@decorator\ndef test():\n    """Documentation."""\n    # note\n    return 1',
+    });
+    expect(find('work').codeLines).toBe(2);
+    expect(find('empty').codeLines).toBe(0);
+    expect(find('arrow').codeLines).toBe(1);
+    expect(find('run', 'Example').codeLines).toBe(1);
+    expect(find('literal').codeLines).toBe(3);
+    expect(find('test').codeLines).toBe(1);
+  });
+
   it('различает владельцев, сохраняет адрес при переносе и отделяет содержимое от идентичности', () => {
     const source = 'class A { run(){return 0} }\nclass B { run(){return 2} }';
     const before = analyse({ 'lib.ts': source });

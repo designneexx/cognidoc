@@ -135,6 +135,7 @@ describe('answer after adaptive research', () => {
     });
     expect(prompts.join('\n')).toContain('DECISIVE_LAST_SOURCE');
     expect(prompts.join('\n')).toContain('Не проверены внешние вызовы');
+    expect(events.filter((event) => event.type === 'reading')).toEqual([]);
     expect(events).toContainEqual(
       expect.objectContaining({ type: 'done', sources: pages.map((page) => page.path) }),
     );

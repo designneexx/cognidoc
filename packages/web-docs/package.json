@@ -4,9 +4,17 @@
   "private": true,
   "type": "module",
   "description": "Веб-просмотр представления проекта, которое генерирует @cognidoc/core",
+  "bin": {
+    "cognidoc-web": "./bin/cognidoc-web.mjs"
+  },
+  "files": [
+    "bin/cognidoc-web.mjs",
+    "dist"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "prepack": "npm run build",
     "preview": "vite preview",
     "lint:check": "eslint src",
     "lint:write": "eslint src --fix",
@@ -14,31 +22,29 @@
     "yalc:publish": "yalc publish",
     "yalc:push": "yalc push"
   },
-  "dependencies": {
+  "devDependencies": {
+    "@cognidoc/contracts": "^0.1.0",
     "@dagrejs/dagre": "^3.1.3",
     "@fontsource/inter": "^5.2.6",
     "@git-diff-view/file": "^0.1.8",
     "@git-diff-view/react": "^0.1.8",
-    "@xyflow/react": "^12.12.1",
-    "3d-force-graph": "^1.77.0",
-    "diff": "^9.0.0",
-    "marked": "^18.4.0",
-    "pathe": "^2.0.3",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "react-markdown": "^10.1.0",
-    "react-router-dom": "^7.1.0",
-    "rehype-slug": "^6.0.0",
-    "remark-gfm": "^4.0.0",
-    "three": "^0.180.0"
-  },
-  "devDependencies": {
-    "@cognidoc/contracts": "^0.1.0",
     "@types/dagre": "^0.7.54",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/three": "^0.187.0",
-    "@vitejs/plugin-react": "^4.3.4",
-    "vite": "^7.3.6"
+    "@vitejs/plugin-react": "^4.7.0",
+    "@xyflow/react": "^12.12.1",
+    "3d-force-graph": "^1.77.0",
+    "diff": "^9.0.0",
+    "marked": "^15.0.12",
+    "pathe": "^2.0.3",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-markdown": "^10.1.0",
+    "react-router-dom": "^6.30.6",
+    "rehype-slug": "^6.0.0",
+    "remark-gfm": "^4.0.0",
+    "three": "^0.180.0",
+    "vite": "^6.4.3"
   }
 }

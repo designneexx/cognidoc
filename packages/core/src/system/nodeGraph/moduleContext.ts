@@ -37,6 +37,7 @@ export function recordDocstring(node: SyntaxNode, facts: TreeFacts): void {
   if (body.namedChildren.find((n) => n.type !== 'comment')?.startIndex !== node.startIndex) return;
   const match = /^(?:r|u)?("""|'''|"|')([\s\S]*)\1$/i.exec(node.text);
   if (!match) return;
+  facts.commentSpans.push({ from: node.startIndex, to: node.endIndex });
   (facts.docstrings ??= []).push({
     ownerLine,
     fromLine: node.startPosition.row + 1,

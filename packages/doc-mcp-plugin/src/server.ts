@@ -7,6 +7,7 @@ import type { DocIndex } from './docs/load';
 import { renderNodeDetail, renderOverview, renderPageCompact } from './docs/render';
 import { resolveNode } from './docs/search';
 import { createSnippetReader } from './docs/snippets';
+import { createRagBridge } from './mcp/ragBridge';
 import { guard } from './mcp/result';
 import { createUsageLog } from './mcp/usage';
 import { categoryNames } from './tools/categories';
@@ -21,6 +22,7 @@ import {
   PAGE_DESCRIPTION,
 } from './tools/descriptions';
 import { gather, renderGather } from './tools/gather';
+import { registerPlanning } from './tools/planning';
 
 /**
  * Регистрация инструментов поверх готового индекса.
@@ -33,6 +35,7 @@ export function createServer(
   getIndex: () => Promise<DocIndex>,
   config: DocMcpConfig,
   semantic?: SemanticFinder,
+  bridge = config.ragUrl ? createRagBridge(config.projectDir, config.ragUrl) : undefined,
 ): McpServer {
   const server = new McpServer({ name: 'cognidoc-docs', version: '0.1.0' });
   const usage = createUsageLog(config.projectDir);
@@ -44,6 +47,7 @@ export function createServer(
   registerNode(server, getIndex, usage);
   registerContext(server, getIndex, usage);
   registerDrift(server, getIndex, config, usage);
+  if (bridge) registerPlanning(server, bridge, config.projectDir, usage);
 
   return server;
 }
@@ -134,8 +138,6 @@ function registerGather(
   config: DocMcpConfig,
   usage: Usage,
 ): void {
-  const snippets = createSnippetReader(config.projectDir);
-
   server.registerTool(
     'docs_gather',
     {
@@ -169,7 +171,8 @@ function registerGather(
         const result = await gather({
           index,
           input,
-          snippets,
+          // Один снимок на вызов. После редактирования в VS Code перечитываем файл.
+          snippets: createSnippetReader(config.projectDir),
         });
 
         return {

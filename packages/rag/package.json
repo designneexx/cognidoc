@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "description": "«Спроси Вики»: ответы на вопросы о проекте по представлению, которое сгенерировал @cognidoc/core",
   "private": false,
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -34,14 +37,15 @@
     "@cognidoc/core": "^0.1.0",
     "@cognidoc/apply": "^0.1.0",
     "@cognidoc/config": "^0.1.0",
+    "@cognidoc/contracts": "^0.1.0",
     "@llamaindex/openai": "^0.4.20",
     "@llamaindex/postgres": "^0.0.65",
     "commander": "^12.1.0",
     "dotenv": "^17.4.2",
+    "esbuild": "^0.25.0",
     "express": "^5.1.0",
     "jsonrepair": "^3.15.0",
     "llamaindex": "^0.12.1",
-    "openai": "^7.4.0",
     "pathe": "^2.0.3",
     "pg": "^8.23.1",
     "pgvector": "^0.2.0",
@@ -51,6 +55,7 @@
   "devDependencies": {
     "@types/express": "^5.0.0",
     "@types/pg": "^8.23.1",
+    "openai": "^7.4.0",
     "tsx": "^4.19.2"
   }
 }

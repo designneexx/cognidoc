@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src {{source}}; script-src 'nonce-{{nonce}}';"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="{{media}}/chat.css" />
+    <title>Cognidoc</title>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <button id="wiki" aria-pressed="true">Спроси Вики</button>
+        <button id="plan" aria-pressed="false">Планировщик</button>
+        <button id="new" aria-label="Новый диалог" title="Новый диалог">＋</button>
+      </div>
+      <div class="tools">
+        <button id="folder" title="Папка проекта">Проект</button>
+        <button id="check" hidden>Проверки и запуск</button>
+      </div>
+      <div class="notice" id="notice" hidden>
+        Документация может быть устаревшей. <button id="docs">Обновить</button>
+      </div>
+    </header>
+    <main id="messages" tabindex="0" aria-label="История разговора"></main>
+    <footer>
+      <div id="blocked" class="alert warning" role="alert" hidden>
+        <strong>Планирование не началось</strong>
+        <div>
+          Сохраните файлы и отправьте задачу повторно. Можно продолжить по версиям на диске без
+          несохранённых правок.
+        </div>
+        <div id="dirtyFiles"></div>
+        <button id="disk">Продолжить по файлам на диске</button>
+      </div>
+      <div id="git" role="alert" hidden></div>
+      <div id="timer" hidden></div>
+      <div id="status" role="status" hidden></div>
+      <div id="actions" hidden>
+        <div id="diffs"></div>
+        <div class="bar">
+          <button id="reject">Отклонить</button>
+          <button id="apply" class="primary">Применить изменения</button>
+        </div>
+      </div>
+      <button id="repair" hidden>Уточнить по результатам проверок</button>
+      <form>
+        <div id="context" hidden>
+          <label for="feedback">Проверьте, что можно отправить модели</label>
+          <textarea id="feedback" rows="5" maxlength="7600" spellcheck="false"></textarea>
+          <button type="button" id="remove">Убрать диагностику</button>
+        </div>
+        <textarea
+          id="input"
+          rows="3"
+          aria-label="Сообщение"
+          maxlength="120000"
+          placeholder="Задайте вопрос о проекте"
+        ></textarea>
+        <div class="bar">
+          <span>Shift + Enter · перенос</span>
+          <button id="stop" type="button" hidden>Остановить</button>
+          <button id="send" class="primary" type="submit" disabled>Отправить ↑</button>
+        </div>
+      </form>
+    </footer>
+    <script nonce="{{nonce}}" src="{{media}}/chat.js"></script>
+  </body>
+</html>

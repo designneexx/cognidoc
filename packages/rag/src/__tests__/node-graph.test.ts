@@ -1,11 +1,17 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AtomicNode, NodeHypothesis } from '@cognidoc/contracts';
+import {
+  contextInputTokens,
+  estimateContextMessagesTokens,
+  type AtomicNode,
+  type NodeHypothesis,
+} from '@cognidoc/contracts';
 import { inspectNodeGraphConfig } from '@cognidoc/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createResearchControl } from '../chat/control';
+import type { ChatEvent } from '../chat/events';
 import { renderSectionMaterial } from '../chat/stages/sections';
 import { writeSingle } from '../chat/stages/write';
 import { createState } from '../chat/state';
@@ -168,6 +174,16 @@ async function prepare() {
 }
 
 describe('документационный граф в Вики', () => {
+  it('использует объём файла из снимка только при совпадении отпечатка', async () => {
+    const { rootDir, initial, ask } = await prepare();
+    const graph = initial.nodeGraph!;
+    const file = { ...graph.nodes[0]!, id: 'file', kind: 'файл', codeLines: 3 };
+    graph.nodes.push(file, { ...file, id: 'other', projectId: 'other', codeLines: 99 });
+    expect((await ask(['client.ts'])).source.pages[0]?.codeLines).toBe(3);
+    await writeFile(join(rootDir, 'client.ts'), '// Удалено\n');
+    expect((await ask(['client.ts'])).source.pages[0]?.codeLines).toBe(0);
+  });
+
   it('держит тестовые сценарии отдельно от рабочих потребителей и ограничивает их число', () => {
     const doc = fixture();
     const graph = doc.nodeGraph!;
@@ -258,7 +274,90 @@ describe('документационный граф в Вики', () => {
     const index = { documentation: async () => published } as unknown as DocIndex;
     const wiki = await createWiki(rootDir, { index, research: store, coreSettings: {}, llm });
     expect(await wiki.documentation()).toEqual(published);
-    expect(JSON.stringify(await store.getFile('client.ts'))).not.toContain('РеестрСчетов');
+    expect(await store.listFiles()).toEqual([]);
+  });
+
+  it('выбирает строки большого plan.ts из узлового снимка без повторного анализа файла при 32K', async () => {
+    const { rootDir, initial, store } = await prepare();
+    const path = 'plan.ts';
+    const raw = await readFile(new URL('../planner/plan.ts', import.meta.url), 'utf8');
+    const lines = raw.split(/\r?\n/);
+    const fromLine =
+      lines.findIndex((line) => line.startsWith('export async function buildPlan(')) + 1;
+    expect(fromLine).toBeGreaterThan(0);
+    const end = lines.indexOf('}', fromLine) + 1;
+    expect(end).toBeGreaterThan(fromLine + 200);
+    await writeFile(join(rootDir, path), raw);
+    const node: AtomicNode = {
+      ...initial.nodeGraph!.nodes[0]!,
+      name: 'buildPlan',
+      id: 'planner',
+      relPath: path,
+      fromLine,
+      toLine: end,
+      declaration: lines[fromLine - 1]!,
+      hash: hash(lines.slice(fromLine - 1, end).join('\n')),
+    };
+    initial.nodeGraph!.nodes.push(node);
+    initial.nodeGraph!.documentation.push({
+      id: node.id,
+      source: 'model',
+      description: 'Проверенная карточка планировщика',
+      sources: [node.id],
+      significance: 'standalone',
+      questions: [],
+    });
+    initial.generation!.fileFingerprints![path] = hash(raw);
+    initial.pages[path] = {
+      relPath: path,
+      nodes: [{ ...node, description: 'Проверенная карточка планировщика' }],
+    };
+    const events: ChatEvent[] = [];
+    const steps = [
+      { read: [path], analyse: [path] },
+      { read: ['client.ts'], analyse: ['./plan.ts'] },
+      { enough: true },
+    ];
+    const messages: CompleteParams['messages'][] = [];
+    const core = {
+      complete: vi.fn().mockRejectedValue(new Error('Unexpected full-file analysis')),
+    };
+    const result = await createExplorer({ initial, rootDir, store, settings: { llm: core } })({
+      question: 'Что делает buildPlan?',
+      config,
+      control: createResearchControl(),
+      emit: (event) => events.push(event),
+      llm: {
+        complete: async (params) => {
+          messages.push(params.messages);
+          return JSON.stringify(steps.shift());
+        },
+        completeFull: vi.fn(),
+        stream: vi.fn(),
+      },
+    });
+    for (const request of messages) {
+      expect(estimateContextMessagesTokens(request)).toBeLessThanOrEqual(contextInputTokens(32768));
+    }
+    expect(messages[1]?.at(-1)?.content).toContain('Проверенная карточка планировщика');
+    expect(messages[1]?.at(-1)?.content).toContain(
+      `ВЫБРАННЫЙ ФРАГМЕНТ plan.ts:${fromLine}–${fromLine + 99}`,
+    );
+    expect(result.source.research?.excerpts).toEqual([
+      expect.objectContaining({
+        path,
+        fromLine,
+        toLine: fromLine + 99,
+        text: expect.stringContaining('export async function buildPlan('),
+      }),
+      expect.objectContaining({ path, fromLine: end - 99, toLine: end }),
+    ]);
+    expect(result.source.pages[0]?.nodeEvidence).toBe(true);
+    expect(core.complete).not.toHaveBeenCalled();
+    expect(result.source.pages[0]?.raw).toBe(raw);
+    expect(events.filter((e) => e.type === 'reading' && e.path === path)).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'stage' && e.note.startsWith('Анализирую'))).toEqual([]);
+    expect(await store.listFiles()).toEqual([]);
   });
 
   it('не принимает данные нечитанного или изменённого источника и отличает внешний проект с тем же путём', async () => {
@@ -279,6 +378,48 @@ describe('документационный граф в Вики', () => {
     expect(changed.source.pages[1]!.text).not.toContain('Описание invoice');
     expect(changed.source.pages[1]!.raw).toContain('def tax');
     expect(buildCorpusMap(changed.source.pages).linksOf('client.ts')).toEqual([]);
+  });
+
+  it('не использует адреса устаревшего графа и сохраняет inspect текущего исходника без файловых авторов', async () => {
+    const { rootDir, initial, store } = await prepare();
+    const path = 'client.ts';
+    const raw = '// moved\nexport function currentInvoice() { return 73; }';
+    await writeFile(join(rootDir, path), raw);
+    const steps = [
+      { analyse: [path] },
+      { analyse: [path], inspect: [{ path, fromLine: 2, toLine: 2 }] },
+      { enough: true },
+    ];
+    const core = {
+      complete: vi.fn().mockRejectedValue(new Error('Unexpected full-file analysis')),
+    };
+    const events: ChatEvent[] = [];
+    const result = await createExplorer({ initial, rootDir, store, settings: { llm: core } })({
+      question,
+      config,
+      control: createResearchControl(),
+      emit: (event) => events.push(event),
+      llm: {
+        complete: async () => JSON.stringify(steps.shift()),
+        completeFull: vi.fn(),
+        stream: vi.fn(),
+      },
+    });
+    expect(result.source.pages[0]?.text).not.toContain('Описание loadInvoice');
+    expect(result.source.pages[0]?.raw).toBe(raw);
+    expect(result.source.research?.excerpts).toEqual([
+      expect.objectContaining({
+        path,
+        fromLine: 2,
+        toLine: 2,
+        text: expect.stringContaining('return 73'),
+      }),
+    ]);
+    expect(core.complete).not.toHaveBeenCalled();
+    expect(events.filter((e) => e.type === 'reading')).toHaveLength(1);
+    expect(
+      events.filter((e) => e.type === 'stage' && e.note.includes('нет актуальных адресов')),
+    ).toHaveLength(1);
   });
 
   it.each([{ dryRun: true }, { configFingerprint: 'old' }, { rulesVersion: 'old' }])(

@@ -2,12 +2,14 @@ import ForceGraph3D from '3d-force-graph';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { AnswerResearchGraph } from '../ask/researchGraph';
+import { useDocumentation } from '../docs/doc';
 import {
   answerNodeLabel,
   answerSceneData,
   type AnswerSceneData,
   type AnswerSceneNode,
 } from './answerGraphModel';
+import { fileCodeLines } from './projectGraphModel';
 
 type GraphApi = {
   graphData(data: AnswerSceneData): GraphApi;
@@ -28,19 +30,18 @@ type GraphApi = {
   _destructor(): void;
 };
 
-function numberedNode(node: AnswerSceneNode): THREE.Object3D {
+function numberedNode(node: AnswerSceneNode) {
   const group = new THREE.Group();
-  group.add(
-    new THREE.Mesh(
-      new THREE.SphereGeometry(5, 16, 12),
-      new THREE.MeshStandardMaterial({ color: node.color, roughness: 0.5, metalness: 0.12 }),
-    ),
+  const sphere = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 16, 12),
+    new THREE.MeshStandardMaterial({ color: node.color, roughness: 0.5, metalness: 0.12 }),
   );
+  group.add(sphere);
   const canvas = document.createElement('canvas');
   canvas.width = 96;
   canvas.height = 64;
   const context = canvas.getContext('2d');
-  if (!context) return group;
+  if (!context) return { node, group, sphere, label: undefined };
   context.fillStyle = '#ffffff';
   context.font = 'bold 42px sans-serif';
   context.textAlign = 'center';
@@ -48,25 +49,9 @@ function numberedNode(node: AnswerSceneNode): THREE.Object3D {
   const label = new THREE.Sprite(
     new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthTest: false }),
   );
-  label.position.y = 10;
   label.scale.set(18, 12, 1);
   group.add(label);
-  return group;
-}
-
-function disposeNodes(objects: THREE.Object3D[]): void {
-  objects.forEach((object) =>
-    object.traverse((child) => {
-      if (child instanceof THREE.Mesh) child.geometry.dispose();
-      if (child instanceof THREE.Mesh || child instanceof THREE.Sprite) {
-        const materials = Array.isArray(child.material) ? child.material : [child.material];
-        materials.forEach((material) => {
-          if ('map' in material && material.map instanceof THREE.Texture) material.map.dispose();
-          material.dispose();
-        });
-      }
-    }),
-  );
+  return { node, group, sphere, label };
 }
 
 /** A live scene containing only the files from this answer's research trace. */
@@ -79,13 +64,16 @@ export function AnswerGraphScene({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<GraphApi | null>(null);
-  const objects = useRef(new Map<string, THREE.Object3D>());
+  const objects = useRef(new Map<string, ReturnType<typeof numberedNode>>());
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
   const [failed, setFailed] = useState(false);
-  const data = useMemo(() => answerSceneData(graph), [graph]);
-  const dataRef = useRef(data);
-  dataRef.current = data;
+  const doc = useDocumentation();
+  const data = useMemo(() => {
+    const fallback =
+      doc && graph.nodes.some((node) => node.codeLines == null) ? fileCodeLines(doc) : undefined;
+    return answerSceneData(graph, fallback);
+  }, [graph, doc]);
   const firstFit = useRef(false);
 
   useEffect(() => {
@@ -107,15 +95,7 @@ export function AnswerGraphScene({
         .width(width)
         .height(height)
         .nodeLabel(answerNodeLabel)
-        .nodeThreeObject((node) => {
-          const object = objects.current.get(node.id) ?? numberedNode(node);
-          objects.current.set(node.id, object);
-          object.traverse((child) => {
-            if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial)
-              child.material.color.set(node.color);
-          });
-          return object;
-        })
+        .nodeThreeObject((node) => objects.current.get(node.id)!.group)
         .linkColor((link) => (link.kind === 'sequence' ? '#58a6ff' : '#a371f7'))
         .linkWidth((link) => (link.kind === 'sequence' ? 1.8 : 0.6))
         .linkOpacity(0.75)
@@ -125,8 +105,7 @@ export function AnswerGraphScene({
           getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#0d1117',
         )
         .showNavInfo(false)
-        .enableNodeDrag(false)
-        .graphData(dataRef.current);
+        .enableNodeDrag(false);
       canvas = instance.renderer().domElement;
       canvas.addEventListener('webglcontextlost', fail);
       const resize = (): void => {
@@ -147,7 +126,12 @@ export function AnswerGraphScene({
       observer?.disconnect();
       canvas?.removeEventListener('webglcontextlost', fail);
       instance?._destructor();
-      disposeNodes([...objects.current.values()]);
+      for (const { sphere, label } of objects.current.values()) {
+        sphere.geometry.dispose();
+        sphere.material.dispose();
+        label?.material.map?.dispose();
+        label?.material.dispose();
+      }
       objects.current.clear();
       apiRef.current = null;
     };
@@ -155,7 +139,18 @@ export function AnswerGraphScene({
 
   useEffect(() => {
     if (failed || !apiRef.current) return;
-    apiRef.current.graphData(data);
+    // ForceGraph сопоставляет объекты по ссылке. Если заменить данные узла, но
+    // переиспользовать его Mesh, движок удалит Mesh вместе со старым объектом.
+    const nodes = data.nodes.map((next) => {
+      const current = objects.current.get(next.id) ?? numberedNode(next);
+      objects.current.set(next.id, current);
+      Object.assign(current.node, next);
+      current.sphere.material.color.set(next.color);
+      current.sphere.scale.setScalar(next.size);
+      if (current.label) current.label.position.y = next.size + 5;
+      return current.node;
+    });
+    apiRef.current.graphData({ nodes, links: data.links });
     if (firstFit.current || !data.nodes.length) return;
     const frame = requestAnimationFrame(() => {
       apiRef.current?.zoomToFit(0, 45);
