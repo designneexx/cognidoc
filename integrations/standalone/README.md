@@ -1,5 +1,10 @@
 # Cognidoc для локального шлюза
 
+Сборка `local.3` содержит готовый Tree-sitter для Windows x64 и Node.js 20.10.0.
+Компилятор и обновление Node.js для установки не нужны. В PowerShell запускайте
+локальную команду `.\node_modules\.bin\cognidoc-gen.cmd --help`, чтобы исключить
+старую глобальную установку.
+
 Это автономная установка с фронтом, MCP и командами `cognidoc-gen`, `cognidoc-rag`, `cognidoc-web` и `cognidoc-serve`. Скопируйте шаблоны `cognidoc.config.mts` и `.env.example` из комплекта в корень сервиса, сохраните настройки в `.env`. Запустите шлюз и PostgreSQL. В отдельной папке мира используйте конфиг с `world: true`.
 
 ```sh

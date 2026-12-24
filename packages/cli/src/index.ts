@@ -3,26 +3,32 @@ import { writeSync } from 'node:fs';
 import { createProgram } from './cli';
 import { runEdit } from './edit';
 
+function diagnostic(message: string) {
+  const line = `[cognidoc-gen] ${message}\n`;
+  // В консоли Windows TTY преобразует Unicode для WriteConsoleW. Запись
+  // байтов напрямую в дескриптор 2 зависит от текущей кодовой страницы.
+  if (process.stderr.isTTY) process.stderr.write(line);
+  else writeSync(2, line);
+}
+
 async function main(): Promise<void> {
   let stage = '';
   function progress(next: string) {
     stage = next;
-    // Асинхронная запись в pipe может пропасть при сбое нативного модуля.
-    writeSync(2, `[cognidoc-gen] ${stage}\n`);
+    diagnostic(stage);
   }
   function interrupted(code: number) {
     if (!stage || code !== 0) return;
     process.exitCode = 1;
-    writeSync(
-      2,
-      `[cognidoc-gen] Генерация не завершена. Последний этап — ${stage}. Проверьте незавершённые await и Promise.\n`,
+    diagnostic(
+      `Генерация не завершена. Последний этап — ${stage}. Проверьте незавершённые await и Promise.`,
     );
   }
   const program = createProgram({
     loadingConfig: (start, explicit) => {
       if (process.platform === 'win32' && Number(process.versions.node.split('.')[0]) < 19)
         throw new Error(
-          `Cognidoc: Tree-sitter несовместим с Node.js ${process.version} на Windows. Используйте Node.js 24.`,
+          `Cognidoc: для этой сборки на Windows требуется Node.js 19.9 или новее. Запущена ${process.version}.`,
         );
       progress(
         `Загрузка конфигурации · ${explicit ?? start} · Node.js ${process.version} ${process.platform}/${process.arch}`,
