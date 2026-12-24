@@ -115,6 +115,7 @@ export type CallFlowEvent = {
 };
 
 export type ChatEvent =
+  | import('../world/api').WorldEvent
   | ({ type: 'run' } & RunCredentials)
   | { type: 'run-state'; state: RunState }
   | ({ type: 'research-file' } & ResearchFile)
@@ -169,7 +170,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function offlineMessage(): string {
   return (
     'Сервис «Спроси Вики» не отвечает. Поднимите его командой `npm run docs:serve` ' +
-    'в корне проекта — она запускает и фронт, и сервис ответов.'
+    'в корне галактики — она запускает и фронт, и сервис ответов.'
   );
 }
 
@@ -180,6 +181,7 @@ export async function runChat(
   signal?: AbortSignal,
   mode: ChatMode = 'chat',
   parent?: RunCredentials,
+  scope?: import('../world/api').Scope,
 ): Promise<void> {
   let response: Response;
 
@@ -191,6 +193,7 @@ export async function runChat(
         question,
         history,
         mode,
+        ...(scope ? { scope } : {}),
         ...(parent ? { parentRunId: parent.runId, parentToken: parent.controlToken } : {}),
       }),
       ...(signal ? { signal } : {}),

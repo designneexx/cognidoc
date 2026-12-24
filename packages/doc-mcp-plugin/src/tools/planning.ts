@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { assertNoLinks, resolveInside } from '@cognidoc/apply';
+import { assertNoLinks, assertPlanTarget, resolveInside } from '@cognidoc/apply';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { ServerNotification, ServerRequest } from '@modelcontextprotocol/sdk/types.js';
@@ -26,6 +26,7 @@ type Session = {
 };
 
 async function inspect(root: string, session: Session, generation: string, signal: AbortSignal) {
+  if (session.outline.target) await assertPlanTarget(root, session.outline.target);
   const files = [];
   for (const { path, sha256 } of session.outline.sources) {
     signal.throwIfAborted();
@@ -52,6 +53,7 @@ async function inspect(root: string, session: Session, generation: string, signa
   const stale = session.generation !== generation || files.some((f) => f.state !== 'unchanged');
   return {
     planId: session.outline.id,
+    target: session.outline.target,
     generationChanged: generation !== session.generation,
     stale,
     files,

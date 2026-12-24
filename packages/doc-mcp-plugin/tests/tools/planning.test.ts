@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { workspaceRootId } from '@cognidoc/apply';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -18,7 +19,7 @@ const original = 'export const rate = 1;\r\n';
 const sha256 = createHash('sha256').update(original).digest('hex');
 const frame = (event: unknown) => `data: ${JSON.stringify(event)}\r\n\r\n`;
 
-async function fixture() {
+async function fixture(worldGalaxy?: string, automatic = false) {
   const root = await mkdtemp(join(tmpdir(), 'cognidoc MCP тест-'));
   const posts: {
     mode: string;
@@ -29,17 +30,33 @@ async function fixture() {
   }[] = [];
   const rag = {
     root,
+    target: worldGalaxy
+      ? {
+          universe: 'shop',
+          galaxyName: worldGalaxy,
+          projectId: 'project1',
+          rootId: await workspaceRootId(root),
+        }
+      : undefined,
     generation: 'publication-1',
     outline: true,
     reply: 'ok',
     disconnected: false,
   };
+  const rootId = await workspaceRootId(root);
   const http = createServer(async (req, res) => {
     if (
-      req.url === '/api/documentation?published=1' &&
+      req.url ===
+        '/api/documentation?published=1' +
+          (worldGalaxy && !automatic
+            ? '&galaxyName=' + encodeURIComponent(worldGalaxy)
+            : '&rootId=' + rootId) &&
       (req.method === 'HEAD' || req.method === 'GET')
     ) {
       res.setHeader('X-Source-Root', encodeURIComponent(rag.root));
+      if (automatic) res.setHeader('X-Cognidoc-World', '1');
+      if (rag.target)
+        res.setHeader('X-Cognidoc-Target', encodeURIComponent(JSON.stringify(rag.target)));
       if (rag.generation) res.setHeader('ETag', `"${rag.generation}"`);
       if (rag.outline) res.setHeader('X-Cognidoc-Planner', 'outline-v1');
       res.end('{"pages":{}}');
@@ -80,7 +97,9 @@ async function fixture() {
         type: 'done',
         id: randomUUID(),
         sources,
+        target: rag.target,
         plan: {
+          target: rag.reply === 'swapped' ? { ...rag.target, projectId: 'other' } : rag.target,
           summary: 'Изменение тарифа',
           steps: [step],
           missing: [],
@@ -109,7 +128,11 @@ async function fixture() {
   await once(http, 'listening');
   const address = http.address();
   if (!address || typeof address === 'string') throw new Error('Не удалось получить порт HTTP');
-  const bridge = createRagBridge(root, `http://127.0.0.1:${address.port}`);
+  const bridge = createRagBridge(
+    root,
+    `http://127.0.0.1:${address.port}`,
+    automatic ? undefined : worldGalaxy,
+  );
   registerPlanning(server, bridge, root, { record: vi.fn() });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(a);
@@ -132,6 +155,48 @@ async function fixture() {
 }
 
 describe('Планировщик MCP и локальный RAG', () => {
+  it('находит галактику через физическую рабочую папку без явной подсказки', async () => {
+    const { call, posts, rag } = await fixture('билеты', true);
+    await call('docs_plan', { task });
+    expect(posts[0]).toMatchObject({ scope: 'all', target: rag.target, targetGalaxy: 'билеты' });
+  });
+  it('запрашивает общий контекст для одного участника и отклоняет смену его индекса', async () => {
+    const { call, posts, rag, root } = await fixture('касса');
+    const target = rag.target!;
+    const first = await call('docs_plan', { task });
+    expect(first).toMatchObject({ target, plan: { target } });
+    expect(posts).toEqual([
+      {
+        mode: 'outline',
+        workspace: root,
+        generation: rag.generation,
+        task,
+        target,
+        targetGalaxy: 'касса',
+        scope: 'all',
+      },
+    ]);
+    expect(await call('docs_plan_status', { planId: first.planId })).toMatchObject({ target });
+    rag.target = { ...target, projectId: 'another' };
+    expect(await call('docs_plan_status', { planId: first.planId }, true)).toContain('изменилась');
+    expect(await call('docs_plan', { task }, true)).toContain('изменилась');
+    expect(posts).toHaveLength(1);
+  });
+
+  it('не передаёт задачу при потере target или ином корне и не выдаёт подменённый план', async () => {
+    const { call, rag, posts } = await fixture('billing');
+    const target = rag.target!;
+    rag.target = undefined;
+    expect(await call('docs_plan', { task }, true)).toContain('COGNIDOC_WORLD_GALAXY');
+    rag.target = { ...target, rootId: '0'.repeat(64) };
+    expect(await call('docs_plan', { task }, true)).toContain('другой папки');
+    expect(posts).toHaveLength(0);
+    rag.target = target;
+    rag.reply = 'swapped';
+    expect(await call('docs_plan', { task }, true)).toContain('изменилась');
+    expect(posts).toHaveLength(1);
+  });
+
   it('один раз запрашивает outline и повторно использует его в пределах публикации', async () => {
     const { call, root, posts, rag, progress, bridge } = await fixture();
     expect(await bridge.documents.documentation()).toEqual({

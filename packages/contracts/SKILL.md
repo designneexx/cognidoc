@@ -127,3 +127,7 @@ npx vitest run packages/contracts/src/__tests__/context-window.test.ts packages/
 
 Для остальных портов выбери тесты их реализаций и потребителей. Новая декларация
 типа не заменяет проверку поведения адаптера, который её реализует.
+
+## Мировая вселенная
+
+В [settings.ts](src/settings.ts) тип `ProjectSettings` включает `WorldSettings` со списком `galaxies` из записей `WorldMember`. Изменения синхронизируй с [валидацией конфигурации](../config/src/schema.ts) и [описанием режима](../../WORLD.md). Имя `galaxyName` в рамках вселенной, `projectId` индекса и `rootId` плана имеют разное назначение. Проверки и сериализация исполняемого `PlanTarget` принадлежат [apply](../apply/src/target.ts).

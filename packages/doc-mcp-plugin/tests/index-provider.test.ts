@@ -21,6 +21,8 @@ beforeEach(async () => {
     'COGNIDOC_PROJECT_DIR',
     'COGNIDOC_DATABASE_URL',
     'COGNIDOC_PROJECT_ID',
+    'COGNIDOC_WORLD_GALAXY',
+    'COGNIDOC_RAG_URL',
     'OPEN_AI_API_KEY',
     'OPENAI_API_KEY',
   ])
@@ -29,6 +31,13 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true });
+});
+
+it('не переключает мировой проект на прямую работу с локальной БД без адреса RAG', () => {
+  vi.stubEnv('COGNIDOC_WORLD_GALAXY', ' orders ');
+  expect(loadConfig).toThrow('COGNIDOC_RAG_URL');
+  vi.stubEnv('COGNIDOC_RAG_URL', 'http://127.0.0.1:4555');
+  expect(loadConfig()).toMatchObject({ worldGalaxy: 'orders', ragUrl: 'http://127.0.0.1:4555' });
 });
 
 it('берёт корень запуска npm workspace, соблюдает явный выбор и игнорирует чужой INIT_CWD', () => {

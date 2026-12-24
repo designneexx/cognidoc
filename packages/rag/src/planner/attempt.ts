@@ -185,6 +185,7 @@ function parseLenientOrEmpty(
   // является источником этих данных даже при внешне корректном формате.
   if (lenient.value && typeof lenient.value === 'object') {
     Reflect.deleteProperty(lenient.value, 'baseFiles');
+    Reflect.deleteProperty(lenient.value, 'target');
     // В агентном режиме даже сломанная операция не повод повторять запрос.
     if (stepsOnly) Reflect.deleteProperty(lenient.value, 'operations');
   }

@@ -1,7 +1,9 @@
+import { isWorldResult, type World, type WorldContext } from '../world/api';
 import { MODES, type Mode } from './modes';
 import type { ChatTurn } from './turn';
 
 export type ChatSession = {
+  world?: WorldContext;
   id: string;
   mode: Mode;
   title: string;
@@ -11,8 +13,13 @@ export type ChatSession = {
   messages: ChatTurn[];
   draft: string;
 };
-export type ChatSnapshot = { chats: ChatSession[]; activeId: string; error?: string };
-export type ChatStorage = Pick<Storage, 'getItem' | 'setItem'>;
+export type ChatSnapshot = {
+  chats: ChatSession[];
+  activeId: string;
+  error?: string;
+  importable?: number;
+  importing?: boolean;
+};
 const INTERRUPTED =
   'Соединение прервалось. Сохранённую часть ответа можно уточнить новым сообщением.';
 
@@ -86,6 +93,36 @@ function validGraphs(value: Record<string, unknown>): boolean {
 }
 
 function validDetails(value: Record<string, unknown>): boolean {
+  if (value.galaxies !== undefined && !strings(value.galaxies)) return false;
+  if (
+    value.planCoverage !== undefined &&
+    (!record(value.planCoverage) ||
+      typeof value.planCoverage.partial !== 'boolean' ||
+      !listOf(value.planCoverage.failures, (item) => fields(item, ['galaxyName', 'error'])))
+  )
+    return false;
+  if (
+    value.plans !== undefined &&
+    !listOf(value.plans, (plan) => record(plan.target) && validDetails({ plan }))
+  )
+    return false;
+  if (
+    value.planDrafts !== undefined &&
+    !listOf(
+      value.planDrafts,
+      (planDraft) => typeof planDraft.galaxyName === 'string' && validDetails({ planDraft }),
+    )
+  )
+    return false;
+  if (value.worldResult !== undefined && !isWorldResult(value.worldResult)) return false;
+  if (value.truncatedSources !== undefined && !strings(value.truncatedSources)) return false;
+  if (
+    record(value.plan) &&
+    value.plan.target !== undefined &&
+    (!record(value.plan.target) ||
+      !fields(value.plan.target, ['universe', 'galaxyName', 'projectId', 'rootId']))
+  )
+    return false;
   if (value.sources !== undefined && !strings(value.sources)) return false;
   if (
     value.sections !== undefined &&
@@ -181,6 +218,7 @@ function restoredTurn(turn: ChatTurn): ChatTurn {
     turn.streaming ||
     turn.process?.working ||
     turn.planDraft?.writing ||
+    turn.planDrafts?.some((d) => d.writing) ||
     turn.run?.state === 'running' ||
     turn.run?.state === 'paused';
   return {
@@ -203,43 +241,95 @@ function restoredTurn(turn: ChatTurn): ChatTurn {
     ...(turn.sections
       ? { sections: turn.sections.map((section) => ({ ...section, writing: false })) }
       : {}),
+    ...(turn.planDrafts
+      ? { planDrafts: turn.planDrafts.map((d) => ({ ...d, writing: false })) }
+      : {}),
     ...(turn.planDraft ? { planDraft: { ...turn.planDraft, writing: false } } : {}),
   };
 }
 
-function readChat(value: unknown): ChatSession {
+export function readChat(value: unknown): ChatSession {
   if (
     !record(value) ||
     typeof value.id !== 'string' ||
-    !value.id ||
+    !/^[a-zA-Z0-9_-]{1,128}$/.test(value.id) ||
     !MODES.includes(value.mode as Mode) ||
     typeof value.title !== 'string' ||
+    value.title.length > 512 ||
     typeof value.pinned !== 'boolean' ||
     typeof value.createdAt !== 'number' ||
-    !Number.isFinite(value.createdAt) ||
+    !Number.isSafeInteger(value.createdAt) ||
+    value.createdAt < 0 ||
     typeof value.updatedAt !== 'number' ||
-    !Number.isFinite(value.updatedAt) ||
+    !Number.isSafeInteger(value.updatedAt) ||
+    value.updatedAt < 0 ||
     typeof value.draft !== 'string' ||
+    (value.world !== undefined &&
+      (!record(value.world) ||
+        (value.world.scope !== 'all' &&
+          (!record(value.world.scope) || typeof value.world.scope.galaxyName !== 'string')) ||
+        (value.world.targetGalaxy !== undefined &&
+          typeof value.world.targetGalaxy !== 'string'))) ||
     !Array.isArray(value.messages) ||
     !value.messages.every(validTurn)
   )
     throw new Error('Некорректная запись разговора');
-  return { ...(value as ChatSession), messages: value.messages.map(restoredTurn) };
+  const chat = value as ChatSession;
+  return { ...chat, messages: chat.messages.map((turn) => ({ ...turn, run: undefined })) };
 }
 
-/** Проверяет версию хранилища и сохраняет частичный текст после разрыва потока. */
-export function decodeChats(raw: string): ChatSnapshot {
-  const value: unknown = JSON.parse(raw);
-  if (!record(value) || value.version !== 1 || !Array.isArray(value.chats))
-    throw new Error('Неизвестная версия истории');
-  const chats = value.chats.map(readChat);
-  if (new Set(chats.map((chat) => chat.id)).size !== chats.length)
-    throw new Error('Повторные чаты');
-  const activeId = chats.find((chat) => chat.id === value.activeId)?.id ?? chats[0]?.id ?? '';
-  return { chats, activeId };
+/** Сессия управления SSE остаётся на клиенте, открывшем поток. */
+export function sharedChat(chat: ChatSession): ChatSession {
+  return {
+    ...chat,
+    messages: chat.messages.map((turn) => ({
+      ...turn,
+      run: undefined,
+      ...(turn.run?.state === 'paused' ? { streaming: true } : {}),
+    })),
+  };
 }
 
-/** Браузерное хранилище может быть недоступно, даже когда window существует. */
-export function browserStorage(): ChatStorage | undefined {
-  return typeof window === 'undefined' ? undefined : window.localStorage;
+export function interruptedChat(chat: ChatSession): ChatSession {
+  return { ...chat, messages: chat.messages.map(restoredTurn) };
+}
+
+/** Старое пространство имён использовалось до переноса истории на сервер.
+ * Оригинал остаётся в браузере. До явного действия пользователя ничего не отправляем. */
+export function legacyChats(world: World | null, storage: Pick<Storage, 'getItem'>): ChatSession[] {
+  const namespace = world
+    ? 'world:' +
+      JSON.stringify([world.universe, world.galaxies.map((item) => item.galaxyName).sort()])
+    : 'default';
+  const raw = storage.getItem('cognidoc.chats.v1:' + encodeURIComponent(namespace));
+  if (!raw) return [];
+  const value: unknown = JSON.parse(raw, (key, item) => {
+    if (key === 'controlToken' || key === 'token') return undefined;
+    if (!record(item)) return item;
+    if ('run' in item) {
+      if (record(item.run) && ['running', 'paused'].includes(String(item.run.state)))
+        item.streaming = true;
+      delete item.run;
+    }
+    if ('projectName' in item) {
+      item.galaxyName ??= item.projectName;
+      delete item.projectName;
+    }
+    if ('targetProject' in item) {
+      item.targetGalaxy ??= item.targetProject;
+      delete item.targetProject;
+    }
+    return item;
+  });
+  if (!record(value) || value.version !== 1 || !Array.isArray(value.chats)) return [];
+  const chats: ChatSession[] = [];
+  for (const rawChat of value.chats) {
+    try {
+      const chat = readChat(rawChat);
+      if (chat.messages.length || chat.draft || chat.pinned) chats.push(interruptedChat(chat));
+    } catch {
+      /* Непригодная для переноса запись остаётся в старом хранилище. */
+    }
+  }
+  return chats;
 }

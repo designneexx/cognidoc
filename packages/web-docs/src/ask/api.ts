@@ -7,6 +7,15 @@
  * которых у него никогда не будет.
  */
 
+import {
+  isWorldResult,
+  type Coverage,
+  type Scope,
+  type WorldTarget,
+  type WorldEvent,
+} from '../world/api';
+import { readEvents } from './sse';
+
 export type ChatRole = 'user' | 'assistant';
 
 export type PlanOperation = {
@@ -91,8 +100,9 @@ export type FileReport = {
 };
 
 export type PlanResult = {
+  target?: WorldTarget;
   id: string;
-  url: string;
+  url?: string;
   summary: string;
   report: string;
   steps: PlanStep[];
@@ -111,7 +121,14 @@ export type PlanResult = {
  * десятки секунд пустого экрана. Шаг приходит, как только модель его
  * дописала, поэтому читатель начинает читать план раньше, чем тот готов.
  */
-export type PlanEvent =
+type PlanEntry = {
+  id: string;
+  url?: string;
+  target?: WorldTarget;
+  plan: Omit<PlanResult, 'id' | 'url'>;
+};
+
+type ProgressEvent =
   | { type: 'stage'; stage: 'select' | 'write' | 'diff'; note: string }
   | { type: 'selection'; edit: string[]; read: string[]; missing: string[]; create?: string[] }
   | {
@@ -126,15 +143,32 @@ export type PlanEvent =
       source?: { state: string; chars: number };
     }
   | { type: 'summary'; text: string }
-  | { type: 'step'; step: PlanStep }
-  | { type: 'done'; id: string; url: string; plan: Omit<PlanResult, 'id' | 'url'> }
+  | { type: 'step'; step: PlanStep };
+export type PlanEvent =
+  | WorldEvent
+  | (ProgressEvent & { galaxyName?: string })
+  | { type: 'galaxies'; galaxies: string[] }
+  | ({ type: 'galaxy-plan'; galaxyName: string } & PlanEntry)
+  | { type: 'galaxy-error'; galaxyName: string; error: string }
+  | ({ type: 'done' } & PlanEntry)
+  | ({ type: 'done'; plans: PlanEntry[] } & Coverage)
   | { type: 'error'; message: string };
+
+export type PlanScope = {
+  scope: Scope;
+  universe: string;
+  galaxies?: string[];
+  targetGalaxy?: string;
+  target?: WorldTarget;
+  targets?: WorldTarget[];
+  context?: string;
+};
 
 /** Сервис не поднят — это отдельный случай, и подсказка нужна конкретная. */
 function offlineMessage(): string {
   return (
     'Сервис «Спроси Вики» не отвечает. Поднимите его командой `npm run docs:serve` ' +
-    'в корне проекта — она запускает и фронт, и сервис ответов.'
+    'в корне галактики — она запускает и фронт, и сервис ответов.'
   );
 }
 
@@ -142,37 +176,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Событие приходит из сети: доверять его форме нельзя, проверяем на границе. */
-function toPlanEvent(raw: string): PlanEvent | undefined {
-  let parsed: unknown;
-
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
-
-  if (!isRecord(parsed) || typeof parsed.type !== 'string') return undefined;
-
-  return parsed as PlanEvent;
-}
-
-/** Разбирает буфер потока на события, оставляя недописанный остаток. */
-function drain(buffer: string): { events: PlanEvent[]; rest: string } {
-  const events: PlanEvent[] = [];
-  const blocks = buffer.split('\n\n');
-  const rest = blocks.pop() ?? '';
-
-  for (const block of blocks) {
-    for (const line of block.split('\n')) {
-      if (!line.startsWith('data:')) continue;
-
-      const event = toPlanEvent(line.slice(5).trim());
-      if (event) events.push(event);
-    }
-  }
-
-  return { events, rest };
+function sameTarget(first: WorldTarget, second: WorldTarget): boolean {
+  return (
+    first.universe === second.universe &&
+    first.galaxyName === second.galaxyName &&
+    first.projectId === second.projectId &&
+    first.rootId === second.rootId
+  );
 }
 
 /**
@@ -186,6 +196,7 @@ export async function planTask(
   task: string,
   onEvent: (event: PlanEvent) => void,
   signal?: AbortSignal,
+  world?: PlanScope,
 ): Promise<void> {
   let response: Response;
 
@@ -193,11 +204,24 @@ export async function planTask(
     response = await fetch('/api/plan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ task }),
+      body: JSON.stringify({
+        task,
+        ...(world
+          ? {
+              scope: world.scope,
+              context: world.context || undefined,
+              targetGalaxy: world.targetGalaxy || undefined,
+              target: world.target,
+              targets: world.targets?.length ? world.targets : undefined,
+            }
+          : {}),
+      }),
       ...(signal ? { signal } : {}),
     });
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') return;
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw error;
+    }
     throw new Error(offlineMessage());
   }
 
@@ -210,21 +234,59 @@ export async function planTask(
     throw new Error(message);
   }
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-    const { events, rest } = drain(buffer);
-    buffer = rest;
-
-    for (const event of events) onEvent(event);
+  const known = new Map(world?.targets?.map((target) => [target.galaxyName, target]));
+  if (world?.target) known.set(world.target.galaxyName, world.target);
+  const forced =
+    world?.targetGalaxy || (world && world.scope !== 'all' ? world.scope.galaxyName : undefined);
+  const allowed = (name: string) =>
+    !!world &&
+    !!name &&
+    (!forced || forced === name) &&
+    (!world.galaxies || world.galaxies.includes(name));
+  function validate(entry: PlanEntry, name?: string) {
+    const target = entry.target;
+    const previous = target && known.get(target.galaxyName);
+    if (
+      !world ||
+      !target ||
+      !allowed(target.galaxyName) ||
+      (name && target.galaxyName !== name) ||
+      target.universe !== world.universe ||
+      typeof target.projectId !== 'string' ||
+      !target.projectId.trim() ||
+      !/^[0-9a-f]{64}$/.test(target.rootId) ||
+      (previous && !sameTarget(previous, target)) ||
+      !entry.plan?.target ||
+      !sameTarget(entry.plan.target, target)
+    )
+      throw new Error('Галактика полученного плана не совпадает с выбранной целью.');
+    known.set(target.galaxyName, target);
   }
-
-  // Последний блок мог прийти без завершающей пустой строки.
-  for (const event of drain(`${buffer}\n\n`).events) onEvent(event);
+  for await (const raw of readEvents(response.body)) {
+    const event = raw as PlanEvent;
+    if (event.type === 'world' && (!world || !isWorldResult(event)))
+      throw new Error('Некорректный контекст вселенной.');
+    if (
+      event.type === 'galaxies' &&
+      (!Array.isArray(event.galaxies) || !event.galaxies.every(allowed))
+    )
+      throw new Error('Сервис выбрал неизвестную галактику.');
+    if ('galaxyName' in event && event.galaxyName && !allowed(event.galaxyName))
+      throw new Error('Неизвестная галактика в ходе планирования.');
+    if (event.type === 'galaxy-plan') validate(event, event.galaxyName);
+    if (event.type === 'done') {
+      if ('plans' in event) {
+        if (!world || !Array.isArray(event.plans) || !Array.isArray(event.failures))
+          throw new Error('Некорректный результат планирования.');
+        for (const entry of event.plans) validate(entry);
+        if (
+          new Set(event.plans.map((entry) => entry.target?.galaxyName)).size !== event.plans.length
+        )
+          throw new Error('Повторяющаяся цель в плане.');
+      } else if (world) validate(event);
+    }
+    onEvent(event);
+    if (event.type === 'done' || event.type === 'error') return;
+  }
+  throw new Error('Соединение прервано до завершения плана.');
 }

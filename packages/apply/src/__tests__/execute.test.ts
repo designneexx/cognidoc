@@ -11,10 +11,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'pathe';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execute } from '../execute';
+import { loadInstructions } from '../load';
 import { parseInstructionsLenient } from '../normalise';
 import type { Instructions, Operation } from '../schema';
+import { workspaceRootId } from '../target';
 
 /**
  * Применение создания файла.
@@ -52,6 +54,89 @@ const options = (projectDir: string, dryRun = false) => ({
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe('проект-цель плана', () => {
+  const identity = { universe: 'shop', galaxyName: 'billing', projectId: 'payment-db' };
+  const write = instructions([{ op: 'write', path: 'index.ts', content: 'new' }]);
+
+  it('определяет физический каталог и обнаруживает смену назначения ссылки после просмотра', async () => {
+    const dir = project();
+    const a = join(dir, 'a');
+    const b = join(dir, 'b');
+    const link = join(dir, 'current');
+    mkdirSync(a);
+    mkdirSync(b);
+    symlinkSync(a, link, 'junction');
+    const target = { ...identity, rootId: await workspaceRootId(a) };
+    const plan = { ...write, target };
+    const preview = await execute(plan, options(link, true));
+    expect(preview.failed).toEqual([]);
+    rmSync(link);
+    symlinkSync(b, link, 'junction');
+    const report = await execute({ ...plan, baseFiles: preview.baseFiles }, options(link));
+    expect(report.failed[0]?.op).toBe('target');
+    expect(existsSync(join(b, 'index.ts'))).toBe(false);
+  });
+
+  it('проверяет корень даже до пробного применения при совпадающих именах и содержимом', async () => {
+    const a = project({ 'index.ts': 'old' });
+    const b = project({ 'index.ts': 'old' });
+    const target = { ...identity, rootId: await workspaceRootId(a) };
+    const plan = parseInstructionsLenient({ ...write, target }).instructions;
+    expect(plan.target).toEqual(target);
+    for (const dryRun of [true, false]) {
+      const access = vi.fn();
+      const report = await execute(plan, { ...options(b, dryRun), assertEditable: access });
+      expect(report).toMatchObject({ applied: [], failed: [{ op: 'target' }] });
+      expect(access).not.toHaveBeenCalled();
+    }
+    expect(readFileSync(join(b, 'index.ts'), 'utf8')).toBe('old');
+    expect(existsSync(join(b, '.cognidoc'))).toBe(false);
+    expect((await execute(plan, options(a))).failed).toEqual([]);
+    expect(readFileSync(join(a, 'index.ts'), 'utf8')).toBe('new');
+  });
+
+  it('не теряет повреждённую привязку при мягком разборе', () => {
+    for (const target of [null, {}, { ...identity, rootId: '../' }])
+      expect(() => parseInstructionsLenient({ ...write, target })).toThrow('target');
+  });
+
+  it('сверяет все ключи ссылки с загруженным JSON, включая потерю привязки', async () => {
+    const target = { ...identity, rootId: await workspaceRootId(project()) };
+    const { galaxyName, projectId, rootId } = target;
+    const query = new URLSearchParams({ galaxyName, projectId, rootId });
+    const url = 'http://localhost/build/id?' + query;
+    const mock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ ...write, target }));
+    try {
+      expect((await loadInstructions(url)).instructions.target).toEqual(target);
+      mock.mockResolvedValueOnce(
+        Response.json({
+          ...write,
+          target: { universe: identity.universe, projectName: galaxyName, projectId, rootId },
+        }),
+      );
+      expect(
+        (await loadInstructions(url.replace('galaxyName=', 'projectName='))).instructions.target,
+      ).toEqual(target);
+      await expect(loadInstructions(url + '&projectName=' + galaxyName)).rejects.toThrow(
+        'со ссылкой',
+      );
+      await expect(loadInstructions('http://localhost/build/id')).rejects.toThrow('со ссылкой');
+      for (const key of ['galaxyName', 'projectId', 'rootId']) {
+        const changed = new URL(url);
+        changed.searchParams.set(key, 'other');
+        await expect(loadInstructions(changed.href)).rejects.toThrow('со ссылкой');
+      }
+      await expect(loadInstructions(url + '&rootId=' + rootId)).rejects.toThrow('со ссылкой');
+      mock.mockResolvedValueOnce(Response.json(write));
+      await expect(loadInstructions(url)).rejects.toThrow('со ссылкой');
+    } finally {
+      mock.mockRestore();
+    }
+  });
 });
 
 describe('write создаёт файл', () => {

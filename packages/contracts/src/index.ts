@@ -26,7 +26,14 @@ export type {
   CustomLlmRole,
 } from './custom-llm.js';
 export type { EmbeddingProvider } from './embedding.js';
-export type { CoreSettings, LoadedConfig, ProjectSettings, RagSettings } from './settings.js';
+export type {
+  CoreSettings,
+  LoadedConfig,
+  ProjectSettings,
+  RagSettings,
+  WorldMember,
+  WorldSettings,
+} from './settings.js';
 export type {
   FileCategory,
   FileClassification,

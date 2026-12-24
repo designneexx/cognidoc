@@ -6,8 +6,10 @@ description: Изменяй и отлаживай поиск, загрузку �
 # Конфигурация Cognidoc
 
 Пакет загружает настройки проекта; значения по умолчанию и слияние с окружением
-применяют потребители. Публичный API — `loadProjectConfig`, `defineConfig` и
-экспорты поиска из [src/index.ts](src/index.ts).
+применяют потребители. В [src/index.ts](src/index.ts) доступны `loadProjectConfig`,
+`defineConfig`, `projectSettingsSchema` и функции поиска. Для программного запуска
+с готовым объектом используй `projectSettingsSchema.parse` или `safeParse`.
+Поиск файла и разрешение относительного `projectDir` выполняет `loadProjectConfig`.
 
 ## Найти причину неправильной настройки
 
@@ -41,6 +43,25 @@ description: Изменяй и отлаживай поиск, загрузку �
 `projectId`, путь к снимку `graph` или список `contracts`. Ядро разрешает их от
 корня анализируемого проекта. См. [пример конфигурации](../../NODE_GRAPH.md).
 
+## Проверить состав мировой вселенной
+
+Поля вселенной находятся в корне настроек. При `world: true` укажи `universe` и
+от 1 до 64 записей `galaxies`. Каждая содержит `galaxyName`, `url` и необязательный
+список `tags`. Имена участников должны быть уникальны после удаления внешних
+пробелов, нормализации Unicode NFC и приведения к нижнему регистру.
+
+Адрес участника указывает на корень локального HTTP(S)-сервиса Cognidoc.
+Допустимы `localhost`, `127.0.0.1` и `[::1]` без учётных данных, пути, запроса
+и фрагмента. Схема сравнивает нормализованные адреса (`URL.origin`), поэтому
+`http://localhost:80/` и `http://localhost` считаются дублем.
+
+Участник работает с `world: false` или без этого флага. Если задано `universe`,
+обязателен `galaxyName`. Метки `tags` можно указать в корне. Список `galaxies`
+разрешён только мировому сервису. Примеры и диагностика ошибок по индексу
+участника есть в [world.test.ts](src/__tests__/world.test.ts).
+
+Используй `galaxyDir`, `rag.database.galaxyId` и `core.nodeGraph.galaxies`. Схема поддерживает старые имена `projectDir`, `rag.database.projectId`, `core.nodeGraph.projects`, `members` и `projectName` на входе. Не задавай сразу два имени одного поля.
+
 ## Добавить параметр
 
 - Добавь тип в [contracts/settings](../contracts/src/settings.ts), поле и
@@ -61,9 +82,9 @@ description: Изменяй и отлаживай поиск, загрузку �
 Команды выполняются из корня монорепозитория:
 
 ```sh
-npx vitest run packages/config/src/__tests__/load.test.ts packages/config/src/__tests__/validate.test.ts --maxWorkers=2
 npm run tsc --workspace @cognidoc/config -- --noEmit
 npm run build --workspace @cognidoc/config
+npx vitest run packages/config/src/__tests__ --maxWorkers=2
 ```
 
 Если менялся потребитель, запусти его профильные проверки:

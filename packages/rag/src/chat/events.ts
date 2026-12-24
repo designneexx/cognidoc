@@ -109,6 +109,7 @@ export type CallFlowEdge = {
 };
 
 export type ChatEvent =
+  | ({ type: 'world' } & import('../world/search').WorldResult)
   | ({ type: 'research-questions' } & import('../research/questions').QuestionsSnapshot)
   | { type: 'research-focus'; selectedIds: string[]; note: string; revision: number }
   | { type: 'run'; runId: string; controlToken: string }
@@ -221,7 +222,14 @@ export type ChatEvent =
   | { type: 'delta'; text: string; section?: number }
   /** Окончательный одиночный ответ после дочитывания: заменяет накопленные delta. */
   | { type: 'answer-done'; text: string }
-  | { type: 'done'; sources: string[]; truncated: string[]; usage: ChatUsage }
+  | {
+      type: 'done';
+      sources: string[];
+      truncated: string[];
+      usage: ChatUsage;
+      partial?: boolean;
+      failures?: import('../world/search').WorldFailure[];
+    }
   | { type: 'error'; message: string };
 
 export type Emit = (event: ChatEvent) => void;

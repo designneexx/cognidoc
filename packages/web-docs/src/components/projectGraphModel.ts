@@ -90,7 +90,7 @@ export function projectTree(doc: Documentation & { nodeGraph: NodeGraph }) {
     while (dir && !boundaries.has(dir)) dir = dirname(dir);
     let group = packages.get(dir);
     if (!group) {
-      const label = dir ? dir.slice(dir.lastIndexOf('/') + 1) : 'Корень проекта';
+      const label = dir ? dir.slice(dir.lastIndexOf('/') + 1) : 'Корень галактики';
       group = item('package', 'package:' + dir, label, dir, root);
       packages.set(dir, group);
     }

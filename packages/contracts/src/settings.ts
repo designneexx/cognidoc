@@ -87,7 +87,26 @@ export type RagSettings = {
   requestTimeoutMs?: number;
 };
 
-export type ProjectSettings = {
+export type WorldMember = {
+  galaxyName: string;
+  /** Корневой HTTP(S)-адрес локального сервиса Cognidoc. */
+  url: string;
+  tags?: string[];
+};
+
+export type WorldSettings = {
+  world?: boolean;
+  universe?: string;
+  galaxyName?: string;
+  tags?: string[];
+  galaxies?: WorldMember[];
+  /** @deprecated Во входных конфигах до перехода на galaxyName. */
+  projectName?: string;
+  /** @deprecated Заменено на galaxies. */
+  members?: (WorldMember | (Omit<WorldMember, 'galaxyName'> & { projectName: string }))[];
+};
+
+export type ProjectSettings = WorldSettings & {
   /**
    * Каталог проекта для разбора. Относительный путь считается от каталога
    * самого конфига, а не от cwd: `--dir` из чужого каталога иначе читал бы

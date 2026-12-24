@@ -1,14 +1,19 @@
 import type { DeepNodeEvent, DeepNodePlan } from '@cognidoc/contracts';
+import { nodeResearchUrl, type NodeRequest, type ResearchScope } from './nodeResearch';
 import { readEvents } from './sse';
 
-type Target = { nodeId: string; generatedAt: string };
-export type DeepNodeRequest = Target & { version: string; selected: string[]; runId: string };
+export type DeepNodeRequest = NodeRequest & { version: string; selected: string[]; runId: string };
 export type DeepStage = Extract<DeepNodeEvent, { type: 'stage' }>;
 type Result = Extract<DeepNodeEvent, { type: 'done' | 'stopped' | 'partial' }>;
 
-async function post(path: '' | '/plan' | '/stop', body: object, signal: AbortSignal) {
+async function post(
+  path: '' | '/plan' | '/stop',
+  body: object,
+  signal: AbortSignal,
+  scope: ResearchScope,
+) {
   signal.throwIfAborted();
-  const response = await fetch('/api/node-research/deep' + path, {
+  const response = await fetch(nodeResearchUrl(scope, '/deep' + path), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -28,8 +33,12 @@ async function post(path: '' | '/plan' | '/stop', body: object, signal: AbortSig
   return response;
 }
 
-export async function planDeepNode(target: Target, signal: AbortSignal): Promise<DeepNodePlan> {
-  const response = await post('/plan', target, signal);
+export async function planDeepNode(
+  target: NodeRequest,
+  signal: AbortSignal,
+): Promise<DeepNodePlan> {
+  const { nodeId, generatedAt } = target;
+  const response = await post('/plan', { nodeId, generatedAt }, signal, target);
   const plan: DeepNodePlan = await response.json();
   signal.throwIfAborted();
   if (
@@ -49,7 +58,13 @@ export async function runDeepNode(
   signal: AbortSignal,
   onStage: (stage: DeepStage) => void,
 ): Promise<Result> {
-  const response = await post('', request, signal);
+  const { nodeId, generatedAt, version, selected, runId } = request;
+  const response = await post(
+    '',
+    { nodeId, generatedAt, version, selected, runId },
+    signal,
+    request,
+  );
   if (!response.body) throw new Error('Ответ сервиса не содержит данных.');
   for await (const event of readEvents(response.body)) {
     signal.throwIfAborted();
@@ -97,8 +112,12 @@ export async function runDeepNode(
 }
 
 /** Даже при поздней остановке итогом остаётся последнее событие самого запуска. */
-export async function stopDeepNode(runId: string, signal: AbortSignal): Promise<void> {
-  const response = await post('/stop', { runId }, signal);
+export async function stopDeepNode(
+  runId: string,
+  signal: AbortSignal,
+  scope: ResearchScope = {},
+): Promise<void> {
+  const response = await post('/stop', { runId }, signal, scope);
   const state = await response.json();
   if (typeof state?.stopped !== 'boolean') throw new Error('Сервис не подтвердил остановку.');
 }

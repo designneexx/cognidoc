@@ -94,6 +94,8 @@ export type PlanBuildResult = {
 };
 
 export type PlanParams = {
+  /** Известные пути соседей. Ограничение относится только к созданию. */
+  foreignPaths?: string[];
   mode?: 'instructions' | 'outline';
   context?: string;
   signal?: AbortSignal;
@@ -211,6 +213,10 @@ async function chooseFiles(params: PlanParams): Promise<FileSelection> {
     if (selection.missing.length === 0 || !added) break;
   }
 
+  if (params.foreignPaths?.length) {
+    const remote = new Set(params.foreignPaths.map(normalisePath));
+    selection.create = selection.create.filter((path) => !remote.has(normalisePath(path)));
+  }
   params.emit?.({
     type: 'selection',
     edit: selection.edit,
@@ -404,7 +410,7 @@ function realStep(
   if (scope.allowed.has(file)) return { step: { ...step, file } };
   // В outline нет write, из которого обычно узнаём имя нового файла.
   // Для нового шага остаётся тем же ограничение на соседние каталоги.
-  if (scope.outline && !scope.known.has(file)) {
+  if (scope.outline && !scope.known.has(file) && !scope.foreign.has(file)) {
     const candidate = resolveNewPath(step.file);
     if (
       'path' in candidate &&
@@ -545,6 +551,7 @@ function realOperations(
  * `anchors` — каталоги, рядом с которыми план может создавать новые файлы.
  */
 type PlanScope = {
+  foreign: Set<string>;
   outline: boolean;
   known: Set<string>;
   allowed: Set<string>;
@@ -666,7 +673,7 @@ function plannedCreates(operations: Operation[], scope: PlanScope): string[] {
 
     const file = normalisePath(operation.path);
     // Существующий файл не «создаётся»: право на него даёт только отбор.
-    if (scope.known.has(file)) continue;
+    if (scope.known.has(file) || scope.foreign.has(file)) continue;
 
     try {
       resolveInside(scope.projectDir, operation.path);
@@ -1568,6 +1575,7 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
    * пакете или рядом с файлом «для чтения» — посторонняя цель.
    */
   const scope: PlanScope = {
+    foreign: new Set(params.foreignPaths?.map(normalisePath)),
     outline: params.mode === 'outline',
     known,
     allowed: new Set([...selection.edit, ...selection.create].map(normalisePath)),
@@ -1753,7 +1761,59 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
   const corpus = new Set(params.source.pages.map((page) => normalisePath(page.path)));
   const created = new Set([...known].filter((path) => !corpus.has(path)));
   for (const path of created) originals.set(path, null);
-  const verified = await verifyPatches(filled.operations, params.projectDir, originals);
+  let verified = await verifyPatches(filled.operations, params.projectDir, originals);
+  // При разделении задачи одна неточная привязка могла оставлять всю
+  // галактику без правок. Повторяем только эту операцию на том же снимке.
+  const patch = filled.operations.length === 1 ? filled.operations[0] : undefined;
+  if (
+    params.foreignPaths &&
+    patch?.op === 'patch' &&
+    provided.has(patch.path) &&
+    !verified.operations.length &&
+    verified.problems.length &&
+    !scope.outline
+  ) {
+    const text = originals.get(patch.path);
+    const prompt = [
+      params.task,
+      'Исправь только одну операцию patch для ' +
+        patch.path +
+        '. Другие файлы не трогай. Скопируй уникальный find дословно из снимка ниже, без вымышленных строк. Не повторяй имеющиеся комментарии.',
+      verified.problems.join('\n'),
+      'Предыдущая попытка ' + JSON.stringify(patch),
+      'Снимок файла ' + patch.path,
+      text,
+    ].join('\n\n');
+    const maxTokens = maxTokensOf(params.config, prompt);
+    if (text && maxTokens >= 512) {
+      params.emit?.({
+        type: 'stage',
+        stage: 'write',
+        note: 'Проверяю привязку правки к ' + patch.path,
+      });
+      try {
+        const retry = await attempt({
+          llm: params.llm,
+          model: params.config.answerModel,
+          system: PLAN_SYSTEM,
+          content: prompt,
+          maxTokens,
+        });
+        const ops = retry.instructions.operations;
+        if (
+          !isTruncated(retry) &&
+          ops.length === 1 &&
+          ops[0]?.op === 'patch' &&
+          ops[0].path === patch.path
+        ) {
+          const checked = await verifyPatches(ops, params.projectDir, originals);
+          if (checked.operations.length) verified = checked;
+        }
+      } catch {
+        signal?.throwIfAborted();
+      }
+    }
+  }
   const sources = [...originals].map(([path, text]) => ({
     path,
     sha256: text === null ? null : createHash('sha256').update(text, 'utf8').digest('hex'),

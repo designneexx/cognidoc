@@ -11,6 +11,8 @@ export type DocMcpConfig = {
   cacheTtlMs: number;
   /** Явное подключение к уже запущенной Вики этого проекта. */
   ragUrl?: string;
+  /** Проект для планов при подключении к центральному серверу вселенной. */
+  worldGalaxy?: string;
 };
 
 const DEFAULT_TTL_MS = 30_000;
@@ -37,9 +39,13 @@ export function loadConfig(): DocMcpConfig {
   );
 
   const ragUrl = env('COGNIDOC_RAG_URL');
+  const worldGalaxy = env('COGNIDOC_WORLD_GALAXY') ?? env('COGNIDOC_WORLD_PROJECT');
+  if (worldGalaxy && !ragUrl)
+    throw new Error('Для COGNIDOC_WORLD_GALAXY укажите COGNIDOC_RAG_URL центрального сервера.');
   return {
     projectDir,
     cacheTtlMs: intEnv('COGNIDOC_CACHE_TTL_MS', DEFAULT_TTL_MS),
     ...(ragUrl ? { ragUrl } : {}),
+    ...(worldGalaxy ? { worldGalaxy } : {}),
   };
 }

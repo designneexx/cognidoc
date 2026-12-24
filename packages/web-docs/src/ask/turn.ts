@@ -105,6 +105,8 @@ export type PlanDraft = {
 };
 
 export type ChatTurn = {
+  worldResult?: import('../world/api').WorldResult;
+  truncatedSources?: string[];
   role: 'user' | 'assistant';
   content: string;
   run?: RunCredentials & { state: RunState };
@@ -117,6 +119,10 @@ export type ChatTurn = {
   /** Процесс: что искали, что читали, чего не хватило. Остаётся после ответа. */
   process?: Process;
   plan?: PlanResult;
+  plans?: PlanResult[];
+  galaxies?: string[];
+  planCoverage?: import('../world/api').Coverage;
+  planDrafts?: (PlanDraft & { galaxyName: string })[];
   /** План, который ещё составляется: шаги дописываются по мере готовности. */
   planDraft?: PlanDraft;
   streaming?: boolean;

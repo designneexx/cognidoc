@@ -35,7 +35,9 @@ export function createServer(
   getIndex: () => Promise<DocIndex>,
   config: DocMcpConfig,
   semantic?: SemanticFinder,
-  bridge = config.ragUrl ? createRagBridge(config.projectDir, config.ragUrl) : undefined,
+  bridge = config.ragUrl
+    ? createRagBridge(config.projectDir, config.ragUrl, config.worldGalaxy)
+    : undefined,
 ): McpServer {
   const server = new McpServer({ name: 'cognidoc-docs', version: '0.1.0' });
   const usage = createUsageLog(config.projectDir);

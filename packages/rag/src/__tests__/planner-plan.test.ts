@@ -1020,6 +1020,62 @@ describe('создание нового файла', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('не создаёт копию файла соседа из общего запроса или write, но допускает совпадающий локальный путь', async () => {
+    const here = 'src/api.ts';
+    const other = 'src/booking.ts';
+    mkdirSync(join(dir, 'src'));
+    writeFileSync(join(dir, here), 'export const x = 1;\n');
+    const draft = JSON.parse(
+      planJson({ file: here, find: 'export const x = 1;', replace: 'export const x = 2;' }),
+    );
+    draft.operations.push({ op: 'write', path: other, content: 'function bookTicket(){}' });
+    draft.steps.push({ ...draft.steps[0], file: other, order: 2 });
+    const result = await buildPlan({
+      task: 'Обнови src/api.ts и src/booking.ts',
+      source: sourceOf([page(here)]),
+      inventory: here,
+      projectDir: dir,
+      config: config(),
+      foreignPaths: [here, other],
+      llm: stubLlm({
+        select: () => JSON.stringify({ edit: [here], create: [other] }),
+        plan: () => ({ text: JSON.stringify(draft) }),
+      }),
+    });
+    expect(result.instructions.operations).toEqual([expect.objectContaining({ path: here })]);
+    expect(result.instructions.steps.map((item) => item.file)).toEqual([here]);
+    expect(result.diffs.map((item) => item.path)).toEqual([here]);
+  });
+  it.each(['src/api.ts', 'src/other.ts'])(
+    'перепроверяет единственный несработавший patch, не даёт сменить файл на %s',
+    async (next) => {
+      const file = 'src/api.ts';
+      mkdirSync(join(dir, 'src'));
+      writeFileSync(join(dir, file), 'export const a = 1;\n');
+      const llm = stubLlm({
+        select: () => JSON.stringify({ edit: [file] }),
+        plan: (n) => ({
+          text: planJson({
+            file: n === 1 ? file : next,
+            find: n === 1 ? 'missing' : 'export const a = 1;',
+            replace: 'export const a = 2;',
+          }),
+        }),
+      });
+      const result = await buildPlan({
+        task: 'Измени src/api.ts',
+        source: sourceOf([page(file)]),
+        inventory: file,
+        projectDir: dir,
+        config: config(),
+        foreignPaths: ['src/other.ts'],
+        llm,
+      });
+      expect(llm.counter.planCalls).toBe(2);
+      expect(result.instructions.operations).toHaveLength(next === file ? 1 : 0);
+      expect(result.diffs.map((item) => item.path)).toEqual(next === file ? [file] : []);
+    },
+  );
   function createPlan(params: {
     file: string;
     op: 'write' | 'patch';

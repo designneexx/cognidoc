@@ -96,8 +96,29 @@ export const planStepSchema = z.object({
 
 export type PlanStep = z.infer<typeof planStepSchema>;
 
+/** Привязку добавляет сервер проекта, а не модель. */
+const galaxyTarget = z
+  .object({
+    universe: z.string().trim().min(1),
+    galaxyName: z.string().trim().min(1),
+    projectId: z.string().trim().min(1),
+    rootId: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .strict();
+
+// Ранее выданные JSON-планы сохраняют ту же проверку пути и индекса.
+export const planTargetSchema = z.preprocess((value) => {
+  if (!value || typeof value !== 'object' || !('projectName' in value) || 'galaxyName' in value)
+    return value;
+  const { projectName, ...rest } = value;
+  return { ...rest, galaxyName: projectName };
+}, galaxyTarget);
+
+export type PlanTarget = z.infer<typeof planTargetSchema>;
+
 export const instructionsSchema = z.object({
   version: z.literal(1),
+  target: planTargetSchema.optional(),
   /** Состояние перед первой операцией над файлом. null означает создание. */
   baseFiles: z
     .array(

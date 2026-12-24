@@ -1,4 +1,11 @@
 import { isAbsolute, relative } from 'node:path';
+import {
+  assertPlanTarget,
+  assertSameTarget,
+  planTargetSchema,
+  workspaceRootId,
+  type PlanTarget,
+} from '@cognidoc/apply';
 import { createParser } from 'eventsource-parser';
 import { z } from 'zod';
 import type { DocumentationSource } from '../docs/load';
@@ -21,7 +28,9 @@ const step = z.object({
 const completedPlan = z.object({
   type: z.literal('done'),
   id: z.string().uuid(),
+  target: planTargetSchema.optional(),
   plan: z.object({
+    target: planTargetSchema.optional(),
     summary: z.string(),
     steps: z.array(step),
     operations: z.array(z.never()).max(0),
@@ -83,10 +92,15 @@ async function readOutline(response: Response, onStage: (note: string) => void):
 }
 
 /** Проект и адрес фиксирует клиент MCP при запуске. Модель не выбирает сервер или каталог. */
-export function createRagBridge(projectDir: string, raw: string) {
+export function createRagBridge(projectDir: string, raw: string, worldGalaxy?: string) {
   const base = localOrigin(raw);
+  const endpoint = new URL('/api/documentation?published=1', base);
+  if (worldGalaxy) endpoint.searchParams.set('galaxyName', worldGalaxy);
+  // История, снимки и кеш документов привязаны к одному участнику на весь сеанс MCP.
+  let pinned: { target?: PlanTarget; world: boolean } | undefined;
   async function publication(method: 'GET' | 'HEAD', signal?: AbortSignal) {
-    const response = await fetch(base + '/api/documentation?published=1', {
+    if (!worldGalaxy) endpoint.searchParams.set('rootId', await workspaceRootId(projectDir));
+    const response = await fetch(endpoint.href, {
       method,
       redirect: 'error',
       signal: signal ?? AbortSignal.timeout(30000),
@@ -105,7 +119,27 @@ export function createRagBridge(projectDir: string, raw: string) {
         'RAG не подтвердил публикацию для этой рабочей папки или не поддерживает outline-v1. Проверьте сервер и корень проекта.',
       );
     }
-    return { generation, response };
+    try {
+      const header = response.headers.get('x-cognidoc-target');
+      const target =
+        header === null
+          ? undefined
+          : planTargetSchema.parse(JSON.parse(decodeURIComponent(header)));
+      if (worldGalaxy && target?.galaxyName !== worldGalaxy) {
+        throw new Error('RAG не подтвердил выбранный COGNIDOC_WORLD_GALAXY.');
+      }
+      if (target) await assertPlanTarget(projectDir, target);
+      const world = !!worldGalaxy || response.headers.get('x-cognidoc-world') === '1';
+      if (world && !target) throw new Error('Вселенной не удалось подтвердить галактику.');
+      if (pinned) {
+        assertSameTarget(pinned.target, target);
+        if (pinned.world !== world) throw new Error('Изменился режим подключения RAG.');
+      } else pinned = { target, world };
+      return { generation, response };
+    } catch (error) {
+      await response.body?.cancel();
+      throw error;
+    }
   }
   const documents: DocumentationSource = {
     generation: async () => (await publication('HEAD')).generation,
@@ -125,14 +159,27 @@ export function createRagBridge(projectDir: string, raw: string) {
       onStage: (note: string) => void,
       context?: string,
     ) {
+      if (!pinned) await publication('HEAD', signal);
+      const target = pinned?.target;
       const response = await fetch(base + '/api/plan', {
         method: 'POST',
         redirect: 'error',
         signal,
         headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-        body: JSON.stringify({ mode: 'outline', workspace: projectDir, generation, task, context }),
+        body: JSON.stringify({
+          mode: 'outline',
+          workspace: projectDir,
+          generation,
+          task,
+          context,
+          target,
+          ...(pinned?.world ? { targetGalaxy: target?.galaxyName, scope: 'all' } : {}),
+        }),
       });
-      return readOutline(response, onStage);
+      const outline = await readOutline(response, onStage);
+      assertSameTarget(target, outline.target);
+      assertSameTarget(target, outline.plan.target);
+      return outline;
     },
   };
 }

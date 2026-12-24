@@ -53,6 +53,23 @@ export async function loadInstructions(
   }
 
   const { instructions, dropped } = parseInstructionsLenient(parsed);
+  if (isUrl(source)) {
+    const query = new URL(source).searchParams;
+    if (query.has('projectName')) {
+      for (const name of query.getAll('projectName')) query.append('galaxyName', name);
+    }
+    const keys = ['galaxyName', 'projectId', 'rootId'] as const;
+    if (
+      (instructions.target ||
+        query.has('rootId') ||
+        (query.has('galaxyName') && query.has('projectId'))) &&
+      keys.some(
+        (key) => query.getAll(key).length !== 1 || query.get(key) !== instructions.target?.[key],
+      )
+    ) {
+      throw new Error('Целевая галактика плана не совпадает со ссылкой');
+    }
+  }
 
   /**
    * Ни одной применимой операции — это не «план с оговорками», а отказ.

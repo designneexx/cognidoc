@@ -36,7 +36,7 @@ npx --no -- cognidoc-gen watch ./my-project --node-graph --mode fast
 Инженера, по умолчанию 2. При превышении лимита размера в описание попадают
 начало и конец узла с отметкой о пропуске.
 
-## Настройка и несколько проектов
+## Настройка нескольких галактик
 
 Пример для [схемы](packages/config/src/schema.ts) в `cognidoc.config.mts`
 
@@ -44,29 +44,29 @@ npx --no -- cognidoc-gen watch ./my-project --node-graph --mode fast
 export default {
   core: {
     nodeGraph: {
-      projectId: 'web',
+      galaxyId: 'web',
       documentAll: false,
       retainStructure: true,
       maxDepth: 2,
       maxIterations: 2,
-      projects: [
-        { projectId: 'api', graph: '../api/philosophy-represenation/documentation.json' },
-        { projectId: 'billing', contracts: ['contracts/billing.openapi.yaml'] },
+      galaxies: [
+        { galaxyId: 'api', graph: '../api/philosophy-represenation/documentation.json' },
+        { galaxyId: 'billing', contracts: ['contracts/billing.openapi.yaml'] },
       ],
     },
   },
 };
 ```
 
-- По умолчанию `projectId` совпадает с именем каталога проекта. Для нескольких
+- По умолчанию `galaxyId` совпадает с именем каталога галактики. Для нескольких
   репозиториев задайте уникальные устойчивые имена. Сначала сгенерируйте граф
-  API с `projectId: 'api'`, затем подключите его к `web`. Путь считается от
-  корня анализируемого проекта. Любой проект может подключить несколько соседей.
+  API с `galaxyId: 'api'`, затем подключите его к `web`. Путь считается от
+  корня анализируемой галактики. Можно подключить несколько соседей.
 - Если есть только контракт, например файл с `POST /jobs`, достаточно
   `contracts`. Код сервера для этого не нужен. Контракт подтверждает объявление
   операции. Фактическое выполнение остаётся предметом проверки.
 - [Загрузчик](packages/core/src/system/nodeGraph/projects.ts) берёт интерфейсы
-  непосредственно указанных проектов. Иностранные ссылки не обходятся
+  непосредственно указанных галактик. Иностранные ссылки не обходятся
   транзитивно. Внешние источники внутри каталога исключаются из местного набора.
   Пробный снимок отвергается. Неполный снимок даёт слабые свидетельства
   с оговоркой о неполноте. Отсутствующий источник отмечается в ограничениях.

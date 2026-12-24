@@ -24,6 +24,8 @@ description: Разрабатывай и диагностируй MCP-пакет
 
 ## Сохраняй фактические контракты
 
+- Для планирования через мировой сервер задай клиенту `COGNIDOC_RAG_URL` центра и `COGNIDOC_PROJECT_DIR` галактики. По умолчанию галактика определяется по `rootId`. Явный выбор через `COGNIDOC_WORLD_GALAXY` поддерживает старый псевдоним `COGNIDOC_WORLD_PROJECT`. Сверяй `X-Cognidoc-Target`, физическую папку и обе привязки события `done`. Цель постоянна в пределах сессии. Запрос `docs_plan` использует `scope: "all"`, чтение документов и сверка файлов ограничены выбранной галактикой.
+
 - `stdout` занят JSON-RPC. Диагностика всех уровней идёт через логгер в `stderr`; обычный `console.log` в процессе сервера ломает протокол. Обёртка `guard` возвращает ошибку инструмента как MCP-результат с `isError`, сохраняя процесс доступным.
 - `COGNIDOC_PROJECT_DIR` задаёт корень исходников. По умолчанию workspace-скрипт `serve` использует каталог вызова npm (`INIT_CWD`), остальные запуски используют cwd. При заданном клиентом `COGNIDOC_RAG_URL` сервер пропускает загрузку проектного конфига и .env.
 - Для прямого PostgreSQL `createIndexProvider` загружает `.env` из корня с `quiet: true`, затем `loadProjectConfig({ start: projectDir })` и передаёт `settings.rag` в `loadIndexStoreConfig`. Проверь приоритет `rag.database`, передачу методов `rag.embedding` и режим `lexical` без ключей в [index-provider.test.ts](tests/index-provider.test.ts). Семантический режим требует ключ или провайдер.

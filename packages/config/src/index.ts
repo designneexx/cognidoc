@@ -47,9 +47,23 @@ export async function loadProjectConfig(options: LoadOptions = {}): Promise<Load
  * типов там, где конфиг пишут. Валидация всё равно происходит при загрузке,
  * потому что `.js`-конфиг типов не проходит вовсе.
  */
-export function defineConfig(settings: ProjectSettings): ProjectSettings {
+/** Имена в файле конфигурации. Загрузчик переводит их в стабильные ключи
+ * индекса и графов, в том числе у уже опубликованных поколений. */
+type FileSettings = ProjectSettings & {
+  galaxyDir?: string;
+  rag?: { database?: { galaxyId?: string } };
+  core?: {
+    nodeGraph?: {
+      galaxyId?: string;
+      galaxies?: { galaxyId: string; graph?: string; contracts?: string[] }[];
+    };
+  };
+};
+export function defineConfig(settings: FileSettings): FileSettings {
   return settings;
 }
+
+export { projectSettingsSchema } from './schema';
 
 export {
   assertConfigFile,

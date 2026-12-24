@@ -14,6 +14,9 @@ vi.mock('express', () => ({
     () => ({
       get: mocks.get,
       post: vi.fn(),
+      put: vi.fn(),
+      delete: vi.fn(),
+      locals: {},
       use: vi.fn(),
       listen: vi.fn(),
     }),
@@ -24,7 +27,7 @@ vi.mock('../chat/routes', () => ({ registerChatRoutes: vi.fn() }));
 vi.mock('../wiki', () => ({
   createWiki: async () => ({
     documentation: mocks.documentation,
-    index: () => ({ documentation: mocks.documentation }),
+    index: () => ({ config: { projectId: 'test' }, documentation: mocks.documentation }),
     size: () => 1,
   }),
 }));

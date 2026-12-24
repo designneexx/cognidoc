@@ -1,0 +1,595 @@
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import type { Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { assertPlanTarget, loadInstructions, workspaceRootId } from '@cognidoc/apply';
+import type { WorldMember } from '@cognidoc/contracts';
+import express from 'express';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { pagesOfHits } from '../index-store/retriever';
+import { createApp } from '../server';
+import type { Wiki } from '../wiki';
+import type { WorldResult } from '../world/search';
+
+const servers: Server[] = [];
+const roots: string[] = [];
+async function listen(app: express.Express) {
+  const server = app.listen(0, '127.0.0.1');
+  servers.push(server);
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Нет порта');
+  return 'http://127.0.0.1:' + address.port;
+}
+afterEach(async () => {
+  await Promise.all(
+    servers.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        }),
+    ),
+  );
+  await Promise.all(roots.splice(0).map((path) => rm(path, { force: true, recursive: true })));
+});
+
+const universe = 'Дорога';
+const path = 'index.ts';
+async function member(galaxyName: string, standalone = false) {
+  const root = await mkdtemp(join(tmpdir(), 'cognidoc-member-'));
+  roots.push(root);
+  await writeFile(join(root, path), galaxyName);
+  const projectId = 'db-' + galaxyName;
+  const docs = {
+    generation: 'gen-' + galaxyName,
+    content: JSON.stringify({
+      project: galaxyName,
+      purpose: 'Сервис ' + galaxyName,
+      rootDir: root,
+      pages: { [path]: { relPath: path, nodes: [] } },
+    }),
+  };
+  const fragment = {
+    path,
+    kind: 'page' as const,
+    projectId,
+    text: galaxyName + ' evidence',
+    nodeId: 'sameId',
+    name: galaxyName,
+    score: galaxyName === 'rail' ? 0.1 : 300,
+    fromLine: 3,
+    toLine: 4,
+  };
+  const search = vi.fn(async () => ({
+    generation: docs.generation,
+    fragments: [fragment, fragment],
+  }));
+  const index = {
+    config: { projectId },
+    generation: async () => docs.generation,
+    documentation: async () => docs,
+    searcher: { search, invalidate: vi.fn() },
+  };
+  const plan = vi.fn(async (_task: string, _emit: unknown, options: { worldContext?: string }) => ({
+    instructions: {
+      version: 1,
+      summary: galaxyName,
+      steps: [{ order: 1, file: path, title: 'Название', action: 'Обновить' }],
+      operations: [{ op: 'write', path, content: 'updated ' + galaxyName, reason: 'test' }],
+    },
+    report: options.worldContext ?? '',
+    sources: [{ path, sha256: null }],
+    diffs: [],
+    files: [],
+    missing: [],
+  }));
+  const reload = vi.fn(async () => 1);
+  const wiki = {
+    reload,
+    index: () => index,
+    plan,
+    size: () => 1,
+    documentation: index.documentation,
+  } as unknown as Wiki;
+  const app = await createApp(
+    root,
+    {},
+    undefined,
+    standalone ? { world: false } : { world: false, galaxyName, universe },
+    wiki,
+  );
+  const url = await listen(app);
+  return { root, entry: { galaxyName, url }, url, plan, search, docs, fragment, reload };
+}
+async function world(members: WorldMember[], timeout = 3000, route?: (prompt: string) => string) {
+  const app = await createApp(
+    '.',
+    {
+      provider: {
+        complete: async (request) => {
+          const prompt = request.messages.at(-1)!.content;
+          return { text: route ? route(prompt) : prompt };
+        },
+      },
+      requestTimeoutMs: timeout,
+      contextTokens: 32768,
+    },
+    { concurrency: 2 },
+    { world: true, universe, galaxies: members },
+  );
+  return listen(app);
+}
+function post(url: string, body: object) {
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+async function events(url: string, body: object) {
+  const response = await post(url, body);
+  expect(response.status).toBe(200);
+  return (await response.text())
+    .split('\n')
+    .filter((line) => line.startsWith('data: '))
+    .map((line) => JSON.parse(line.slice(6)));
+}
+describe('Мировая вселенная через HTTP', () => {
+  it('не совмещает одинаковые пути и идентификаторы узлов, не сравнивает несоизмеримые локальные баллы', async () => {
+    const a = await member('bus'),
+      b = await member('rail');
+    const url = await world([a.entry, b.entry]);
+    const result = (await (
+      await post(url + '/api/search', { query: 'rail', scope: 'all' })
+    ).json()) as WorldResult;
+    expect(result.partial).toBe(false);
+    expect(result.hits.map((h) => h.projectId)).toEqual(['db-rail', 'db-bus']);
+    expect(result.hits[0]).toMatchObject({
+      galaxyName: 'rail',
+      generation: 'gen-rail',
+      path,
+      nodeId: 'sameId',
+      fromLine: 3,
+      toLine: 4,
+    });
+    expect(pagesOfHits([a.fragment, b.fragment], 10)).toHaveLength(2);
+    const stream = await events(url + '/api/chat', { scope: 'all', question: 'rail' });
+    expect(stream[0]).toMatchObject({ type: 'world', partial: false });
+    expect(stream.at(-2).text).toContain('[rail:index.ts:3]');
+    expect(stream.at(-2).text).toContain('bus evidence');
+    expect(stream.at(-1).sources.sort()).toEqual(['bus:index.ts:3', 'rail:index.ts:3']);
+  });
+  it('запрашивает только выбранную галактику и получает его текущее поколение без общего кеша', async () => {
+    const a = await member('bus'),
+      b = await member('rail');
+    const url = await world([a.entry, b.entry]);
+    const scope = { galaxyName: 'rail' };
+    const body = { query: 'rail', scope };
+    expect(
+      ((await (await post(url + '/api/search', body)).json()) as WorldResult).hits,
+    ).toHaveLength(1);
+    b.docs.generation = 'v2';
+    expect(
+      ((await (await post(url + '/api/search', body)).json()) as WorldResult).hits[0]?.generation,
+    ).toBe('v2');
+    expect(a.search).not.toHaveBeenCalled();
+    const doc = await fetch(url + '/api/documentation?galaxyName=rail');
+    expect(((await doc.json()) as { rootDir: string }).rootDir).toBe(b.root);
+    expect(doc.headers.get('etag')).toBe('"v2"');
+    const head = await fetch(url + '/api/documentation?galaxyName=rail', { method: 'HEAD' });
+    expect(head.headers.get('x-cognidoc-target')).toBe(doc.headers.get('x-cognidoc-target'));
+    expect(head.headers.get('x-cognidoc-planner')).toBe('outline-v1');
+    expect((await post(url + '/api/search', { query: 'q' })).status).toBe(400);
+    expect(
+      (await post(url + '/api/search', { query: 'q', scope: { galaxyName: 'x' } })).status,
+    ).toBe(404);
+    expect((await fetch(url + '/api/documentation?galaxyName=x')).status).toBe(404);
+  });
+  it('сохраняет работающих соседей и показывает частичный ответ при таймауте, подмене галактики или перенаправлении', async () => {
+    const a = await member('rail'),
+      other = await member('bus');
+    const slow = express(),
+      redirect = express();
+    slow.use(() => {});
+    redirect.use((_req, res) => res.redirect(307, other.url + '/api/world/search'));
+    const url = await world(
+      [
+        a.entry,
+        { galaxyName: 'wrong', url: other.url },
+        { galaxyName: 'slow', url: await listen(slow) },
+        { galaxyName: 'redirect', url: await listen(redirect) },
+      ],
+      300,
+    );
+    const overview = (await (await fetch(url + '/api/world/overview')).json()) as {
+      partial: boolean;
+      galaxies: { summary: { files: number } }[];
+      failures: unknown[];
+    };
+    expect(overview.partial).toBe(true);
+    expect(overview.galaxies[0]?.summary.files).toBe(1);
+    expect(overview.failures).toHaveLength(3);
+    const stream = await events(url + '/api/chat', { scope: 'all', question: 'rail' });
+    expect(stream[0].partial).toBe(true);
+    expect(stream[0].failures).toHaveLength(3);
+    expect(stream[0].failures[1].error).toMatch(/время ожидания/);
+    expect(stream.at(-2).text).toContain('Неполный поиск');
+    expect(stream.at(-1).sources).toEqual(['rail:index.ts:3']);
+    expect(stream.at(-1)).toMatchObject({ partial: true, failures: stream[0].failures });
+    expect(other.search).not.toHaveBeenCalled();
+  });
+  it('при публикации из чужого корня не выдаёт даже совпадающие пути', async () => {
+    const a = await member('rail'),
+      b = await member('bus');
+    const url = await world([a.entry]);
+    const search = async () =>
+      await (await post(url + '/api/search', { query: 'rail', scope: 'all' })).json();
+    expect(await search()).toMatchObject({ partial: false });
+    a.docs.generation = 'foreign';
+    a.docs.content = b.docs.content;
+    expect(await search()).toMatchObject({ partial: true, hits: [] });
+    expect((await fetch(url + '/api/documentation?galaxyName=rail')).status).toBe(503);
+  });
+  it('не подмешивает фрагменты другого projectId', async () => {
+    const a = await member('rail');
+    a.fragment.projectId = 'somebody-else';
+    const url = await world([a.entry]);
+    const result = await (await post(url + '/api/search', { query: 'q', scope: 'all' })).json();
+    expect(result).toMatchObject({ partial: true, hits: [], failures: [{ galaxyName: 'rail' }] });
+  });
+  it('отделяет контекст соседей от цели и хранит проверяемый план только у участника', async () => {
+    const a = await member('bus'),
+      b = await member('rail');
+    const url = await world([a.entry, b.entry]);
+    const request = { task: 'добавить комментарий', scope: { galaxyName: 'bus' } };
+    expect((await post(url + '/api/plan', { task: request.task })).status).toBe(400);
+    expect((await post(url + '/api/plan', { ...request, targetGalaxy: 'x' })).status).toBe(400);
+    const body = { ...request, targetGalaxy: 'rail' };
+    const stream = await events(url + '/api/plan', body);
+    const done = stream.at(-1);
+    expect(done.target).toMatchObject({ galaxyName: 'rail', projectId: 'db-rail', universe });
+    expect(done.plan.target).toEqual(done.target);
+    expect(done.plan.report).toContain('bus evidence');
+    expect(done.url.startsWith(b.url + '/build/')).toBe(true);
+    expect(a.plan).not.toHaveBeenCalled();
+    expect(b.search).not.toHaveBeenCalled();
+    const plans = async (url: string) =>
+      ((await (await fetch(url + '/api/builds')).json()) as { plans: { target: unknown }[] }).plans;
+    expect(await plans(a.url)).toHaveLength(0);
+    expect((await plans(b.url))[0]?.target).toEqual(done.target);
+    const instructions = (await loadInstructions(done.url)).instructions;
+    expect(instructions.target).toEqual(done.target);
+    await expect(assertPlanTarget(a.root, instructions.target!)).rejects.toThrow(/другой папки/);
+    await expect(assertPlanTarget(b.root, instructions.target!)).resolves.toBeUndefined();
+    const link = new URL(done.url);
+    link.searchParams.set('projectId', 'db-bus');
+    expect((await fetch(link)).status).toBe(409);
+    expect((await fetch(link.origin + link.pathname)).status).toBe(409);
+    const wrong = { ...done.target, galaxyName: 'bus' };
+    expect((await events(url + '/api/plan', { ...body, target: wrong })).at(-1).type).toBe('error');
+    expect((await post(b.url + '/api/plan', { task: 'fix', target: wrong })).status).toBe(409);
+    expect(b.plan).toHaveBeenCalledTimes(1);
+    const outline = (
+      await events(url + '/api/plan', {
+        ...body,
+        mode: 'outline',
+        workspace: b.root,
+        target: done.target,
+        generation: b.docs.generation,
+      })
+    ).at(-1);
+    expect(outline.sources).toHaveLength(1);
+    expect(outline.url).toBeUndefined();
+    expect(await plans(b.url)).toHaveLength(1);
+    expect(await readFile(join(a.root, path), 'utf8')).toBe('bus');
+  });
+  it('рассылает изменения только в b, d, e и не выдаёт планы чужим рабочим папкам', async () => {
+    const galaxies = await Promise.all(['a', 'b', 'c', 'd', 'e'].map((name) => member(name)));
+    const url = await world(galaxies.map((item) => item.entry));
+    const stream = await events(url + '/api/plan', {
+      scope: 'all',
+      task: 'Обнови проект b и галактики d, e. Не меняй c.',
+    });
+    const done = stream.at(-1);
+    expect(done).toMatchObject({
+      type: 'done',
+      partial: false,
+      plans: [
+        { target: { galaxyName: 'b' } },
+        { target: { galaxyName: 'd' } },
+        { target: { galaxyName: 'e' } },
+      ],
+    });
+    expect(done.target).toBeUndefined();
+    expect(done.url).toBeUndefined();
+    expect(stream.filter((x) => x.type === 'galaxy-plan')).toHaveLength(3);
+    expect(stream.filter((x) => x.type === 'done')).toHaveLength(1);
+    expect(galaxies.map((item) => item.plan.mock.calls.length)).toEqual([0, 1, 0, 1, 1]);
+    expect((await fetch(url + '/api/builds')).status).toBe(400);
+    expect((await fetch(url + '/api/builds?rootId=' + '0'.repeat(64))).status).toBe(404);
+    for (const galaxy of galaxies) {
+      const galaxyName = galaxy.entry.galaxyName;
+      const rootId = await workspaceRootId(galaxy.root);
+      const response = await fetch(url + '/api/builds?rootId=' + rootId);
+      expect(response.status).toBe(200);
+      const listing = (await response.json()) as { plans: { id: string; url: string }[] };
+      expect(listing).toMatchObject({ world: true, rootId, target: { galaxyName, rootId } });
+      const match = done.plans.find(
+        (item: { target: { galaxyName: string } }) => item.target.galaxyName === galaxyName,
+      );
+      expect(listing.plans).toHaveLength(match ? 1 : 0);
+      if (match) {
+        expect(listing.plans[0]).toMatchObject({
+          target: match.target,
+          id: match.id,
+          url: match.url,
+          operations: 1,
+        });
+        expect((await loadInstructions(match.url)).instructions.target).toEqual(match.target);
+      }
+      const doc = url + '/api/documentation?published=1&rootId=' + rootId;
+      const head = await fetch(doc, { method: 'HEAD' });
+      expect(head.status).toBe(200);
+      expect(head.headers.get('x-cognidoc-world')).toBe('1');
+      expect(head.headers.get('x-cognidoc-chats')).toBe('1');
+      expect(JSON.parse(decodeURIComponent(head.headers.get('x-cognidoc-target')!))).toMatchObject({
+        galaxyName,
+        rootId,
+      });
+      expect((await fetch(doc + '&galaxyName=unknown')).status).toBe(409);
+    }
+  });
+
+  it('по смыслу задачи выбирает несколько галактик, разделяет местные задачи и сверяет прежние привязки', async () => {
+    const a = await member('rail'),
+      b = await member('bus'),
+      c = await member('admin');
+    a.fragment.text = 'Оформление билета, принимает проездной';
+    b.fragment.text = 'Отображение стоимости проезда';
+    const choose = vi.fn<(prompt: string) => string>(() =>
+      JSON.stringify({
+        galaxies: [
+          { galaxyName: 'rail', task: 'Проверь тариф' },
+          { galaxyName: 'bus', task: 'Покажи скидку' },
+          'rail',
+        ],
+        contract: 'price в копейках',
+      }),
+    );
+    const url = await world([a.entry, b.entry, c.entry], 3000, choose);
+    const task = 'Покажи скидку при оформлении билета';
+    const done = (await events(url + '/api/plan', { task, scope: 'all' })).at(-1);
+    expect(choose).toHaveBeenCalledOnce();
+    expect(choose.mock.calls[0]![0]).toContain(a.fragment.text);
+    expect(choose.mock.calls[0]![0]).toContain(b.fragment.text);
+    expect(done.plans).toHaveLength(2);
+    expect(a.plan.mock.calls[0]![2].worldContext).toContain('Проверь тариф');
+    expect(a.plan.mock.calls[0]![0]).toBe('Проверь тариф');
+    expect(b.plan.mock.calls[0]![0]).toBe('Покажи скидку');
+    expect(b.plan.mock.calls[0]![2].worldContext).toContain('Покажи скидку');
+    expect(b.plan.mock.calls[0]![2].worldContext).toContain('price в копейках');
+    expect(c.plan).not.toHaveBeenCalled();
+    const wrong = { ...done.plans[1].target, rootId: 'f'.repeat(64) };
+    const again = (
+      await events(url + '/api/plan', {
+        task: 'Учти льготу',
+        scope: 'all',
+        targets: [done.plans[0].target, wrong],
+      })
+    ).at(-1);
+    expect(again).toMatchObject({
+      type: 'done',
+      partial: true,
+      failures: [{ galaxyName: 'bus' }],
+      plans: [{ target: done.plans[0].target }],
+    });
+    expect(a.plan).toHaveBeenCalledTimes(2);
+    expect(b.plan).toHaveBeenCalledOnce();
+    expect(c.plan).not.toHaveBeenCalled();
+  });
+
+  it('отбрасывает исключённые имена даже при неудачном выборе модели и не угадывает галактику по префиксу', async () => {
+    const a = await member('api'),
+      b = await member('api-v2');
+    const choose = vi
+      .fn()
+      .mockReturnValueOnce('{"galaxies":["api","api-v2"]}')
+      .mockReturnValueOnce('битый JSON');
+    const url = await world([a.entry, b.entry], 3000, choose);
+    for (const task of [
+      'Исправь только проект api, не трогай галактику api-v2',
+      'Update project api-v2',
+    ]) {
+      const done = (await events(url + '/api/plan', { task, scope: 'all' })).at(-1);
+      expect(done.plans).toHaveLength(1);
+    }
+    expect(a.plan).toHaveBeenCalledOnce();
+    expect(b.plan).toHaveBeenCalledOnce();
+    expect(a.plan.mock.calls[0]![0]).toContain('только');
+    expect(b.plan.mock.calls[0]![0]).toContain('Update');
+  });
+
+  it('при жёстком списке не расширяет выбор на соседей из запроса и учитывает отрицания при уточнении', async () => {
+    const a = await member('srv-a'),
+      b = await member('srv-b'),
+      c = await member('srv-c');
+    const choose = vi.fn().mockReturnValue('{"galaxies":["srv-a","srv-b","srv-c"]}');
+    const url = await world([a.entry, b.entry, c.entry], 3000, choose);
+    const first = (
+      await events(url + '/api/plan', {
+        task: 'Исправь только в проектах srv-a и srv-b по примеру srv-c.',
+        scope: 'all',
+      })
+    ).at(-1);
+    expect(first.plans).toHaveLength(2);
+    const next = (
+      await events(url + '/api/plan', {
+        task: 'Как в srv-b, измени srv-a. Галактику srv-b оставь без изменений, не трогай srv-c.',
+        scope: 'all',
+        context: 'Прошлая задача: обновить srv-b.',
+      })
+    ).at(-1);
+    expect(next.plans).toHaveLength(1);
+    expect(next.target.galaxyName).toBe('srv-a');
+    expect(a.plan).toHaveBeenCalledTimes(2);
+    expect(b.plan).toHaveBeenCalledOnce();
+    expect(c.plan).not.toHaveBeenCalled();
+  });
+
+  it('при сбое маршрутизатора сопоставляет описание с найденными фрагментами и не публикует пустой план', async () => {
+    const a = await member('rail'),
+      b = await member('bus'),
+      c = await member('admin');
+    a.fragment.text = 'Посадочные места вагона';
+    b.fragment.text = 'Выбор посадочных мест';
+    const url = await world([a.entry, b.entry, c.entry]);
+    b.plan.mockResolvedValueOnce({
+      instructions: { version: 1, summary: 'Ручная проверка', steps: [], operations: [] },
+      report: '',
+      sources: [],
+      diffs: [],
+      files: [],
+      missing: [],
+    });
+    const done = (
+      await events(url + '/api/plan', {
+        task: 'Добавить скидку на посадочные билеты',
+        scope: 'all',
+      })
+    ).at(-1);
+    expect(done.plans).toHaveLength(2);
+    expect(done.plans[1].url).toBeUndefined();
+    expect(c.plan).not.toHaveBeenCalled();
+    const rootId = await workspaceRootId(b.root);
+    expect(await (await fetch(url + '/api/builds?rootId=' + rootId)).json()).toMatchObject({
+      plans: [],
+    });
+  });
+
+  it('выбор одной галактики через scope и прежние названия полей продолжают работать', async () => {
+    const a = await member('rail'),
+      b = await member('bus');
+    const url = await world([a.entry, b.entry]);
+    const task = 'добавить комментарий';
+    for (const scope of [{ galaxyName: 'rail' }, { projectName: 'rail' }]) {
+      const done = (await events(url + '/api/plan', { task, scope })).at(-1);
+      expect(done.target.galaxyName).toBe('rail');
+      expect(done.plans).toHaveLength(1);
+    }
+    expect(
+      (await events(url + '/api/plan', { task, scope: 'all', targetProject: 'bus' })).at(-1).target
+        .galaxyName,
+    ).toBe('bus');
+    expect(
+      (
+        await post(url + '/api/plan', {
+          task,
+          scope: 'all',
+          targetGalaxy: 'rail',
+          targetProject: 'bus',
+        })
+      ).status,
+    ).toBe(400);
+    expect((await fetch(url + '/api/documentation?projectName=bus')).status).toBe(200);
+    expect((await fetch(url + '/api/documentation?projectName=bus&galaxyName=rail')).status).toBe(
+      400,
+    );
+  });
+
+  it('несколько окон разделяют опрос корней и отбрасывают подмену галактики в полученном списке', async () => {
+    const target = { rootId: 'a'.repeat(64), galaxyName: 'real', projectId: 'db', universe };
+    const app = express();
+    const seen = vi.fn();
+    app.get('/api/health', (_req, res) => {
+      seen();
+      res.json({ target });
+    });
+    app.get('/api/builds', (_req, res) => {
+      res.json({
+        target,
+        plans: [
+          {
+            target: { ...target, galaxyName: 'other' },
+            id: '7e94161a-8fd5-49a3-9638-4aec023e8b3c',
+            summary: 'unrelated',
+            operations: 1,
+          },
+        ],
+      });
+    });
+    const url = await world([{ url: await listen(app), galaxyName: 'real' }]);
+    const responses = await Promise.all(
+      [0, 1, 2].map(() => fetch(url + '/api/builds?rootId=' + target.rootId)),
+    );
+    expect(seen).toHaveBeenCalledOnce();
+    for (const response of responses) {
+      expect(response.status).toBe(503);
+      expect(await response.text()).not.toContain('unrelated');
+    }
+  });
+
+  it('обновляет публикацию только для открытой рабочей папки', async () => {
+    const a = await member('rail'),
+      b = await member('bus');
+    const url = await world([a.entry, b.entry]);
+    expect((await post(url + '/api/reload', {})).status).toBe(400);
+    const rootId = await workspaceRootId(b.root);
+    expect(await (await post(url + '/api/reload?rootId=' + rootId, {})).json()).toEqual({
+      pages: 1,
+    });
+    expect((await post(a.url + '/api/reload?rootId=' + rootId, {})).status).toBe(409);
+    expect(a.reload).not.toHaveBeenCalled();
+    expect(b.reload).toHaveBeenCalledOnce();
+  });
+
+  it('при остановке закрывает все активные потоки и не публикует незавершённые планы', async () => {
+    const a = await member('rail'),
+      b = await member('bus');
+    const signals: AbortSignal[] = [];
+    for (const galaxy of [a, b])
+      galaxy.plan.mockImplementationOnce(async (_task, _send, options) => {
+        const { control } = options as { control: { signal: AbortSignal } };
+        signals.push(control.signal);
+        await new Promise((resolve) =>
+          control.signal.addEventListener('abort', resolve, { once: true }),
+        );
+        throw new Error('отмена');
+      });
+    const url = await world([a.entry, b.entry]);
+    const controller = new AbortController();
+    const response = await fetch(url + '/api/plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task: 'Измени bus и rail', scope: 'all' }),
+      signal: controller.signal,
+    });
+    expect(response.status).toBe(200);
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    const rootId = await workspaceRootId(a.root);
+    const during = await fetch(url + '/api/builds?rootId=' + rootId, {
+      signal: AbortSignal.timeout(2000),
+    });
+    expect(await during.json()).toMatchObject({ plans: [] });
+    controller.abort();
+    await vi.waitFor(() => expect(signals.every((signal) => signal.aborted)).toBe(true));
+    for (const galaxy of [a, b])
+      expect(await (await fetch(galaxy.url + '/api/builds')).json()).toMatchObject({ plans: [] });
+  });
+
+  it('оставляет обычный HTTP и старую ссылку без привязки при world:false', async () => {
+    const a = await member('legacy', true);
+    expect(await (await fetch(a.url + '/api/health')).json()).toMatchObject({
+      status: 'ok',
+      rootId: await workspaceRootId(a.root),
+      pages: 1,
+      chats: true,
+    });
+    expect((await fetch(a.url + '/api/world/member')).status).toBe(404);
+    const done = (await events(a.url + '/api/plan', { task: 'исправить' })).at(-1);
+    expect(done.target).toBeUndefined();
+    expect(new URL(done.url).search).toBe('');
+    expect((await fetch(done.url)).status).toBe(200);
+  });
+});

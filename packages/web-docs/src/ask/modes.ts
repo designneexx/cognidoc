@@ -10,7 +10,7 @@ export const MODE_LABELS: Record<Mode, string> = {
   askShort: 'Спроси Вики (коротко)',
 };
 export const MODE_PLACEHOLDERS: Record<Mode, string> = {
-  ask: 'Вопрос о проекте',
+  ask: 'Вопрос о галактике',
   reasoning: 'Вопрос для подробного исследования',
   plan: 'Задача для планировщика',
   askShort: 'Спроси Вики (коротко)',

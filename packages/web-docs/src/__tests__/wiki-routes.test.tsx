@@ -19,7 +19,7 @@ describe('режимы приложения', () => {
       </MemoryRouter>,
     );
     expect(html).toContain('href="/visualization"');
-    expect(html).toContain('Загружаю структуру проекта');
+    expect(html).toContain('Загружаю структуру галактики');
     expect(html).not.toContain('data-page="ask"');
     expect(html.match(/aria-current="page"/g)).toHaveLength(1);
   });
@@ -50,7 +50,7 @@ describe('режимы приложения', () => {
     expect(html).toContain('Рассуждения');
     expect(html).toContain('Планировщик правок');
     expect(html).toContain('Спроси Вики');
-    expect(html).not.toContain('Обзор проекта');
+    expect(html).not.toContain('Обзор галактики');
     expect(html).not.toContain('Поиск по возможностям');
   });
 });

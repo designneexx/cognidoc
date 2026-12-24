@@ -26,7 +26,7 @@ const localLlm = createLocalLlm({
  */
 export default defineConfig({
   /** Относительный путь считается от каталога конфига, не от текущего каталога процесса. */
-  projectDir: '.',
+  galaxyDir: '.',
 
   core: {
     llm: localLlm.core,
@@ -72,7 +72,7 @@ export default defineConfig({
        * (`COGNIDOC_DATABASE_URL`). Без него индекс выключен, и ядро работает
        * с файлами.
        */
-      projectId: 'first-project',
+      galaxyId: 'first-project',
       /** Размер фрагмента и перекрытие: от них зависит, что вообще найдётся. */
       chunkSize: 512,
       chunkOverlap: 64,

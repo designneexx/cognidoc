@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { streamChatAnswer } from '../ask/answerStream';
-import { planTask, type PlanEvent } from '../ask/api';
+import { planTask } from '../ask/api';
 import { controlRun, type RunAction, type RunCredentials } from '../ask/chat';
 import { historyOf, withRunState } from '../ask/lifecycle';
-import { withPlanHistory } from '../ask/planConversation';
-import { pushLine, withStage } from '../ask/process';
+import { planContext, withPlanHistory } from '../ask/planConversation';
+import { applyPlanEvent, knownTargets } from '../ask/planStream';
 import { chatActions, registerChatDisposer, type ChatSession } from '../ask/sessions';
-import type { ChatTurn, PlanDraft, Process } from '../ask/turn';
+import type { ChatTurn } from '../ask/turn';
+import type { World } from '../world/api';
+import { SearchScope } from '../world/WorldContext';
 
 import { Bubble, chatModeOf, Intro, MODE_PLACEHOLDERS, type Mode } from './AskParts';
 import { CustomSelect } from './CustomSelect';
@@ -16,9 +18,18 @@ import { RunControls } from './RunControls';
 /** Поле ввода растёт под текст до этого предела, дальше прокручивается. */
 const MAX_INPUT_HEIGHT = 160;
 
-export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: boolean }) {
+export function AskWiki({
+  chat,
+  active = true,
+  world,
+}: {
+  chat: ChatSession;
+  active?: boolean;
+  world?: World;
+}) {
   const navigate = useNavigate();
   const mode = chat.mode;
+  const { scope, targetGalaxy } = chat.world ?? { scope: 'all' as const };
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [queuedFocus, setQueuedFocus] = useState<{ question: string; parent: RunCredentials }>();
   const queuedFocusRef = useRef(false);
@@ -34,6 +45,7 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
   const controlInFlight = useRef<RunCredentials | undefined>(undefined);
   const pendingRef = useRef(false);
   const messages = chat.messages;
+  const remote = !pending && !!messages.at(-1)?.streaming;
   const currentState = messages.at(-1)?.run?.state;
 
   useEffect(() => {
@@ -45,6 +57,8 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
 
   useEffect(() => {
     const dispose = (): void => {
+      pendingRef.current = false;
+      queuedFocusRef.current = false;
       const run = activeRun.current;
       activeRun.current = undefined;
       if (run) void controlRun(run, 'stop').catch(() => undefined);
@@ -58,7 +72,7 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
   }, [chat.id]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || world) return;
     let listening = true;
 
     void fetch('/api/suggestions')
@@ -81,7 +95,7 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
     return () => {
       listening = false;
     };
-  }, [active]);
+  }, [active, world]);
 
   useLayoutEffect(() => {
     const input = inputRef.current;
@@ -96,6 +110,7 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
 
   /** Правка последней реплики ассистента: поток дописывает её на месте. */
   function updateLast(update: (message: ChatTurn) => ChatTurn): void {
+    if (!pendingRef.current) return;
     chatActions.updateMessages(chat.id, (thread) => {
       const last = thread[thread.length - 1];
       if (!last) return thread;
@@ -107,10 +122,9 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
   async function streamAnswer(
     question: string,
     history: { role: 'user' | 'assistant'; content: string }[],
+    controller: AbortController,
     parent?: RunCredentials,
   ): Promise<void> {
-    const controller = new AbortController();
-    abortRef.current = controller;
     try {
       await streamChatAnswer({
         question,
@@ -118,6 +132,7 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
         parent,
         signal: controller.signal,
         mode: chatModeOf(mode === 'plan' ? 'ask' : mode),
+        scope: world ? scope : undefined,
         update: updateLast,
         onRun: (run) => {
           activeRun.current = run;
@@ -129,152 +144,36 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
     }
   }
 
-  /**
-   * План правки потоком.
-   *
-   * План собирается десятки секунд: отбор файлов, чтение исходников, один
-   * длинный ответ модели. Ждать его целиком — значит смотреть на пустую
-   * реплику; шаги приходят по одному, и читатель начинает читать раньше.
-   *
-   * Черновик живёт в `planDraft`, а не в `plan`: у него ещё нет ссылки
-   * и операций, и делать их необязательными в готовом типе незачем.
-   */
-  function streamPlan(task: string): Promise<void> {
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    let process: Process = { lines: [], working: true, error: false };
-    let draft: PlanDraft = {
-      summary: '',
-      steps: [],
-      edit: [],
-      read: [],
-      missing: [],
-      files: [],
-      writing: true,
-    };
-
-    const flush = (): void => {
-      updateLast((message) => ({
-        ...message,
-        planDraft: {
-          ...draft,
-          steps: [...draft.steps],
-          edit: [...draft.edit],
-          read: [...draft.read],
-          missing: [...draft.missing],
-          files: [...draft.files],
-        },
-        process,
-      }));
-    };
-
-    const settle = (error: boolean): void => {
-      draft = { ...draft, writing: false };
-      process = {
-        ...process,
-        working: false,
-        error,
-        lines: process.lines.map((line) =>
-          line.kind === 'stage' ? { ...line, done: true } : line,
-        ),
-      };
-    };
-
-    const handle = (event: PlanEvent): void => {
-      switch (event.type) {
-        case 'stage':
-          process = withStage(process, event.note);
-          flush();
-          return;
-
-        case 'selection':
-          draft = { ...draft, edit: event.edit, read: event.read, missing: event.missing };
-          flush();
-          return;
-
-        case 'reading': {
-          /**
-           * Статус приходит с сервера; старые события без него трактуются как
-           * «прочитан», а обрезка — как «частями». Одно поле `truncated` для
-           * показа мало: файл мог быть целью правки, а мог быть недоступен.
-           */
-          const status = event.status ?? (event.truncated ? 'partial' : 'read');
-          const content = event.content ?? (event.truncated ? 'partial' : 'full');
-          const editable = event.editable ?? false;
-          const report = { path: event.path, status, content, editable } as const;
-
-          process = pushLine(process, {
-            kind: 'reading',
-            paths: [event.path],
-            chars: event.chars,
-            unavailable: status === 'missing' ? [event.path] : [],
-            files: [report],
-          });
-          draft = {
-            ...draft,
-            files: [...draft.files.filter((item) => item.path !== event.path), report],
-          };
-          flush();
-          return;
-        }
-
-        case 'summary':
-          draft = { ...draft, summary: event.text };
-          flush();
-          return;
-
-        case 'step':
-          draft = { ...draft, steps: [...draft.steps, event.step] };
-          flush();
-          return;
-
-        case 'error':
-          /**
-           * Ошибка после выданных шагов должна быть видна.
-           *
-           * Прежде при непустой сводке сообщение об ошибке отбрасывалось:
-           * `draft.summary || …`. Читатель видел сводку и уже показанные шаги
-           * и не знал, что план не собрался, — частичный результат выглядел
-           * полным. Теперь причина дописывается в сводку.
-           */
-          draft = {
-            ...draft,
-            summary: draft.summary
-              ? `${draft.summary}\n\n⚠️ ${event.message}`
-              : `⚠️ ${event.message}`,
-          };
-          settle(true);
-          flush();
-          return;
-
-        case 'done':
-          settle(false);
-          updateLast((message) => ({
-            ...message,
-            content: event.plan.summary,
-            plan: { id: event.id, url: event.url, ...event.plan },
-            planDraft: undefined,
-            process,
-          }));
-          return;
-      }
-    };
-
-    return planTask(task, handle, controller.signal)
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
-        draft = { ...draft, summary: draft.summary || `⚠️ ${message}` };
-        settle(true);
-        flush();
-      })
-      .finally(() => {
-        abortRef.current = null;
-      });
+  async function streamPlan(task: string, controller: AbortController) {
+    try {
+      await planTask(
+        task,
+        (event) => updateLast((turn) => applyPlanEvent(turn, event)),
+        controller.signal,
+        world
+          ? {
+              scope,
+              targetGalaxy,
+              universe: world.universe,
+              galaxies: world.galaxies.map((item) => item.galaxyName),
+              targets: knownTargets(messages),
+              context: planContext(messages),
+            }
+          : undefined,
+      );
+    } catch (error) {
+      const message = controller.signal.aborted
+        ? 'Планирование остановлено.'
+        : error instanceof Error
+          ? error.message
+          : 'Не удалось собрать план.';
+      updateLast((turn) => applyPlanEvent(turn, { type: 'error', message }));
+    }
   }
 
   async function send(question: string, parent?: RunCredentials): Promise<void> {
-    if (pendingRef.current) return;
+    if (pendingRef.current || remote) return;
+    if (world && !chat.world) chatActions.setWorld(chat.id, { scope });
     pendingRef.current = true;
     activeRun.current = undefined;
     controlInFlight.current = undefined;
@@ -288,26 +187,32 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
       {
         role: 'assistant',
         content: '',
-        ...(mode !== 'plan'
+        streaming: true,
+        ...(mode !== 'plan' && !world
           ? { questions: { items: [], selectedIds: [], revision: -1, accepting: true } }
           : {}),
       },
     ]);
     setDraft('');
+    const controller = new AbortController();
+    abortRef.current = controller;
     setPending(true);
     setOpenProcess(messages.length + 1);
 
     try {
+      if (!(await chatActions.prepare(chat.id))) return;
+      if (controller.signal.aborted) throw new Error('Остановлено.');
       if (mode === 'plan') {
-        await streamPlan(withPlanHistory(question, messages));
+        await streamPlan(world ? question : withPlanHistory(question, messages), controller);
       } else {
-        await streamAnswer(question, history, parent);
+        await streamAnswer(question, history, controller, parent);
       }
     } catch (error) {
       const text = error instanceof Error ? error.message : 'Неизвестная ошибка';
       updateLast((message) => ({ ...message, streaming: false, error: text }));
     } finally {
       abortRef.current = null;
+      chatActions.finish(chat.id);
       setPending(false);
       pendingRef.current = false;
       activeRun.current = undefined;
@@ -384,9 +289,31 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
           { value: 'reasoning', label: 'Рассуждения' },
           { value: 'plan', label: 'Планировщик правок' },
           { value: 'askShort', label: 'Спроси Вики (коротко)' },
-        ]}
+        ].filter((item) => !world || item.value === 'ask' || item.value === 'plan')}
       />
-      {messages.length === 0 ? (
+      {world && (
+        <>
+          <div className="world-options">
+            <SearchScope
+              world={world}
+              scope={scope}
+              disabled={messages.length > 0}
+              onChange={(next) => chatActions.setWorld(chat.id, { ...chat.world, scope: next })}
+            />
+          </div>
+          <p className="ask__intro">
+            {mode === 'plan'
+              ? scope === 'all' && !targetGalaxy
+                ? 'Планировщик сам выберет галактики по задаче. Для более точного выбора можно указать их имена в сообщении.'
+                : 'План правок для галактики «' +
+                  (targetGalaxy || (scope !== 'all' && scope.galaxyName)) +
+                  '».'
+              : 'Вики ответит по документации выбранных галактик и покажет источники.'}
+            {messages.length > 0 && ' Чтобы изменить выбор, создайте новый чат.'}
+          </p>
+        </>
+      )}
+      {!world && messages.length === 0 ? (
         <Intro
           mode={mode}
           onPick={(example) => void send(example)}
@@ -399,15 +326,25 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
           <Bubble
             key={`${mode}:${index}`}
             message={message}
-            showAnswerGraph={mode !== 'plan'}
+            showAnswerGraph={mode !== 'plan' && !world}
             processOpen={openProcess === index}
             onToggleProcess={() => toggleProcess(index)}
-            actionsDisabled={pending}
+            actionsDisabled={pending || remote}
             onRefine={(question, parent) => void send(question, parent)}
             onFocusRefine={focusRefine}
           />
         ))}
         {pending && mode === 'plan' ? <p className="ask__pending">Составляю план…</p> : null}
+        {world && pending && mode !== 'plan' && !messages.at(-1)?.content && (
+          <p className="ask__pending" role="status">
+            {messages.at(-1)?.worldResult ? 'Готовлю ответ…' : 'Ищу материалы в документации…'}
+          </p>
+        )}
+        {remote && (
+          <p className="ask__pending" role="status">
+            Работа продолжается в другом окне. Обновления появятся здесь.
+          </p>
+        )}
         {controlError ? <p role="alert">{controlError}</p> : null}
       </div>
       <form className="ask__form" onSubmit={onSubmit}>
@@ -418,13 +355,13 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
           onChange={(event) => setDraft(event.target.value)}
           placeholder={MODE_PLACEHOLDERS[mode]}
           aria-label={MODE_PLACEHOLDERS[mode]}
-          disabled={pending}
+          disabled={pending || remote}
           rows={1}
           maxLength={120_000}
           style={{ maxHeight: MAX_INPUT_HEIGHT, resize: 'none', minHeight: '100px' }}
         />
         {pending ? (
-          mode === 'plan' ? (
+          mode === 'plan' || world ? (
             <button type="button" onClick={() => abortRef.current?.abort()}>
               Остановить
             </button>
@@ -437,7 +374,7 @@ export function AskWiki({ chat, active = true }: { chat: ChatSession; active?: b
             />
           )
         ) : (
-          <button type="submit" disabled={draft.trim().length === 0}>
+          <button type="submit" disabled={draft.trim().length === 0 || remote}>
             {mode === 'plan' ? 'Составить план' : 'Спросить'}
           </button>
         )}

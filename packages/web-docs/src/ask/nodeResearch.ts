@@ -2,21 +2,31 @@ import { readEvents } from './sse';
 
 export type ResearchStage = { stage: string; note: string; step: number; total: number };
 export type ResearchedNode = { markdown: string; cached: boolean };
-type Request = { nodeId: string; generatedAt: string };
+export type ResearchScope = { galaxyName?: string; generation?: string };
+export type NodeRequest = ResearchScope & { nodeId: string; generatedAt: string };
+
+/** Параметры галактики остаются в адресе мирового сервиса. Тело получает только участник. */
+export function nodeResearchUrl({ galaxyName, generation }: ResearchScope, suffix = '') {
+  const path = '/api/node-research' + suffix;
+  if (galaxyName === undefined) return path;
+  const params = new URLSearchParams({ galaxyName });
+  if (generation) params.set('generation', generation);
+  return path + '?' + params.toString();
+}
 
 class ResearchError extends Error {}
 
 /** Повторное подключение подписывается на то же исследование на сервере. */
 async function subscribe(
-  request: Request,
+  request: NodeRequest,
   signal: AbortSignal,
   onStage: (event: ResearchStage) => void,
 ): Promise<ResearchedNode> {
-  const response = await fetch('/api/node-research', {
+  const response = await fetch(nodeResearchUrl(request), {
     method: 'POST',
     signal,
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify(request),
+    body: JSON.stringify({ nodeId: request.nodeId, generatedAt: request.generatedAt }),
   });
   if (!response.ok || !response.body) {
     const details: unknown = await response.json().catch(() => undefined);
@@ -73,7 +83,7 @@ function delay(ms: number, signal: AbortSignal) {
 }
 
 export async function researchNode(
-  request: Request,
+  request: NodeRequest,
   signal: AbortSignal,
   onStage: (event: ResearchStage) => void,
   onReconnect: () => void,

@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { withPlanHistory } from '../ask/planConversation';
+import { planContext, withPlanHistory } from '../ask/planConversation';
 
 describe('продолжение чата планировщика', () => {
+  it('ограничивает отдельную историю во вселенной, сохраняя последние уточнения', () => {
+    const context = planContext([
+      { role: 'assistant', content: 'x'.repeat(25000) },
+      { role: 'user', content: 'Только backend' },
+    ]);
+    expect(context).toHaveLength(12000);
+    expect(context.endsWith('Пользователь: Только backend')).toBe(true);
+    expect(planContext([])).toBe('');
+  });
+
   it('добавляет предыдущий план и уточнение текущей задачи', () => {
     const task = withPlanHistory('Добавь проверку ошибок', [
       { role: 'user', content: 'Поменяй поиск' },

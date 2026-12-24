@@ -1,4 +1,5 @@
 import { loadDocumentation } from '../docs/doc';
+import { isWorldResult, type Scope } from '../world/api';
 import {
   runChat,
   type AskRequestMessage,
@@ -26,6 +27,7 @@ export function streamChatAnswer({
   mode,
   update,
   onRun,
+  scope,
 }: {
   question: string;
   history: readonly AskRequestMessage[];
@@ -34,10 +36,12 @@ export function streamChatAnswer({
   mode: ChatMode;
   update: (change: (message: ChatTurn) => ChatTurn) => void;
   onRun: (run: RunCredentials) => void;
+  scope?: Scope;
 }): Promise<void> {
   let text = '';
   let state: RunState = 'running';
   let receivedDone = false;
+  let receivedWorld = false;
   let process: Process = { lines: [], working: true, error: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Разделы ответа: суть и тело отдельно, см. `AnswerSection`. */
@@ -111,6 +115,12 @@ export function streamChatAnswer({
   };
 
   const handle = (event: ChatEvent): void => {
+    if (event.type === 'world') {
+      if (!scope || !isWorldResult(event)) throw new Error('Некорректный контекст вселенной.');
+      receivedWorld = true;
+      update((message) => ({ ...message, worldResult: event }));
+      return;
+    }
     if (event.type === 'run') {
       onRun({ runId: event.runId, controlToken: event.controlToken });
       update((message) => applyResearchEvent(message, event));
@@ -336,24 +346,33 @@ export function streamChatAnswer({
     }
 
     if (event.type === 'done') {
+      if (scope && !receivedWorld)
+        throw new Error('Сервис не подтвердил область поиска и источники ответа.');
       receivedDone = true;
       state = 'completed';
-      void loadDocumentation(true);
+      if (!scope) void loadDocumentation(true);
       const usage: ChatUsage = event.usage;
       process = { ...process, usage };
       settle(false);
-      commit({ sources: event.sources, streaming: false });
+      commit({
+        sources: event.sources,
+        streaming: false,
+        ...(scope ? { truncatedSources: event.truncated } : {}),
+      });
       update((message) => withRunState(message, 'completed'));
     }
   };
 
-  return runChat(question, history, handle, signal, mode, parent)
+  return runChat(question, history, handle, signal, mode, parent, scope)
     .catch((error: unknown) => {
       if (receivedDone) return;
       if (signal.aborted) {
         state = 'cancelled';
         settle(false);
-        commit({ streaming: false });
+        commit({
+          streaming: false,
+          ...(scope ? { error: 'Поиск остановлен. Сохранён частичный результат.' } : {}),
+        });
         update((message) => withRunState(message, 'cancelled'));
         return;
       }
@@ -369,7 +388,9 @@ export function streamChatAnswer({
         commit({
           streaming: false,
           error: signal.aborted
-            ? undefined
+            ? scope
+              ? 'Поиск остановлен. Сохранён частичный результат.'
+              : undefined
             : 'Соединение прервано до завершения ответа. Можно задать вопрос ещё раз.',
         });
         update((message) => withRunState(message, signal.aborted ? 'cancelled' : 'failed'));

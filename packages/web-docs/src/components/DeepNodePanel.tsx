@@ -8,6 +8,7 @@ import {
   type DeepNodeRequest,
   type DeepStage,
 } from '../ask/deepNode';
+import type { NodeRequest } from '../ask/nodeResearch';
 import { loadDocumentation } from '../docs/doc';
 import { DeepNodeSelection } from './DeepNodeSelection';
 import { MarkdownView } from './MarkdownView';
@@ -26,7 +27,12 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : 'Не удалось выполнить запрос.';
 }
 
-type RunProps = { plan: DeepNodePlan; request: DeepNodeRequest; onReset: () => void };
+type RunProps = {
+  plan: DeepNodePlan;
+  request: DeepNodeRequest;
+  onReset: () => void;
+  onRefresh: () => void;
+};
 type Result = Awaited<ReturnType<typeof runDeepNode>>;
 
 function resultSummary(result: Result) {
@@ -70,7 +76,7 @@ export function DeepNodeResult({
   );
 }
 
-function DeepRun({ plan, request, onReset }: RunProps) {
+function DeepRun({ plan, request, onReset, onRefresh }: RunProps) {
   const [history, setHistory] = useState<DeepStage[]>([]);
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState('');
@@ -106,7 +112,7 @@ function DeepRun({ plan, request, onReset }: RunProps) {
     setStopping(true);
     try {
       // Сервер пришлёт собранный материал по тому же соединению.
-      await stopDeepNode(request.runId, signal);
+      await stopDeepNode(request.runId, signal, request);
     } catch (reason) {
       if (signal.aborted) return;
       setStopError('Не удалось подтвердить остановку. ' + message(reason));
@@ -164,7 +170,7 @@ function DeepRun({ plan, request, onReset }: RunProps) {
             Изменить выбор
           </button>
           {error && (
-            <button type="button" onClick={() => void loadDocumentation(true)}>
+            <button type="button" onClick={onRefresh}>
               Обновить граф
             </button>
           )}
@@ -268,7 +274,13 @@ export function DeepPreview({
   );
 }
 
-export function DeepNodePanel({ nodeId, generatedAt }: { nodeId: string; generatedAt: string }) {
+export function DeepNodePanel({
+  nodeId,
+  generatedAt,
+  galaxyName,
+  generation,
+  onRefresh = () => void loadDocumentation(true),
+}: NodeRequest & { onRefresh?: () => void }) {
   const [open, setOpen] = useState(false);
   const [plan, setPlan] = useState<DeepNodePlan>();
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -280,7 +292,7 @@ export function DeepNodePanel({ nodeId, generatedAt }: { nodeId: string; generat
     if (!open || plan) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void planDeepNode({ nodeId, generatedAt }, signal)
+    void planDeepNode({ nodeId, generatedAt, galaxyName, generation }, signal)
       .then((data) => {
         if (signal.aborted) return;
         setSelected(new Set(data.nodes.map((node) => node.id)));
@@ -292,7 +304,7 @@ export function DeepNodePanel({ nodeId, generatedAt }: { nodeId: string; generat
         setOpen(false);
       });
     return () => controller.abort();
-  }, [open, plan, nodeId, generatedAt]);
+  }, [open, plan, nodeId, generatedAt, galaxyName, generation]);
 
   useEffect(() => {
     if (open || error) panel.current?.scrollIntoView({ block: 'start' });
@@ -301,7 +313,12 @@ export function DeepNodePanel({ nodeId, generatedAt }: { nodeId: string; generat
   return (
     <section className="deep-node" aria-label="Глубокий разбор" ref={panel}>
       {request && plan ? (
-        <DeepRun plan={plan} request={request} onReset={() => setRequest(undefined)} />
+        <DeepRun
+          plan={plan}
+          request={request}
+          onReset={() => setRequest(undefined)}
+          onRefresh={onRefresh}
+        />
       ) : open ? (
         <DeepPreview
           plan={plan}
@@ -315,6 +332,8 @@ export function DeepNodePanel({ nodeId, generatedAt }: { nodeId: string; generat
             setRequest({
               nodeId,
               generatedAt,
+              generation,
+              galaxyName,
               version,
               selected: [...selected],
               runId: crypto.randomUUID(),
@@ -338,7 +357,7 @@ export function DeepNodePanel({ nodeId, generatedAt }: { nodeId: string; generat
           {error && (
             <div role="alert">
               <p>{error}</p>
-              <button type="button" onClick={() => void loadDocumentation(true)}>
+              <button type="button" onClick={onRefresh}>
                 Обновить граф
               </button>
             </div>

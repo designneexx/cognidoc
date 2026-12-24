@@ -1,13 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import type { Instructions } from '@cognidoc/apply';
-import type { CoreSettings, RagSettings } from '@cognidoc/contracts';
+import {
+  assertPlanTarget,
+  assertSameTarget,
+  workspaceRootId,
+  type PlanTarget,
+  type Instructions,
+} from '@cognidoc/apply';
+import { projectSettingsSchema } from '@cognidoc/config';
+import type { CoreSettings, RagSettings, WorldSettings } from '@cognidoc/contracts';
 import express from 'express';
 import { createResearchControl } from './chat/control';
 import { registerChatRoutes } from './chat/routes';
 import { parseDocumentation } from './corpus/load';
 import { resolveSourceRoot } from './corpus/root';
+import {
+  registerChats,
+  registerSharedHistory,
+  registerWorldHistory,
+  sharedHistory,
+} from './history/routes';
+import { historyScope, historyStore } from './history/store';
 import { log } from './logger';
 import { languageOf, type FileDiff } from './planner/diff';
 import type { PlanEvent } from './planner/events';
@@ -16,7 +30,10 @@ import type { PlanBuildResult } from './planner/plan';
 import { createNodeDocuments } from './research/nodeDocument';
 import { registerNodeRoutes } from './research/nodeRoutes';
 import { planRequestSchema } from './schemas/routing';
-import { createWiki } from './wiki';
+import { createWiki, type Wiki } from './wiki';
+import { buildUrl, checkTarget, memberRoutes } from './world/member';
+import { bindWorldNodeRequests } from './world/nodeRoutes';
+import { worldRoutes } from './world/routes';
 
 /**
  * HTTP-обёртка над Вики. Фронт ходит сюда через прокси dev-сервера Vite,
@@ -41,6 +58,7 @@ const BODY_LIMIT = '1mb';
  * и нумерацию строк, которые больше нигде не нужны.
  */
 export type PlanResponse = {
+  target?: PlanTarget;
   summary: string;
   report: string;
   steps: InstructionStep[];
@@ -56,6 +74,7 @@ function toPlanResponse(result: PlanBuildResult): PlanResponse {
   const { instructions } = result;
 
   return {
+    ...(instructions.target ? { target: instructions.target } : {}),
     summary: instructions.summary,
     report: result.report,
     steps: instructions.steps,
@@ -77,14 +96,81 @@ export async function startServer(
   port: number,
   settings: RagSettings = {},
   coreSettings?: CoreSettings,
+  worldSettings: WorldSettings = {},
 ): Promise<void> {
-  const wiki = await createWiki(projectDir, { settings, coreSettings });
+  const app = await createApp(projectDir, settings, coreSettings, worldSettings);
+  const ready = () => log.info('Cognidoc слушает http://localhost:' + port);
+  if (worldSettings.world) app.listen(port, '127.0.0.1', ready);
+  else app.listen(port, ready);
+}
+
+export async function createApp(
+  projectDir: string,
+  settings: RagSettings = {},
+  coreSettings?: CoreSettings,
+  worldSettings: WorldSettings = {},
+  instance?: Wiki,
+): Promise<express.Express> {
+  const { world, universe, galaxyName, tags, galaxies } = projectSettingsSchema.parse({
+    world: worldSettings.world,
+    universe: worldSettings.universe,
+    galaxyName: worldSettings.galaxyName,
+    ...(worldSettings.projectName !== undefined ? { projectName: worldSettings.projectName } : {}),
+    tags: worldSettings.tags,
+    galaxies: worldSettings.galaxies,
+    ...(worldSettings.members !== undefined ? { members: worldSettings.members } : {}),
+  });
   const app = express();
 
+  app.use(['/api/chats', sharedHistory], express.json({ limit: '16mb' }));
   app.use(express.json({ limit: BODY_LIMIT }));
+  const rootId = await workspaceRootId(projectDir);
+  app.use('/api/chats', (request, response, next) => {
+    if (request.query.chatScope !== undefined && request.query.chatScope !== app.locals.chatScope)
+      return void response
+        .status(412)
+        .json({ error: 'Изменилась область чатов. Обновите список.' });
+    next();
+  });
+
+  if (world && universe && galaxies) {
+    registerWorldHistory(app, settings, universe, galaxies, rootId);
+    worldRoutes(app, universe, galaxies, settings, coreSettings?.concurrency);
+    return app;
+  }
+  const wiki =
+    instance ?? (await createWiki(projectDir, { settings, coreSettings, pinRoot: !!universe }));
+  const target =
+    universe && galaxyName
+      ? {
+          universe,
+          galaxyName,
+          projectId: wiki.index().config.projectId,
+          rootId,
+        }
+      : undefined;
+  if (target) memberRoutes(app, wiki, target, tags ?? []);
+  const { pool, config } = wiki.index();
+  const scope = historyScope('galaxy', rootId, config.projectId, universe ?? '', galaxyName ?? '');
+  app.locals.chatScope = scope;
+  const history = historyStore(pool, scope);
+  app.use('/api/chats', (request, response, next) => {
+    if (request.query.rootId !== undefined && request.query.rootId !== rootId)
+      return void response.status(409).json({ error: 'Открыта другая рабочая папка' });
+    next();
+  });
+  registerChats(app, history);
+  if (target) registerSharedHistory(app, pool, target);
 
   app.get('/api/health', (_request, response) => {
-    response.json({ status: 'ok', pages: wiki.size() });
+    response.json({
+      status: 'ok',
+      pages: wiki.size(),
+      target,
+      rootId,
+      chats: true,
+      chatScope: scope,
+    });
   });
 
   app.get('/api/suggestions', async (_request, response) => {
@@ -97,7 +183,9 @@ export async function startServer(
     }
   });
 
-  app.post('/api/reload', async (_request, response) => {
+  app.post('/api/reload', async (request, response) => {
+    if (request.query.rootId !== undefined && request.query.rootId !== rootId)
+      return void response.status(409).json({ error: 'Открыта другая рабочая папка' });
     response.json({ pages: await wiki.reload() });
   });
 
@@ -111,6 +199,9 @@ export async function startServer(
    */
   app.get('/api/documentation', async (request, response) => {
     try {
+      response.setHeader('X-Cognidoc-Chats', '1');
+      if (request.query.rootId !== undefined && request.query.rootId !== rootId)
+        return void response.status(409).json({ error: 'Открыта другая рабочая папка' });
       // MCP привязывает план к опубликованному поколению без временных страниц Вики.
       const stored =
         request.query.published === '1'
@@ -125,9 +216,14 @@ export async function startServer(
 
       const etag = `"${stored.generation}"`;
       response.setHeader('X-Cognidoc-Planner', 'outline-v1');
-      const sourceRoot = resolve(
-        resolveSourceRoot(projectDir, parseDocumentation(stored.content)).root,
-      );
+      const doc = parseDocumentation(stored.content);
+      const sourceRoot = resolve(resolveSourceRoot(projectDir, doc).root);
+      if (target) {
+        await assertPlanTarget(sourceRoot, target);
+        const recorded = doc.rootDir;
+        if (recorded) await assertPlanTarget(recorded, target);
+        response.setHeader('X-Cognidoc-Target', encodeURIComponent(JSON.stringify(target)));
+      }
       response.setHeader('X-Source-Root', encodeURIComponent(sourceRoot));
       if (request.headers['if-none-match'] === etag) {
         response.status(304).end();
@@ -202,28 +298,36 @@ export async function startServer(
     }
   });
 
-  /**
-   * Готовые планы живут в памяти процесса и раздаются по ссылке.
-   *
-   * Ссылка нужна, чтобы CLI не пересылал мегабайт JSON в аргументе командной
-   * строки. Хранилище намеренно невечное: план — это предложение, а не
-   * артефакт, и пережить перезапуск сервиса ему незачем.
-   *
-   * Хранятся инструкции целиком, а не `PlanResponse`. Фронт показывает
-   * операции сводкой — «что изменится», — и в ней нет ни пути, ни содержимого;
-   * применить такую сводку нельзя. Разница обнаружилась бы в худший момент:
-   * человек жмёт «применить», а CLI отбрасывает всё как неполное.
-   */
-  const builds = new Map<string, Instructions>();
-
-  app.get('/api/builds', (request, response) => {
-    response.json({
-      plans: [...builds].map(([id, instructions]) => ({
-        id,
-        url: `${request.protocol}://${request.get('host')}/build/${id}`,
-        summary: instructions.summary,
-      })),
-    });
+  // Встроенные тестовые Wiki могут не иметь пула. В обычном режиме ошибка
+  // PostgreSQL прерывает сохранение и не подменяется локальным кэшем.
+  const memory = instance && !pool ? new Map<string, Instructions>() : undefined;
+  app.get('/api/builds', async (request, response) => {
+    response.set('Cache-Control', 'no-store');
+    if (request.query.rootId !== undefined && request.query.rootId !== rootId)
+      return void response.json({ rootId, target, plans: [] });
+    try {
+      if (target) await assertPlanTarget(projectDir, target);
+      const entries = memory
+        ? [...memory].map(([id, entry]) => ({
+            id,
+            summary: entry.summary,
+            operations: entry.operations.length,
+          }))
+        : await history.list();
+      response.json({
+        rootId,
+        target,
+        plans: entries
+          .filter((item) => item.operations > 0)
+          .map((item) => ({
+            ...item,
+            target,
+            url: buildUrl(request.protocol + '://' + request.get('host'), item.id, target),
+          })),
+      });
+    } catch {
+      response.status(503).json({ error: 'Не удалось получить планы этой рабочей папки.' });
+    }
   });
 
   /**
@@ -245,6 +349,40 @@ export async function startServer(
       return;
     }
 
+    try {
+      checkTarget(target, request.body.target);
+      const paths: unknown = request.body.foreignPaths;
+      if (
+        paths !== undefined &&
+        (!target ||
+          !request.body.target ||
+          !Array.isArray(paths) ||
+          paths.length > 64 ||
+          paths.some((path) => typeof path !== 'string' || path.length > 4096))
+      )
+        throw new Error('Неверная область файлов соседних галактик');
+      if (
+        request.body.scope !== undefined ||
+        request.body.targetGalaxy !== undefined ||
+        request.body.targetProject !== undefined ||
+        request.body.targets !== undefined
+      )
+        throw new Error('Область поиска и выбор галактики доступны на мировом сервисе');
+      if (
+        request.body.worldContext !== undefined &&
+        (!target ||
+          !request.body.target ||
+          typeof request.body.worldContext !== 'string' ||
+          request.body.worldContext.length > 12000)
+      )
+        throw new Error('Контекст вселенной требует подтверждения цели');
+      if (target) await assertPlanTarget(projectDir, target);
+    } catch (error) {
+      response
+        .status(409)
+        .json({ error: error instanceof Error ? error.message : 'Неверная цель' });
+      return;
+    }
     response.status(200);
     response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     response.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -267,8 +405,14 @@ export async function startServer(
     const send = (
       event:
         | PlanEvent
-        | { type: 'done'; id: string; url: string; plan: PlanResponse }
-        | { type: 'done'; id: string; plan: PlanResponse; sources: PlanBuildResult['sources'] }
+        | { type: 'done'; target?: PlanTarget; id: string; url: string; plan: PlanResponse }
+        | {
+            type: 'done';
+            target?: PlanTarget;
+            id: string;
+            plan: PlanResponse;
+            sources: PlanBuildResult['sources'];
+          }
         | { type: 'error'; message: string },
     ): void => {
       if (alive && !response.writableEnded) response.write(`data: ${JSON.stringify(event)}\n\n`);
@@ -280,24 +424,32 @@ export async function startServer(
         control,
         outline,
         context: parsed.data.context,
+        target,
+        worldContext: request.body.worldContext,
+        foreignPaths: request.body.foreignPaths,
       });
       if (!alive || control.signal.aborted) return;
+      if (target) {
+        await assertPlanTarget(projectDir, target);
+        result.instructions.target = target;
+      }
       const id = randomUUID();
       const payload = toPlanResponse(result);
       // План агента не содержит исполняемых операций и не попадает в Explorer.
       if (outline) {
-        send({ type: 'done', id, plan: payload, sources: result.sources });
+        send({ type: 'done', target, id, plan: payload, sources: result.sources });
         return;
       }
-      const url = `${request.protocol}://${request.get('host')}/build/${id}`;
+      const url = buildUrl(request.protocol + '://' + request.get('host'), id, target);
 
-      builds.set(id, result.instructions);
+      if (memory) memory.set(id, result.instructions);
+      else await history.publish(id, result.instructions);
 
       log.info(
         `план ${id}: ${payload.steps.length} шагов, ${payload.diffs.length} изменённых файлов`,
       );
 
-      send({ type: 'done', id, url, plan: payload });
+      send({ type: 'done', target, id, url, plan: payload });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Неизвестная ошибка';
       log.error(`план не составлен: ${message}`);
@@ -316,14 +468,35 @@ export async function startServer(
    * ровно тот формат, который читает `loadInstructions`, — с путями
    * и содержимым, иначе применять будет нечего.
    */
-  app.get('/build/:id', (request, response) => {
-    const instructions = builds.get(request.params.id);
+  app.get('/build/:id', async (request, response) => {
+    const instructions = memory
+      ? memory.get(request.params.id)
+      : await history.plan(request.params.id);
 
     if (!instructions) {
       response.status(404).json({ error: 'плана с таким идентификатором нет' });
       return;
     }
 
+    if (target || instructions.target) {
+      try {
+        assertSameTarget(instructions.target, target);
+        if (
+          !target ||
+          (request.query.galaxyName ?? request.query.projectName) !== target.galaxyName ||
+          (request.query.galaxyName !== undefined && request.query.projectName !== undefined) ||
+          request.query.projectId !== target.projectId ||
+          request.query.rootId !== target.rootId
+        )
+          throw new Error('Проверьте идентификаторы галактики в ссылке на план');
+        await assertPlanTarget(projectDir, target);
+      } catch (error) {
+        response
+          .status(409)
+          .json({ error: error instanceof Error ? error.message : 'Неверная цель' });
+        return;
+      }
+    }
     response.json(instructions);
   });
 
@@ -336,9 +509,8 @@ export async function startServer(
    * в таймаут прокси. Событие — одна строка `data: {...}\n\n`.
    */
   registerChatRoutes(app, wiki);
+  bindWorldNodeRequests(app, target, wiki.index());
   registerNodeRoutes(app, createNodeDocuments(wiki.index(), projectDir, coreSettings));
 
-  app.listen(port, () => {
-    log.info(`Вики слушает http://localhost:${port}, страниц в корпусе: ${wiki.size()}`);
-  });
+  return app;
 }

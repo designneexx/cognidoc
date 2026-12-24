@@ -12,7 +12,7 @@ async function listen(server) {
 }
 
 test(
-  'Сборка работает вне проекта и передаёт поток RAG до отмены',
+  'Сборка работает вне галактики и передаёт поток RAG до отмены',
   { timeout: 15000 },
   async (t) => {
     let closed;
@@ -48,6 +48,12 @@ test(
     await once(child.stdout, 'data');
 
     const page = await (await fetch(base + '/visualization')).text();
+    assert.equal(
+      await (await fetch(base + '/world/visualization?galaxy=frontend-host')).text(),
+      page,
+    );
+    assert.equal(await (await fetch(base + '/galaxy/frontend-host?file=index.ts')).text(), page);
+    assert.equal(await (await fetch(base + '/project/frontend-host?file=index.ts')).text(), page);
     const script = page.match(/src="(\/assets\/[^"]+\.js)"/)?.[1];
     assert.ok(script);
     assert.equal(await (await fetch(base + '/ask/session')).text(), page);
@@ -60,7 +66,12 @@ test(
     ]) {
       assert.equal((await fetch(base + path)).status, 404);
     }
-    for (const path of ['/build/plan-id', '/api/documentation?project=one']) {
+    for (const path of [
+      '/build/plan-id',
+      '/api/documentation?galaxyName=one',
+      '/api/world/overview',
+      '/api/world/graph',
+    ]) {
       const response = await fetch(base + path);
       assert.equal(response.status, 404);
       assert.equal(await response.text(), path);

@@ -93,8 +93,8 @@ const doc = { project: 'example', generatedAt, pages: {}, nodeGraph: graph } as 
 describe('визуализация узлового снимка', () => {
   it('отображает текстовую навигацию и поиск независимо от ленивой загрузки WebGL', () => {
     const html = renderToStaticMarkup(<ProjectExplorer doc={doc} />);
-    expect(html).toContain('Поиск по проекту');
-    expect(html).toContain('Корень проекта');
+    expect(html).toContain('Поиск по галактике');
+    expect(html).toContain('Корень галактики');
     expect(html).toContain('packages/data/addon');
     expect(html).toContain('Файлов 5 · узлов 2');
     expect(html).not.toContain('/page/');

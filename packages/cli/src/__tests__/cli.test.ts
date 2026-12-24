@@ -20,6 +20,22 @@ beforeEach(() => {
 });
 
 describe('режим подготовки документации', () => {
+  it('не запускает объединённую генерацию в каталоге мирового сервиса', async () => {
+    const { command, generate } = program();
+    vi.mocked(loadProjectConfig).mockResolvedValueOnce({
+      path: undefined,
+      settings: {
+        world: true,
+        universe: 'demo',
+        galaxies: [{ galaxyName: 'a', url: 'http://localhost:5722' }],
+      },
+    });
+    await expect(command.parseAsync(['generate', '.'], { from: 'user' })).rejects.toThrow(
+      /каталог участника/,
+    );
+    expect(generate).not.toHaveBeenCalled();
+  });
+
   it.each([
     [['generate', '.', '--node-graph']],
     [['--node-graph', 'generate', '.']],

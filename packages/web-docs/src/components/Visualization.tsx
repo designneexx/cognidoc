@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { loadDocumentation, useDocumentation, type Documentation } from '../docs/doc';
 import { GraphBoundary } from './AnswerGraph3D';
 import { volumeLabel } from './graphVolume';
@@ -6,7 +6,7 @@ import { NodeResearchPanel } from './NodeResearchPanel';
 import { openItem, projectTree, searchProject, trail, type ProjectItem } from './projectGraphModel';
 import './Visualization.css';
 
-const Scene = lazy(() =>
+export const Scene = lazy(() =>
   import('./AllProjectGraph').then((module) => ({ default: module.ProjectGraph3D })),
 );
 
@@ -59,7 +59,7 @@ function Navigator({
     [entries, level, query, search],
   );
   return (
-    <aside className="visualization__navigator" aria-label="Навигация по проекту">
+    <aside className="visualization__navigator" aria-label="Навигация по галактике">
       <label className="visualization__search">
         <svg
           width="16"
@@ -75,7 +75,7 @@ function Navigator({
         </svg>
         <input
           type="search"
-          aria-label="Поиск по проекту"
+          aria-label="Поиск по галактике"
           placeholder="Имя узла или путь"
           value={query}
           onChange={(event) => {
@@ -149,38 +149,41 @@ function Navigator({
 
 type GraphDocument = Documentation & { nodeGraph: NonNullable<Documentation['nodeGraph']> };
 
-function hasGraph(doc: Documentation | undefined): doc is GraphDocument {
+export function hasGraph(doc: Documentation | undefined): doc is GraphDocument {
   return Boolean(doc?.nodeGraph?.version === 1 && doc.generatedAt);
 }
 
-export function ProjectExplorer({ doc }: { doc: GraphDocument }) {
-  const tree = useMemo(() => projectTree(doc), [doc]);
-  const [currentId, setCurrentId] = useState<string>();
-  const { level, selected } = useMemo(
-    () => openItem(tree.entries.find((item) => item.id === currentId) ?? tree.root),
-    [tree, currentId],
-  );
-  const [highlighted, setHighlighted] = useState<string>();
-  const [unavailable, setUnavailable] = useState(false);
+export function VisualizationFrame({
+  title,
+  embedded,
+  summary,
+  actions,
+  children,
+}: {
+  title: string;
+  embedded?: boolean;
+  summary?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
   const [fullscreen, setFullscreen] = useState(false);
   const section = useRef<HTMLElement>(null);
-  const open = (entry: ProjectItem) => {
-    setCurrentId(entry.id);
-    setHighlighted(undefined);
-  };
   useEffect(() => {
     const sync = () => setFullscreen(document.fullscreenElement === section.current);
     document.addEventListener('fullscreenchange', sync);
     return () => document.removeEventListener('fullscreenchange', sync);
   }, []);
-  const breadcrumbs = trail(level);
   return (
-    <section className="visualization" aria-label="Визуализация проекта" ref={section}>
+    <section
+      className="visualization"
+      data-embedded={embedded || undefined}
+      aria-label={title}
+      ref={section}
+    >
       <div className="visualization__heading">
-        <h1>Визуализация</h1>
-        <span>
-          Файлов {tree.files} · узлов {tree.entities}
-        </span>
+        {embedded ? <h2>{title}</h2> : <h1>{title}</h1>}
+        {summary && <span>{summary}</span>}
+        {actions}
         {typeof document !== 'undefined' && document.fullscreenEnabled && (
           <button
             type="button"
@@ -194,28 +197,78 @@ export function ProjectExplorer({ doc }: { doc: GraphDocument }) {
           </button>
         )}
       </div>
+
+      {children}
+    </section>
+  );
+}
+
+type ProjectScope = {
+  galaxyName: string;
+  universe: string;
+  generation?: string;
+  onUp: () => void;
+  onRefresh: () => void;
+  file?: string;
+};
+export function ProjectExplorer({ doc, scope }: { doc: GraphDocument; scope?: ProjectScope }) {
+  const tree = useMemo(() => projectTree(doc), [doc]);
+  const [currentId, setCurrentId] = useState<string>(() => {
+    if (scope?.file) return 'file:' + scope.file;
+    // Один корневой пакет не требует промежуточного перехода.
+    if (scope && tree.root.children.length === 1 && !tree.root.children[0]!.path)
+      return tree.root.children[0]!.id;
+    return tree.root.id;
+  });
+  const { level, selected } = useMemo(
+    () => openItem(tree.entries.find((item) => item.id === currentId) ?? tree.root),
+    [tree, currentId],
+  );
+  const [highlighted, setHighlighted] = useState<string>();
+  const [unavailable, setUnavailable] = useState(false);
+  const open = (entry: ProjectItem) => {
+    setCurrentId(entry.id);
+    setHighlighted(undefined);
+  };
+  const flat = !!scope && tree.root.children.length === 1 && !tree.root.children[0]!.path;
+  const breadcrumbs = trail(level).slice(flat ? 1 : 0);
+  const parent = flat && level.parent === tree.root ? undefined : level.parent;
+  const content = (
+    <>
       <nav className="visualization__path" aria-label="Уровень графа">
         <button
           type="button"
-          onClick={() => open(selected ? level : (level.parent ?? level))}
-          disabled={!selected && !level.parent}
+          onClick={() => (selected ? open(level) : parent ? open(parent) : scope?.onUp())}
+          disabled={!selected && !parent && !scope}
           aria-label="Назад"
         >
           ←
         </button>
+        {scope && (
+          <span>
+            <button type="button" onClick={scope.onUp}>
+              {scope.universe}
+            </button>
+          </span>
+        )}
         {breadcrumbs.map((entry, index) => (
           <span key={entry.id}>
-            {index > 0 && <span aria-hidden="true">/</span>}
+            {(index > 0 || scope) && <span aria-hidden="true">/</span>}
             <button
               type="button"
               title={entry.path || entry.label}
               onClick={() => open(entry)}
               disabled={level === entry && !selected}
             >
-              {entry.label}
+              {scope && !index ? scope.galaxyName : entry.label}
             </button>
           </span>
         ))}
+        {scope && (
+          <small className="visualization__stats">
+            Файлов {tree.files} · узлов {tree.entities}
+          </small>
+        )}
       </nav>
       <div className="visualization__workspace" data-document={!!selected}>
         <Navigator
@@ -232,6 +285,9 @@ export function ProjectExplorer({ doc }: { doc: GraphDocument }) {
             key={selected.id}
             node={selected.entity}
             generatedAt={doc.generatedAt}
+            galaxyName={scope?.galaxyName}
+            generation={scope?.generation}
+            onRefresh={scope?.onRefresh}
             onBack={() => open(level)}
           />
         ) : (
@@ -248,7 +304,10 @@ export function ProjectExplorer({ doc }: { doc: GraphDocument }) {
                     <Scene
                       level={level}
                       highlighted={highlighted}
-                      onSelect={open}
+                      onSelect={(entry) =>
+                        entry === tree.root && flat ? scope?.onUp() : open(entry)
+                      }
+                      onExitRoot={scope?.onUp}
                       onHover={setHighlighted}
                       onUnavailable={() => setUnavailable(true)}
                     />
@@ -278,7 +337,20 @@ export function ProjectExplorer({ doc }: { doc: GraphDocument }) {
           </div>
         )}
       </div>
-    </section>
+    </>
+  );
+  if (scope) return content;
+  return (
+    <VisualizationFrame
+      title="Визуализация"
+      summary={
+        <>
+          Файлов {tree.files} · узлов {tree.entities}
+        </>
+      }
+    >
+      {content}
+    </VisualizationFrame>
   );
 }
 
@@ -299,13 +371,13 @@ export function Visualization() {
     <section className="visualization">
       <h1>Визуализация</h1>
       {loading ? (
-        <p role="status">Загружаю структуру проекта…</p>
+        <p role="status">Загружаю структуру галактики…</p>
       ) : (
         <>
           <p>
             {doc
               ? 'В этой публикации нет узлового графа.'
-              : 'Не удалось загрузить документацию. Проверьте доступность сервиса и публикацию проекта.'}
+              : 'Не удалось загрузить документацию. Проверьте доступность сервиса и публикацию галактики.'}
           </p>
           <p>
             Для исследования узлов опубликуйте граф командой{' '}

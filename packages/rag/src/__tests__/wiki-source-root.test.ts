@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { workspaceRootId } from '@cognidoc/apply';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createResearchControl } from '../chat/control';
 import type { RawDocumentation } from '../corpus/types';
@@ -58,6 +59,7 @@ function documentation(rootDir: string, generation = 'old'): StoredDocumentation
 async function fixture(dir: string, initial?: StoredDocumentation, explicit = false) {
   let stored = initial;
   const index = {
+    config: { projectId: 'main' },
     documentation: vi.fn(async () => stored),
     generation: vi.fn(async () => stored?.generation),
     searcher: { search: vi.fn(), invalidate: vi.fn() },
@@ -137,6 +139,39 @@ describe('Wiki source root continuity', () => {
     );
     await wiki.reload();
     expect(mocks.explorer).toHaveBeenCalledTimes(3);
+  });
+  it('pins a world plan to the local root and sends other projects only to the planner', async () => {
+    const own = await root({ 'src/index.ts': 'export const active = true;' });
+    const foreign = await root({ 'src/index.ts': 'export const foreign = true;' });
+    const { wiki } = await fixture(own, documentation(own));
+    const target = {
+      universe: 'demo',
+      projectId: 'main',
+      galaxyName: 'app',
+      rootId: await workspaceRootId(own),
+    };
+    const worldContext = 'other:src/foreign.ts documentation';
+    mocks.plan.mockResolvedValueOnce({ instructions: { version: 1 } });
+    const result = await wiki.plan('Explain the file', undefined, { target, worldContext });
+    expect(result.instructions.target).toEqual(target);
+    expect(mocks.explore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        question: expect.stringMatching(/галактики «app»[^]*Explain the file/),
+      }),
+    );
+    expect(mocks.explore.mock.calls[0]?.[0].question).not.toContain('foreign.ts');
+    expect(mocks.plan).toHaveBeenCalledWith(
+      expect.objectContaining({ projectDir: own, context: worldContext }),
+    );
+    await expect(
+      wiki.plan('Wrong project', undefined, { target: { ...target, projectId: 'other' } }),
+    ).rejects.toThrow(/Индекс/);
+    await expect(
+      wiki.plan('Wrong folder', undefined, {
+        target: { ...target, rootId: await workspaceRootId(foreign) },
+      }),
+    ).rejects.toThrow(/другой папки/);
+    expect(mocks.plan).toHaveBeenCalledTimes(1);
   });
   it('stops waiting for an uncancellable index search immediately', async () => {
     const own = await root({});

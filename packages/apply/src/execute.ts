@@ -6,6 +6,7 @@ import { dirname, join } from 'pathe';
 import { applyToText } from './patch';
 import { assertNoLinks, assertSafePackageName, resolveInside } from './safety';
 import type { Instructions, Operation } from './schema';
+import { assertPlanTarget } from './target';
 
 /**
  * Применение инструкций.
@@ -183,6 +184,14 @@ export async function execute(
   instructions: Instructions,
   options: ExecuteOptions,
 ): Promise<ExecuteReport> {
+  if (instructions.target !== undefined) {
+    try {
+      await assertPlanTarget(options.projectDir, instructions.target);
+    } catch (error) {
+      const status = error instanceof Error ? error.message : String(error);
+      return { applied: [], failed: [{ op: 'target', target: options.projectDir, status }] };
+    }
+  }
   // Конфликт любого файла в плане со снимком должен прервать всё до первой записи.
   if (instructions.baseFiles && !options.dryRun) {
     const preview = await execute(instructions, { ...options, dryRun: true });

@@ -61,8 +61,9 @@ function start(port, api) {
     // В том числе старые закладки, которые WikiRoutes перенаправляет в чат.
     const route =
       path === '/' ||
+      path === '/world/visualization' ||
       path === '/index.html' ||
-      /^\/(?:ask|visualization|category|page)(?:\/|$)/.test(path) ||
+      /^\/(?:ask|visualization|category|page|galaxy|project)(?:\/|$)/.test(path) ||
       (!path.startsWith('/assets/') && req.headers.accept?.includes('text/html'));
     const file = route ? join(dist, 'index.html') : files.get(path);
     if (!file) return res.writeHead(404).end();

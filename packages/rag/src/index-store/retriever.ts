@@ -22,6 +22,7 @@ import { activeState } from './sync';
 
 /** Фрагмент выдачи со всем, что о нём известно из метаданных. */
 export type RetrievedFragment = {
+  projectId?: string;
   /** Страница корпуса, к которой относится фрагмент. */
   path: string;
   kind: CorpusKind;
@@ -38,7 +39,7 @@ export type RetrievedFragment = {
   toLine?: number;
 };
 
-export type RetrievedPage = Pick<RetrievedFragment, 'path' | 'kind' | 'score'>;
+export type RetrievedPage = Pick<RetrievedFragment, 'path' | 'kind' | 'score' | 'projectId'>;
 
 export type SearchOutcome = {
   pages: RetrievedPage[];
@@ -117,9 +118,11 @@ export function pagesOfHits(fragments: RetrievedFragment[], limit: number): Retr
   const best = new Map<string, RetrievedPage>();
 
   for (const fragment of fragments) {
-    const existing = best.get(fragment.path);
+    const key = JSON.stringify([fragment.projectId, fragment.path]);
+    const existing = best.get(key);
     if (!existing || existing.score < fragment.score) {
-      best.set(fragment.path, {
+      best.set(key, {
+        ...(fragment.projectId ? { projectId: fragment.projectId } : {}),
         path: fragment.path,
         kind: fragment.kind,
         score: fragment.score,
@@ -166,12 +169,14 @@ function fragmentOf(node: {
   const nodeId = str(metadata['nodeId']);
   const relPath = str(metadata['relPath']);
   const title = str(metadata['title']);
+  const projectId = str(metadata['projectId']);
   const fromLine = num(metadata['fromLine']);
   const toLine = num(metadata['toLine']);
 
   return {
     path,
     kind: kindOf(metadata['kind']),
+    ...(projectId ? { projectId } : {}),
     score: node.score ?? 0,
     text: node.node.getContent(MetadataMode.NONE),
     ...(title ? { title } : {}),
@@ -275,7 +280,11 @@ export function createPageSearcher(params: {
   return {
     async search(query: string, limit: number): Promise<SearchOutcome> {
       const generation = await activeGeneration();
-      const fragments = await searcher(generation)(query);
+      const fragments = (await searcher(generation)(query)).map((item) => {
+        if (item.projectId && item.projectId !== params.config.projectId)
+          throw new Error('Чужой проект в результатах поиска');
+        return { ...item, projectId: params.config.projectId };
+      });
 
       return { pages: pagesOfHits(fragments, limit), fragments, generation };
     },

@@ -4,6 +4,7 @@ import { fileLabel, toneOf } from '../ask/fileStatus';
 import type { Mode } from '../ask/modes';
 import type { ChatTurn, PlanDraft } from '../ask/turn';
 import { findPage } from '../docs/doc';
+import { PartialWarning, WorldHits, WorldSources, WorldPlanLink } from '../world/WorldContext';
 import { AnswerActions } from './AnswerActions';
 import { AnswerGraph3D } from './AnswerGraph3D';
 import { AnswerSections } from './AnswerSections';
@@ -146,9 +147,9 @@ export function PlanDraftView({ draft }: { draft: PlanDraft }) {
   return (
     <div className="plan">
       {draft.summary ? (
-        <p className="plan__summary">
+        <div className="plan__summary">
           <MarkdownView markdown={draft.summary} />
-        </p>
+        </div>
       ) : draft.writing ? (
         <p className="ask__pending">Составляю план…</p>
       ) : null}
@@ -289,10 +290,18 @@ function PlanFiles({ files }: { files: readonly FileReport[] }) {
 export function PlanView({ plan }: { plan: PlanResult }) {
   return (
     <div className="plan">
-      {plan.summary ? (
-        <p className="plan__summary">
-          <MarkdownView markdown={plan.summary} />
+      {plan.target && (
+        <p>
+          Галактика для правок ·{' '}
+          <strong>
+            {plan.target.universe} / {plan.target.galaxyName}
+          </strong>
         </p>
+      )}
+      {plan.summary ? (
+        <div className="plan__summary">
+          <MarkdownView markdown={plan.summary} />
+        </div>
       ) : null}
 
       {plan.report ? (
@@ -342,10 +351,14 @@ export function PlanView({ plan }: { plan: PlanResult }) {
         </p>
       )}
 
-      <p className="steps__why">
-        План хранится в памяти сервиса и исчезнет после перезапуска. Полный адрес:{' '}
-        <code>{plan.url}</code>
-      </p>
+      {plan.url &&
+        (plan.target ? (
+          <WorldPlanLink url={plan.url} id={plan.id} target={plan.target} />
+        ) : (
+          <p className="steps__why">
+            JSON плана · <code>{plan.url}</code>
+          </p>
+        ))}
     </div>
   );
 }
@@ -372,7 +385,15 @@ export function Bubble({
 
   return (
     <div className={`ask__turn ask__turn--${message.role}`}>
-      {showAnswerGraph && message.role === 'assistant' && !message.plan && !message.planDraft ? (
+      {message.worldResult && <WorldHits result={message.worldResult} compact />}
+      {!!message.truncatedSources?.length && (
+        <p className="world-warning">Ограничения ответа · {message.truncatedSources.join(', ')}</p>
+      )}
+      {showAnswerGraph &&
+      message.role === 'assistant' &&
+      !message.plan &&
+      !message.plans &&
+      !message.planDraft ? (
         <AnswerGraph3D
           graph={message.answerGraph}
           working={message.streaming || message.questions?.accepting}
@@ -435,7 +456,7 @@ export function Bubble({
           streaming={streaming}
           showSummary={!message.summary}
         />
-      ) : message.content ? (
+      ) : message.content && !message.plan?.target && !message.plans?.length ? (
         <div className={streaming ? 'ask__streaming' : undefined}>
           <MarkdownView markdown={message.content} />
         </div>
@@ -443,9 +464,43 @@ export function Bubble({
 
       <ResearchProgress findings={message.research ?? []} />
 
+      {!!message.galaxies?.length && (
+        <div className="world-tags" aria-label="Галактики для правок">
+          {message.galaxies.map((name) => (
+            <span key={name}>
+              {name}
+              {message.plans?.some((item) => item.target?.galaxyName === name) ? ' ✓' : ''}
+            </span>
+          ))}
+        </div>
+      )}
+      {message.planCoverage && <PartialWarning result={message.planCoverage} />}
+      {message.planDrafts?.map((draft) => (
+        <section key={draft.galaxyName}>
+          <h3>{draft.galaxyName}</h3>
+          <PlanDraftView draft={draft} />
+        </section>
+      ))}
+      {message.plans?.map((plan) => (
+        <details
+          className="world-plan"
+          key={plan.target?.galaxyName || plan.id}
+          open={message.plans?.length === 1}
+        >
+          <summary>
+            {plan.target?.galaxyName} · операций {plan.operations.length} · шагов{' '}
+            {plan.steps.length}
+          </summary>
+          <PlanView plan={plan} />
+        </details>
+      ))}
       {message.planDraft ? <PlanDraftView draft={message.planDraft} /> : null}
       {message.plan ? <PlanView plan={message.plan} /> : null}
-      <Sources paths={message.sources ?? []} />
+      {message.worldResult ? (
+        <WorldSources sources={message.sources ?? []} />
+      ) : (
+        <Sources paths={message.sources ?? []} />
+      )}
       {message.run?.state === 'completed' && onRefine ? (
         <AnswerActions run={message.run} disabled={actionsDisabled} onRefine={onRefine} />
       ) : null}

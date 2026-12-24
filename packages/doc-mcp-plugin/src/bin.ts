@@ -20,7 +20,9 @@ import { createServer } from './server';
  */
 async function main(): Promise<void> {
   const config = loadConfig();
-  const bridge = config.ragUrl ? createRagBridge(config.projectDir, config.ragUrl) : undefined;
+  const bridge = config.ragUrl
+    ? createRagBridge(config.projectDir, config.ragUrl, config.worldGalaxy)
+    : undefined;
   const provider = bridge ?? (await createIndexProvider(config.projectDir));
   const getIndex = createIndexCache(provider.documents, config.cacheTtlMs);
 

@@ -1,20 +1,41 @@
 import type { AtomicNode } from '@cognidoc/contracts';
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   appendStage,
   researchNode,
   type ResearchStage,
+  type ResearchScope,
   type ResearchedNode,
 } from '../ask/nodeResearch';
 import { loadDocumentation, nodeTitle } from '../docs/doc';
+import { sourceLink } from '../world/api';
 import { DeepNodePanel } from './DeepNodePanel';
 import { MarkdownView } from './MarkdownView';
 import { NodeResearchProgress } from './NodeResearchProgress';
 import { SourceLink } from './SourceLink';
 
-type Props = { node: AtomicNode; generatedAt: string; onBack: () => void };
+type Props = ResearchScope & {
+  node: AtomicNode;
+  generatedAt: string;
+  onBack: () => void;
+  onRefresh?: () => void;
+};
 
-export function NodeResearchPanel({ node, generatedAt, onBack }: Props) {
+export function NodeResearchPanel(props: Props) {
+  // Разные публикации могут содержать совпадающие идентификаторы узлов.
+  const key = JSON.stringify([
+    props.galaxyName,
+    props.generation,
+    props.generatedAt,
+    props.node.id,
+  ]);
+  return <ResearchPanel key={key} {...props} />;
+}
+
+function ResearchPanel({ node, generatedAt, onBack, galaxyName, generation, onRefresh }: Props) {
+  const refresh =
+    onRefresh ?? (() => (galaxyName ? window.location.reload() : void loadDocumentation(true)));
   const [retry, setRetry] = useState(0);
   const [history, setHistory] = useState<ResearchStage[]>([]);
   const [result, setResult] = useState<ResearchedNode>();
@@ -31,7 +52,7 @@ export function NodeResearchPanel({ node, generatedAt, onBack }: Props) {
       heading.current?.focus({ preventScroll: true });
       heading.current?.scrollIntoView({ block: 'nearest' });
       void researchNode(
-        { nodeId: node.id, generatedAt },
+        { nodeId: node.id, generatedAt, galaxyName, generation },
         signal,
         (event) => {
           if (signal.aborted) return;
@@ -51,7 +72,7 @@ export function NodeResearchPanel({ node, generatedAt, onBack }: Props) {
         });
     });
     return () => controller.abort();
-  }, [node.id, generatedAt, retry]);
+  }, [node.id, generatedAt, retry, galaxyName, generation]);
 
   const current = history.at(-1);
   const pending = !result && !error;
@@ -75,9 +96,18 @@ export function NodeResearchPanel({ node, generatedAt, onBack }: Props) {
       <h2 tabIndex={-1} ref={heading}>
         {nodeTitle(node)}
       </h2>
-      <SourceLink className="visualization__source" path={node.relPath} line={node.fromLine}>
-        {node.relPath} · строки графа {node.fromLine}–{node.toLine}
-      </SourceLink>
+      {galaxyName ? (
+        <Link
+          className="visualization__source"
+          to={sourceLink(galaxyName, node.relPath, node.fromLine)}
+        >
+          {galaxyName} · {node.relPath} · строки графа {node.fromLine}–{node.toLine}
+        </Link>
+      ) : (
+        <SourceLink className="visualization__source" path={node.relPath} line={node.fromLine}>
+          {node.relPath} · строки графа {node.fromLine}–{node.toLine}
+        </SourceLink>
+      )}
       <NodeResearchProgress summary={summary} pending={pending} history={history} failed={!!error}>
         {error && (
           <div role="alert">
@@ -93,7 +123,7 @@ export function NodeResearchPanel({ node, generatedAt, onBack }: Props) {
             >
               Повторить
             </button>{' '}
-            <button type="button" onClick={() => void loadDocumentation(true)}>
+            <button type="button" onClick={refresh}>
               Обновить граф
             </button>
           </div>
@@ -104,7 +134,13 @@ export function NodeResearchPanel({ node, generatedAt, onBack }: Props) {
           <div className="visualization__markdown">
             <MarkdownView markdown={result.markdown} />
           </div>
-          <DeepNodePanel nodeId={node.id} generatedAt={generatedAt} />
+          <DeepNodePanel
+            nodeId={node.id}
+            generatedAt={generatedAt}
+            galaxyName={galaxyName}
+            generation={generation}
+            onRefresh={refresh}
+          />
         </>
       )}
     </article>

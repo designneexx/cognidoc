@@ -1,20 +1,25 @@
 import { useSyncExternalStore } from 'react';
+import type { World, WorldContext } from '../world/api';
+import {
+  createChatTransport,
+  HistoryMismatch,
+  type ChatTransport,
+  type ChatItem,
+} from './chatSync';
 import { type Mode } from './modes';
 import {
-  browserStorage,
-  decodeChats,
+  interruptedChat,
+  legacyChats,
   type ChatSession,
   type ChatSnapshot,
-  type ChatStorage,
 } from './sessionStorage';
 import type { ChatTurn } from './turn';
 
 export type { ChatSession, ChatSnapshot } from './sessionStorage';
-const STORAGE_PREFIX = 'cognidoc.chats.v1:';
 const SAVE_ERROR =
-  'Не удалось сохранить чаты в браузере. История остаётся открытой; освободите место и повторите сохранение.';
-const LOAD_ERROR =
-  'Сохранённую историю не удалось прочитать. Исходная запись сохранена для восстановления.';
+  'Не удалось сохранить чат на сервере. Изменения остались в этом окне, повторим при восстановлении связи.';
+const LOAD_ERROR = 'Не удалось получить историю чатов. Повторяем подключение.';
+const INVALID = 'Часть истории не удалось прочитать. Некорректные записи остались на сервере.';
 
 function sorted(chats: ChatSession[]): ChatSession[] {
   return [...chats].sort(
@@ -23,11 +28,10 @@ function sorted(chats: ChatSession[]): ChatSession[] {
   );
 }
 
-/** Изолированное хранилище: все изменения адресованы id, запоздалый поток не создаёт удалённый чат. */
+/** Сервер определяет область истории. Активный разговор выбирается в каждом окне отдельно. */
 export function createChatStore(
   options: {
-    storage?: () => ChatStorage | undefined;
-    scope?: string;
+    transport?: ChatTransport;
     id?: () => string;
     now?: () => number;
     debounceMs?: number;
@@ -35,15 +39,24 @@ export function createChatStore(
 ) {
   const listeners = new Set<() => void>();
   const disposers = new Map<string, () => void>();
-  const getStorage = options.storage ?? browserStorage;
+  let transport = options.transport;
   const now = options.now ?? Date.now;
   const id =
     options.id ??
     (() => globalThis.crypto?.randomUUID?.() ?? `${now()}-${Math.random().toString(36).slice(2)}`);
-  let key = STORAGE_PREFIX + encodeURIComponent(options.scope ?? 'default');
-  let recovery: string | undefined;
+  const legacy = new Map<string, ChatSession>();
+  let importing = false;
+  const revisions = new Map<string, number>();
+  const dirty = new Set<string>();
+  const running = new Set<string>();
+  const saving = new Map<string, Promise<void>>();
+  const failed = new Set<string>();
+  let cursor = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let snapshot: ChatSnapshot = read();
+  let warning: string | undefined;
+  let offline = false;
+  let invalid = false;
+  let mismatch: string | undefined;
 
   function fresh(mode: Mode): ChatSession {
     const timestamp = now();
@@ -58,109 +71,242 @@ export function createChatStore(
       draft: '',
     };
   }
-  function read(): ChatSnapshot {
-    let error: string | undefined;
-    try {
-      const raw = getStorage()?.getItem(key);
-      if (raw) {
-        try {
-          const restored = decodeChats(raw);
-          if (restored.chats.length) return { ...restored, chats: sorted(restored.chats) };
-        } catch {
-          recovery = raw;
-          error = LOAD_ERROR;
-        }
-      }
-    } catch {
-      error = 'Хранилище браузера недоступно. Чаты сохраняются только до закрытия страницы.';
-    }
-    const chat = fresh('ask');
-    return { chats: [chat], activeId: chat.id, ...(error ? { error } : {}) };
-  }
-  function notify(): void {
+  const first = fresh('ask');
+  let placeholder: string | undefined = first.id;
+  let snapshot: ChatSnapshot = { chats: [first], activeId: first.id };
+  function publish(chats = snapshot.chats, activeId = snapshot.activeId) {
+    const error =
+      mismatch ||
+      warning ||
+      (failed.size ? SAVE_ERROR : offline ? LOAD_ERROR : invalid ? INVALID : undefined);
+    const importable = legacy.size;
+    if (
+      importable === snapshot.importable &&
+      importing === snapshot.importing &&
+      chats === snapshot.chats &&
+      activeId === snapshot.activeId &&
+      error === snapshot.error
+    )
+      return;
+    snapshot = {
+      chats: chats === snapshot.chats ? chats : sorted(chats),
+      activeId,
+      error,
+      importable,
+      importing,
+    };
     listeners.forEach((listener) => listener());
   }
-  function flush(): void {
-    if (timer) clearTimeout(timer);
-    timer = undefined;
-    try {
-      const storage = getStorage();
-      if (!storage) return;
-      if (recovery !== undefined) {
-        storage.setItem(`${key}:recovery`, recovery);
-        recovery = undefined;
-      }
-      storage.setItem(
-        key,
-        JSON.stringify({ version: 1, chats: snapshot.chats, activeId: snapshot.activeId }),
-      );
-      if (snapshot.error) {
-        snapshot = { ...snapshot, error: undefined };
-        notify();
-      }
-    } catch {
-      snapshot = { ...snapshot, error: SAVE_ERROR };
-      notify();
-    }
+  function current(chatId: string) {
+    return snapshot.chats.find((chat) => chat.id === chatId);
   }
-  function publish(chats: ChatSession[], activeId = snapshot.activeId, delayed = false): void {
-    snapshot = { ...snapshot, chats: sorted(chats), activeId };
-    notify();
-    if (!delayed || !options.debounceMs) {
-      flush();
-      return;
-    }
-    if (!timer) timer = setTimeout(flush, options.debounceMs);
+  function dispose(chatId: string) {
+    running.delete(chatId);
+    disposers.get(chatId)?.();
+    disposers.delete(chatId);
   }
-  function change(
-    chatId: string,
-    update: (chat: ChatSession) => ChatSession,
-    delayed = false,
-  ): void {
-    if (!snapshot.chats.some((chat) => chat.id === chatId)) return;
+  function remove(chatId: string) {
+    const chat = current(chatId);
+    if (!chat) return;
+    dispose(chatId);
+    const remaining = snapshot.chats.filter((item) => item.id !== chatId);
+    if (!remaining.length) {
+      const replacement = fresh(chat.mode);
+      placeholder = replacement.id;
+      remaining.push(replacement);
+    }
     publish(
-      snapshot.chats.map((chat) => (chat.id === chatId ? update(chat) : chat)),
-      snapshot.activeId,
-      delayed,
+      remaining,
+      chatId === snapshot.activeId
+        ? (remaining.find((c) => c.mode === chat.mode) ?? remaining[0]!).id
+        : snapshot.activeId,
     );
   }
+  function accept({ id: chatId, revision, chat }: ChatItem, conflict = false) {
+    legacy.delete(chatId);
+    const local = current(chatId);
+    revisions.set(chatId, revision);
+    if (conflict) {
+      dirty.delete(chatId);
+      failed.delete(chatId);
+      if (chat && running.has(chatId)) disposers.get(chatId)?.();
+      running.delete(chatId);
+      warning = chat
+        ? 'Чат изменён в другом окне. Загружена версия с сервера.'
+        : 'Чат удалён в другом окне.';
+      if (
+        local &&
+        chat &&
+        (local.draft !== chat.draft ||
+          JSON.stringify(local.messages) !== JSON.stringify(chat.messages))
+      ) {
+        const copy = { ...interruptedChat(local), id: id(), title: 'Копия · ' + local.title };
+        warning += ' Локальная копия останется в этом окне до перезагрузки.';
+        publish([...snapshot.chats, copy]);
+      }
+    }
+    if (!chat) {
+      remove(chatId);
+      publish();
+      return;
+    }
+    const replace = placeholder && !dirty.has(placeholder) && !revisions.has(placeholder);
+    const entries = snapshot.chats.filter(
+      (item) => item.id !== chatId && !(replace && item.id === placeholder),
+    );
+    publish(
+      [...entries, chat],
+      replace && snapshot.activeId === placeholder ? chatId : snapshot.activeId,
+    );
+    if (replace) placeholder = undefined;
+  }
+
+  // У каждой беседы своя очередь. Пока запрос в пути, новые токены обновляют
+  // текущий снимок, а следующая отправка опирается на подтверждённую ревизию.
+  async function write(chatId: string, closing: boolean) {
+    while (transport && dirty.delete(chatId)) {
+      const chat = current(chatId) ?? null;
+      const revision = revisions.get(chatId) ?? 0;
+      if (!chat && !revision && !failed.has(chatId)) continue;
+      try {
+        const { item, conflict } = await transport.save(chatId, revision, chat, closing);
+        failed.delete(chatId);
+        if (conflict) {
+          if (item.chat === null && !current(chatId)) revisions.set(chatId, item.revision);
+          else accept(item, true);
+        } else revisions.set(chatId, item.revision);
+      } catch (error) {
+        if (error instanceof HistoryMismatch) mismatch = error.message;
+        dirty.add(chatId);
+        failed.add(chatId);
+        publish();
+        return;
+      }
+    }
+    publish();
+  }
+  function save(chatId: string, closing = false) {
+    const pending = saving.get(chatId);
+    if (pending) return pending;
+    const promise = write(chatId, closing).finally(() => saving.delete(chatId));
+    saving.set(chatId, promise);
+    return promise;
+  }
+  async function flush(closing = false) {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    await Promise.all(
+      [...new Set([...dirty, ...saving.keys()])].map((chatId) => save(chatId, closing)),
+    );
+  }
+  function schedule(chatId: string, delayed = false) {
+    if (chatId === placeholder) placeholder = undefined;
+    if (!transport) return;
+    dirty.add(chatId);
+    if (!delayed || !options.debounceMs) void save(chatId);
+    else if (!timer) timer = setTimeout(() => void flush(), options.debounceMs);
+  }
+  function change(chatId: string, update: (chat: ChatSession) => ChatSession, delayed = false) {
+    const existing = current(chatId);
+    if (!existing) return;
+    const next = update(existing);
+    if (next === existing) return;
+    publish(snapshot.chats.map((chat) => (chat.id === chatId ? next : chat)));
+    schedule(chatId, delayed);
+  }
+
+  function tick() {
+    for (const chat of snapshot.chats) {
+      const age = now() - chat.updatedAt;
+      if (running.has(chat.id)) {
+        if (age > 20000) change(chat.id, (value) => ({ ...value, updatedAt: now() }));
+      } else if (chat.messages.at(-1)?.streaming && age > 60000) {
+        // Только представление. Поток мог задержаться, серверный снимок не правим.
+        publish(snapshot.chats.map((item) => (item.id === chat.id ? interruptedChat(chat) : item)));
+      }
+    }
+  }
+  async function sync(signal?: AbortSignal) {
+    if (!transport) return;
+    tick();
+    await flush();
+    if (signal?.aborted) return;
+    try {
+      const data = await transport.load(cursor, signal);
+      if (signal?.aborted) return;
+      offline = false;
+      mismatch = undefined;
+      invalid ||= !!data.invalid;
+      let deferred = false;
+      for (const row of data.items) {
+        if (row.revision <= (revisions.get(row.id) ?? 0)) continue;
+        // Свой PUT может оказаться виден читателю раньше HTTP-подтверждения.
+        if (dirty.has(row.id) || saving.has(row.id)) {
+          deferred = true;
+          continue;
+        }
+        accept(row, running.has(row.id));
+      }
+      if (!deferred) cursor = Math.max(cursor, data.cursor);
+    } catch (error) {
+      if (error instanceof HistoryMismatch) mismatch = error.message;
+      if (signal?.aborted) return;
+      offline = true;
+    }
+    tick();
+    publish();
+  }
+  function offerLegacy(chats: ChatSession[]) {
+    for (const chat of chats) {
+      if (!revisions.has(chat.id) && !current(chat.id)) legacy.set(chat.id, chat);
+    }
+    publish();
+  }
   const actions = {
-    create(mode: Mode): string {
-      const chat = fresh(mode);
+    async importLegacy() {
+      if (importing || !transport) return;
+      warning = undefined;
+      importing = true;
+      publish();
+      try {
+        for (const [chatId, chat] of legacy) {
+          // Revision 0 не позволяет заменить одноимённый чат или вернуть удалённый.
+          const { item } = await transport.save(chatId, 0, chat);
+          if (item.revision > (revisions.get(chatId) ?? 0)) accept(item);
+          legacy.delete(chatId);
+        }
+      } catch {
+        warning = 'Часть прежних чатов не перенесена. Можно повторить перенос.';
+      } finally {
+        importing = false;
+        publish();
+      }
+    },
+    create(mode: Mode, world?: WorldContext): string {
+      const chat = { ...fresh(mode), ...(world ? { world } : {}) };
       publish([...snapshot.chats, chat], chat.id);
+      schedule(chat.id, true);
       return chat.id;
     },
-    select(chatId: string): void {
-      if (snapshot.activeId !== chatId && snapshot.chats.some((chat) => chat.id === chatId))
-        publish(snapshot.chats, chatId);
+    select(chatId: string) {
+      if (current(chatId)) publish(snapshot.chats, chatId);
     },
-    remove(chatId: string): void {
-      const chat = snapshot.chats.find((item) => item.id === chatId);
-      if (!chat) return;
-      disposers.get(chatId)?.();
-      disposers.delete(chatId);
-      const remaining = snapshot.chats.filter((item) => item.id !== chatId);
-      let activeId = snapshot.activeId;
-      if (activeId === chatId)
-        activeId = remaining.find((item) => item.mode === chat.mode)?.id ?? remaining[0]?.id ?? '';
-      if (!remaining.length) {
-        const replacement = fresh(chat.mode);
-        remaining.push(replacement);
-        activeId = replacement.id;
-      }
-      publish(remaining, activeId);
+    remove(chatId: string) {
+      if (!current(chatId)) return;
+      remove(chatId);
+      schedule(chatId);
     },
-    togglePin(chatId: string): void {
+    togglePin(chatId: string) {
       change(chatId, (chat) => ({ ...chat, pinned: !chat.pinned }));
     },
-    updateMessages(chatId: string, update: (messages: ChatTurn[]) => ChatTurn[]): void {
+    updateMessages(chatId: string, update: (messages: ChatTurn[]) => ChatTurn[]) {
       change(
         chatId,
         (chat) => {
           const messages = update(chat.messages);
           const title =
             messages
-              .find((message) => message.role === 'user')
+              .find((item) => item.role === 'user')
               ?.content.trim()
               .replace(/\s+/g, ' ')
               .slice(0, 80) || 'Новый чат';
@@ -169,21 +315,42 @@ export function createChatStore(
         true,
       );
     },
-    setDraft(chatId: string, draft: string): void {
+    setDraft(chatId: string, draft: string) {
       change(chatId, (chat) => ({ ...chat, draft }), true);
     },
+    setWorld(chatId: string, world: WorldContext) {
+      change(chatId, (chat) => (chat.messages.length ? chat : { ...chat, world }), true);
+    },
     switchMode(mode: Mode): string {
-      const chat = [...snapshot.chats]
+      const chat = snapshot.chats
         .filter((item) => item.mode === mode)
         .sort((a, b) => b.updatedAt - a.updatedAt)[0];
       if (!chat) return actions.create(mode);
       actions.select(chat.id);
       return chat.id;
     },
-    retrySave: flush,
+    async prepare(chatId: string) {
+      running.add(chatId);
+      await save(chatId);
+      if (mismatch) throw new Error(mismatch);
+      return running.has(chatId) && !!current(chatId);
+    },
+    finish(chatId: string) {
+      if (running.delete(chatId)) void save(chatId);
+    },
+    retrySave() {
+      warning = undefined;
+      void sync();
+    },
   };
   return {
     actions,
+    useServer(scope: string | undefined) {
+      transport = createChatTransport(scope);
+    },
+    offerLegacy,
+    flush,
+    sync,
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -191,19 +358,7 @@ export function createChatStore(
         listeners.delete(listener);
       };
     },
-    flush,
-    configureScope(scope: string): void {
-      const next = STORAGE_PREFIX + encodeURIComponent(scope);
-      if (next === key) return;
-      flush();
-      disposers.forEach((dispose) => dispose());
-      disposers.clear();
-      key = next;
-      recovery = undefined;
-      snapshot = read();
-      notify();
-    },
-    registerDisposer(chatId: string, dispose: () => void): () => void {
+    registerDisposer(chatId: string, dispose: () => void) {
       disposers.set(chatId, dispose);
       return () => {
         if (disposers.get(chatId) === dispose) disposers.delete(chatId);
@@ -214,12 +369,40 @@ export function createChatStore(
 
 const store = createChatStore({ debounceMs: 500 });
 export const chatActions = store.actions;
-export const configureChatScope = store.configureScope;
 export const registerChatDisposer = store.registerDisposer;
 export const getChats = store.getSnapshot;
-if (typeof window !== 'undefined') window.addEventListener('pagehide', store.flush);
 
-/** Общий снимок разговоров для сайдбара и контроллеров потоков. */
+export async function connectChats(
+  signal: AbortSignal,
+  world: World | null | undefined,
+  scope: string | undefined,
+) {
+  store.useServer(scope);
+  const close = () => void store.flush(true);
+  window.addEventListener('pagehide', close);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  signal.addEventListener(
+    'abort',
+    () => {
+      clearTimeout(timer);
+      window.removeEventListener('pagehide', close);
+    },
+    { once: true },
+  );
+  async function poll() {
+    await store.sync(signal);
+    if (!signal.aborted) timer = setTimeout(() => void poll(), 1800);
+  }
+  await poll();
+  if (!signal.aborted && world !== undefined && scope) {
+    try {
+      store.offerLegacy(legacyChats(world, window.localStorage));
+    } catch {
+      /* Старое хранилище может быть отключено. */
+    }
+  }
+}
+
 export function useChats(): ChatSnapshot {
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }

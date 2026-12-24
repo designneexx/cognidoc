@@ -45,6 +45,10 @@ function indent(code: string): string {
 
 export async function runEdit(options: EditOptions): Promise<void> {
   const { instructions, dropped } = await loadInstructions(options.source);
+  if (instructions.target) {
+    const { universe, galaxyName } = instructions.target;
+    process.stdout.write(`Целевая галактика · ${universe} · ${galaxyName}\n`);
+  }
 
   process.stdout.write(`\n${instructions.summary}\n\n`);
 

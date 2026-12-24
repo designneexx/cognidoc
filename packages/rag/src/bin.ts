@@ -66,7 +66,8 @@ program
       options.dir,
       Number.parseInt(options.port, 10) || DEFAULT_PORT,
       settings.rag,
-      options.config ? (settings.core ?? {}) : undefined,
+      options.config || settings.world ? (settings.core ?? {}) : undefined,
+      settings,
     );
   });
 
@@ -79,6 +80,10 @@ program
   .option('-q, --quiet', 'только текст ответа, без отчёта о процессе')
   .action(async (question: string, options: { dir: string; quiet?: boolean; config?: string }) => {
     const settings = await settingsFor(options.dir, options.config);
+    if (settings.world)
+      throw new Error(
+        'Вопросы вселенной требуют области поиска. Используйте /api/chat на мировом сервисе.',
+      );
     const wiki = await createWiki(options.dir, {
       settings: settings.rag,
       ...(options.config ? { coreSettings: settings.core ?? {} } : {}),
@@ -120,6 +125,8 @@ program
   .option('--force', 'переиндексировать, даже если артефакт не менялся')
   .action(async (options: { dir: string; force?: boolean; config?: string }) => {
     const settings = await settingsFor(options.dir, options.config);
+    if (settings.world)
+      throw new Error('Публикуйте документацию отдельно в каждом проекте вселенной.');
     const storeConfig = loadIndexStoreConfig(options.dir, process.env, settings.rag);
 
     if (!storeConfig) {

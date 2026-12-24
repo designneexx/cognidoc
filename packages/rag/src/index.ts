@@ -17,6 +17,7 @@ export type { CorpusPage, CorpusKind, RawDocumentation } from './corpus/types';
 export { loadRagConfig, type RagConfig } from './config';
 export { ContextWindowExceededError } from './context-window';
 export { startServer } from './server';
+export type { WorldHit, WorldResult, WorldScope, WorldFailure } from './world/search';
 export type { ChatMessage } from './llm';
 export {
   createDocIndex,

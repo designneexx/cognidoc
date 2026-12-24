@@ -4,6 +4,7 @@ import { dirname, resolve } from 'pathe';
 import { defineConfig } from 'vite';
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
+const rag = { target: process.env.VITE_RAG_URL || 'http://localhost:4455', changeOrigin: true };
 
 /**
  * Корень монорепозитория: представление лежит рядом с packages, а не внутри
@@ -19,6 +20,6 @@ export default defineConfig({
     open: true,
     fs: { allow: [repoRoot] },
     // Прокси вместо CORS: для браузера фронт и сервис ответов — один origin.
-    proxy: { '/api': { target: 'http://localhost:4455', changeOrigin: true } },
+    proxy: { '/api': rag, '/build': rag },
   },
 });

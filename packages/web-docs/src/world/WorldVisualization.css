@@ -1,0 +1,207 @@
+.layout-world .chat-sidebar__visualization:first-child {
+  margin-bottom: 3px;
+}
+.layout-world .chat-sidebar__visualization + .chat-sidebar__visualization {
+  margin-bottom: 12px;
+}
+.visualization[data-embedded] {
+  margin: 1.4rem 0 2rem;
+}
+.visualization[data-embedded]:not(:fullscreen) .visualization__workspace {
+  height: clamp(485px, 68vh, 670px);
+}
+.visualization__heading:has(.cosmos__actions) button {
+  margin-left: 0;
+}
+.cosmos__actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-left: auto;
+  font-size: 0.82rem;
+}
+.cosmos__actions button {
+  display: grid;
+  place-items: center;
+  height: 34px;
+}
+.cosmos__return {
+  margin-top: 16px;
+}
+.cosmos__return:has(~ .visualization__workspace) {
+  display: none;
+}
+.visualization__path a {
+  font-size: 0.8rem;
+  color: var(--graph-accent);
+  text-decoration: none;
+  margin-left: auto;
+}
+.visualization__path a:hover {
+  text-decoration: underline;
+}
+.visualization__stats {
+  margin-left: auto;
+  font-size: 0.76rem;
+}
+.cosmos .visualization__area {
+  min-width: 0;
+  min-height: 0;
+}
+.cosmos__list {
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 0 8px 12px;
+  font-size: 0.82rem;
+}
+.cosmos__list .visualization__count {
+  padding: 16px 9px 7px;
+}
+.cosmos__list p {
+  color: var(--muted);
+  padding: 0 10px;
+}
+.cosmos__list .cosmos__count {
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+}
+.cosmos__row {
+  display: flex;
+  align-items: stretch;
+  border-radius: 7px;
+}
+.cosmos__row[data-active],
+.cosmos__row:has([aria-pressed='true']) {
+  background: var(--accent-soft);
+}
+.cosmos__row button,
+.cosmos__list .cosmos__link,
+.cosmos__proof button {
+  border: 0;
+  background: transparent;
+  font-size: 0.82rem;
+  text-align: left;
+}
+.cosmos__row .cosmos__member {
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  padding: 10px 0 10px 9px;
+  overflow-wrap: anywhere;
+}
+.cosmos__row .cosmos__member i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.cosmos__member small {
+  font-size: 0.74rem;
+  color: var(--world-note);
+  font-variant-numeric: tabular-nums;
+}
+.cosmos__row button + button {
+  font-size: 1.18rem;
+  color: var(--muted);
+  padding: 3px 9px;
+}
+.cosmos__row button + button:enabled:hover {
+  background: var(--accent-soft);
+}
+.cosmos__row button + button:disabled {
+  opacity: 0.2;
+}
+.cosmos__list .cosmos__link {
+  display: block;
+  width: 100%;
+  line-height: 1.48;
+  padding: 8px 9px;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+.cosmos__link b,
+.cosmos__direction {
+  color: var(--edge-outer);
+}
+.cosmos__list .cosmos__link:hover,
+.cosmos__list .cosmos__link[aria-expanded='true'] {
+  background: var(--accent-soft);
+}
+.cosmos__link small,
+.cosmos__selected small {
+  display: block;
+  font-size: 0.73rem;
+  color: var(--world-note);
+  margin-top: 2px;
+}
+.cosmos__proof {
+  margin: 4px 4px 12px 10px;
+  padding-left: 10px;
+  border-left: 2px solid var(--edge-outer);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.cosmos__proof div + div {
+  margin-top: 8px;
+}
+.cosmos__proof a,
+.cosmos__proof button {
+  display: block;
+  color: var(--graph-accent);
+  font-size: inherit;
+  padding: 0;
+}
+.cosmos__selected {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.cosmos__selected button {
+  color: var(--graph-accent);
+  background: var(--accent-soft);
+}
+.cosmos .visualization__canvas .scene-tooltip {
+  max-width: min(330px, 75cqw);
+}
+@container (max-width:650px) {
+  .visualization[data-embedded]:not(:fullscreen) .visualization__workspace {
+    height: auto;
+  }
+  .cosmos.visualization__workspace {
+    min-height: 0;
+    grid-template-rows: auto auto;
+  }
+  .cosmos .visualization__area {
+    height: max(320px, 62cqw);
+  }
+  .cosmos .visualization__navigator {
+    grid-row: 2;
+    height: 265px;
+    border-top: 1px solid var(--border);
+    border-bottom: 0;
+  }
+  .cosmos .visualization__legend {
+    padding: 10px;
+  }
+  .cosmos__actions {
+    margin-left: 0;
+  }
+  .visualization__heading:has(.cosmos__actions) {
+    gap: 7px;
+  }
+  .visualization__heading:has(.cosmos__actions) h2 {
+    flex-basis: 100%;
+  }
+  .visualization__heading:has(.cosmos__actions) > span {
+    display: none;
+  }
+}
