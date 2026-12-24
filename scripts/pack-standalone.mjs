@@ -27,7 +27,7 @@ const copy = (from, to) => cpSync(from, join(temporary, to), { recursive: true }
 const write = (path, data) => writeFileSync(join(temporary, path), data);
 const manifest = {
   name: 'cognidoc',
-  version: json('package.json').version + '-local.1',
+  version: json('package.json').version + '-local.2',
   description: 'Cognidoc. Генератор, Вики, Планировщик, MCP и интерфейс Мировой вселенной',
   engines: { node: '>=19.9.0' },
   private: true,

@@ -23,6 +23,20 @@ beforeEach(() => {
 });
 
 describe('режим подготовки документации', () => {
+  it.each([['generate', '--dir', 'galaxy'], ['watch', '--dir', 'galaxy'], ['galaxy']])(
+    'сообщает о загрузке конфига до вызова фабрики для %s',
+    async (...args) => {
+      const loadingConfig = vi.fn();
+      const generate = vi.fn();
+      const command = createProgram({ loadingConfig, generate, edit: vi.fn() });
+      vi.mocked(loadProjectConfig).mockRejectedValueOnce(new Error('Ошибка загрузки'));
+      await expect(command.parseAsync(args, { from: 'user' })).rejects.toThrow('Ошибка загрузки');
+      expect(loadingConfig).toHaveBeenCalledWith(resolve('galaxy'), undefined);
+      expect(loadingConfig).toHaveBeenCalledBefore(vi.mocked(loadProjectConfig));
+      expect(generate).not.toHaveBeenCalled();
+    },
+  );
+
   it('читает .env из --dir до вычисления конфигурации выбранной галактики', async () => {
     const { command, generate } = program();
     const settings = { core: { llm: { complete: vi.fn() }, models: { fast: 'local' } } };

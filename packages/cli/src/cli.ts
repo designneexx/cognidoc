@@ -21,7 +21,7 @@ type GenerateOptions = {
   verbose?: boolean;
 };
 
-type GenerateArgs = {
+export type GenerateArgs = {
   targetDir: string;
   overrides: ConfigOverrides;
   help: boolean;
@@ -30,6 +30,7 @@ type GenerateArgs = {
 };
 
 type Handlers = {
+  loadingConfig?: (start: string, config?: string) => void;
   generate: (args: GenerateArgs) => Promise<void>;
   edit: (options: EditOptions) => Promise<void>;
 };
@@ -63,6 +64,7 @@ function addGenerateOptions(command: Command): Command {
 async function generateArgs(
   targetDir: string | undefined,
   options: GenerateOptions,
+  loadingConfig?: Handlers['loadingConfig'],
 ): Promise<GenerateArgs> {
   if (options.dir === '') throw new Error('--dir требует путь к каталогу');
 
@@ -79,6 +81,7 @@ async function generateArgs(
   }
 
   const start = options.dir || targetDir || process.cwd();
+  loadingConfig?.(resolve(start), options.config && resolve(options.config));
   // Конфиг читает process.env уже при импорте. Не подмешиваем .env чужого cwd.
   loadEnv({ path: resolve(start, '.env'), quiet: true });
   const { settings } = await loadProjectConfig({
@@ -242,7 +245,7 @@ export function createProgram(handlers: Handlers): Command {
       program.outputHelp();
       return;
     }
-    await handlers.generate(await generateArgs(targetDir, options));
+    await handlers.generate(await generateArgs(targetDir, options, handlers.loadingConfig));
   });
 
   const generate = program
@@ -271,7 +274,9 @@ export function createProgram(handlers: Handlers): Command {
     return merged;
   }
   generate.action(async (targetDir: string | undefined, options: GenerateOptions) => {
-    await handlers.generate(await generateArgs(targetDir, mergedOptions(generate, options)));
+    await handlers.generate(
+      await generateArgs(targetDir, mergedOptions(generate, options), handlers.loadingConfig),
+    );
   });
 
   const watch = program
@@ -286,6 +291,7 @@ export function createProgram(handlers: Handlers): Command {
       await generateArgs(
         targetDir,
         nodeGraph ? mergedOptions(watch, options) : { ...options, mode },
+        handlers.loadingConfig,
       ),
       handlers.generate,
     );
