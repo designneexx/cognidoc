@@ -27,7 +27,11 @@ describe.skipIf(!connectionString)('адресные документы в Postg
     };
     first = new pg.Pool(config);
     second = new pg.Pool(config);
-    await migrate(first);
+    // Две галактики впервые запущены одновременно с общей пустой схемой.
+    const initial = await Promise.all([migrate(first), migrate(second)]);
+    const applied = initial.flatMap((result) => result.applied);
+    expect(applied).toContain('004_node_research.sql');
+    expect(initial.flatMap((result) => result.skipped)).toEqual(applied);
   });
 
   afterAll(async () => {

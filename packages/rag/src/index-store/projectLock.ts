@@ -1,7 +1,7 @@
 import type pg from 'pg';
 
 const DEFAULT_WAIT_MS = 30_000;
-// У встроенного провайдера одна пачка может занять 11 попыток по минуте с паузами.
+// Пачка векторов может включать повторы и паузы на стороне провайдера.
 const IDLE_LIMIT_MS = 15 * 60_000;
 
 async function configureSession(client: pg.PoolClient, timeoutMs?: number): Promise<number> {

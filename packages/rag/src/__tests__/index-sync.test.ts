@@ -99,8 +99,6 @@ function config(overrides: Partial<IndexStoreConfig> = {}): IndexStoreConfig {
     embedding: {
       model: 'text-embedding-3-small',
       dimensions: 1536,
-      apiKey: 'k',
-      baseURL: undefined,
     },
     tableName: 'cognidoc_embeddings_1536',
     chunkSize: 512,

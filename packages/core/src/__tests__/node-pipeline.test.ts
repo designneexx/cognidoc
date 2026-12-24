@@ -341,7 +341,23 @@ describe('узловой режим в conductor', () => {
     expect(graph.documentation[0].questions).toContain('Как проходит тест?');
   });
 
-  it('без флага настройки не влияют на старый конвейер и идентичность', async () => {
+  it('включает узловой fast по core.nodeGraph.enabled без отдельного флага', async () => {
+    const { rootDir, ports } = fixture({ 'app.ts': 'export const PORT = 1;' });
+    const options = { projectId: 'demo' };
+    const configured = { nodeGraph: { ...options, enabled: true } };
+    const flags = { mode: 'fast', dryRun: true } as const;
+    const config = loadConfig(flags, configured);
+    expect(config).toEqual(loadConfig({ ...flags, nodeGraph: true }, { nodeGraph: options }));
+    expect(loadConfig({ nodeGraph: false }, configured).nodeGraph).toBe(false);
+    expect(loadConfig({ nodeGraph: true }, { nodeGraph: { enabled: false } }).nodeGraph).toBe(true);
+    await conduct(rootDir, config, ports);
+    const document = JSON.parse(ports.output.documentation!.content) as Documentation;
+    expect(document.generation).toMatchObject({ mode: 'fast', nodeGraph: true });
+    expect(document.generation).toMatchObject(inspectNodeGraphConfig(configured, 'fast'));
+    expect(document.nodeGraph?.nodes.some((node) => node.name === 'PORT')).toBe(true);
+  });
+
+  it('без флага и enabled настройки не влияют на старый конвейер и идентичность', async () => {
     const { rootDir, ports } = fixture({ 'app.ts': 'export const PORT = 1;' });
     const config = loadConfig(
       { mode: 'fast', dryRun: true },

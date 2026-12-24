@@ -23,7 +23,15 @@ export async function compareAssisted(params: Params) {
   const config = loadRagConfig(settings.rag ?? {});
   const llm = createLlm(config, settings.rag?.provider, settings.rag?.customLlm);
   const originalFetch = globalThis.fetch;
-  const allowedOrigin = new URL(config.baseURL).origin;
+  const gateway = process.env.COGNIDOC_GATEWAY_URL?.trim();
+  if (!gateway) throw new Error('Для --live укажите COGNIDOC_GATEWAY_URL локального шлюза');
+  const allowedOrigin = new URL(gateway);
+  if (
+    allowedOrigin.protocol !== 'http:' ||
+    !['127.0.0.1', 'localhost'].includes(allowedOrigin.hostname)
+  )
+    throw new Error('Для --live нужен локальный шлюз Cognidoc');
+  allowedOrigin.hostname = '127.0.0.1';
   const network = { requests: 0, embeddings: 0, rejected: 0 };
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -31,12 +39,12 @@ export async function compareAssisted(params: Params) {
       network.embeddings++;
       throw new Error('Embedding request is forbidden in this evaluation');
     }
-    if (url.origin !== allowedOrigin) {
+    if (url.origin !== allowedOrigin.origin || !['/complete', '/stream'].includes(url.pathname)) {
       network.rejected++;
       throw new Error('Request outside the configured provider is forbidden');
     }
     network.requests++;
-    return originalFetch(input, init);
+    return originalFetch(input, { ...init, redirect: 'error' });
   };
   const started = performance.now();
   const rows: Array<{

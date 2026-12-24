@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthorRole, FAST_AUTHORS, loadConfig } from '../config';
+import { generate } from '../index';
 import type { Provider } from '../llm/provider';
 import { createInMemoryCache } from '../system/io/fsCache';
 import { createInMemoryOutputSink } from '../system/io/fsOutputSink';
@@ -12,6 +13,8 @@ import { inspectGeneration } from '../system/orchestration/generation';
 import { makeProject } from './fixture';
 
 vi.mock('../system/io/logger', () => ({
+  configureLogger: vi.fn(),
+  output: vi.fn(),
   configureProgress: vi.fn(),
   endPhases: vi.fn(),
   info: vi.fn(),
@@ -88,6 +91,28 @@ function ports() {
 }
 
 describe('режим подготовки документации', () => {
+  it('fast не обходит отказ настройки через другие транспорты программного запуска', async () => {
+    const { rootDir } = project();
+    const complete = vi.fn().mockRejectedValue(new Error('Локальная модель недоступна'));
+    const other = { complete: vi.fn() };
+    await expect(
+      generate({
+        targetDir: rootDir,
+        help: false,
+        overrides: { mode: 'fast' },
+        settings: { customLlm: { complete }, models: { fast: 'local' } },
+        provider: other,
+        ports: { ...ports(), llm: other },
+      }),
+    ).rejects.toThrow('Локальная модель недоступна');
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete.mock.calls[0]?.[0]).toMatchObject({
+      model: 'local',
+      role: AuthorRole.Classifier,
+    });
+    expect(other.complete).not.toHaveBeenCalled();
+  });
+
   it('по умолчанию остаётся полным, быстрый задаётся только для одного прогона', () => {
     expect(loadConfig().mode).toBe('full');
     expect(loadConfig({ mode: 'fast' }).mode).toBe('fast');

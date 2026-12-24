@@ -1,0 +1,191 @@
+// Сборка из исходников без ссылок на workspace, локальные .env и служебные каталоги.
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+  rmSync,
+} from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { cjsInterop } from './esbuild-cjs-interop.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+process.chdir(root);
+const temporary = mkdtempSync(join(tmpdir(), 'cognidoc-pack-'));
+const output = resolve(process.argv[2] || 'dist/release');
+const requireCore = createRequire(resolve('packages/core/package.json'));
+const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const copy = (from, to) => cpSync(from, join(temporary, to), { recursive: true });
+const write = (path, data) => writeFileSync(join(temporary, path), data);
+const manifest = {
+  name: 'cognidoc',
+  version: json('package.json').version + '-local.1',
+  description: 'Cognidoc. Генератор, Вики, Планировщик, MCP и интерфейс Мировой вселенной',
+  engines: { node: '>=19.9.0' },
+  private: true,
+  bin: {
+    'cognidoc-gen': 'bin/gen.cjs',
+    'cognidoc-rag': 'bin/rag.cjs',
+    'cognidoc-web': 'bin/cognidoc-web.mjs',
+    'cognidoc-serve': 'bin/serve.cjs',
+    'cognidoc-doc-mcp': 'bin/mcp.cjs',
+  },
+  main: 'bin/config.cjs',
+  types: 'index.d.ts',
+  exports: { '.': { types: './index.d.ts', import: './index.mjs', require: './bin/config.cjs' } },
+};
+const workspace = Object.fromEntries(
+  ['contracts', 'apply', 'config', 'core', 'rag'].map((name) => [
+    '@cognidoc/' + name,
+    resolve('packages/' + name + '/src/index.ts'),
+  ]),
+);
+workspace['@cognidoc/rag/index-store'] = resolve('packages/rag/src/index-store/index.ts');
+workspace['@cognidoc/contracts/deep-node'] = resolve('packages/contracts/src/deep-node.ts');
+
+async function assemble() {
+  write('package.json', JSON.stringify(manifest, null, 2) + '\n');
+  mkdirSync(join(temporary, 'bin'));
+  const result = await build({
+    entryPoints: {
+      gen: 'packages/cli/src/index.ts',
+      rag: 'packages/rag/src/bin.ts',
+      mcp: 'packages/doc-mcp-plugin/src/bin.ts',
+      config: 'integrations/standalone/index.ts',
+      serve: 'integrations/standalone/start.mjs',
+    },
+    platform: 'node',
+    bundle: true,
+    format: 'cjs',
+    target: 'node18',
+    minify: true,
+    outdir: join(temporary, 'bin'),
+    outExtension: { '.js': '.cjs' },
+    metafile: true,
+    ...cjsInterop,
+    plugins: [
+      {
+        name: 'runtime',
+        setup(config) {
+          config.onResolve({ filter: /^@cognidoc\// }, ({ path }) => {
+            if (!workspace[path]) throw Error('Unknown workspace import ' + path);
+            return { path: workspace[path] };
+          });
+          config.onResolve({ filter: /^tree-sitter$/ }, () => ({
+            path: './native/tree-sitter/index.js',
+            external: true,
+          }));
+          config.onResolve({ filter: /^esbuild$/ }, () => ({
+            path: './esbuild/lib/main.js',
+            external: true,
+          }));
+        },
+      },
+    ],
+  });
+  const inputs = Object.keys(result.metafile.inputs);
+  const forbidden = inputs.filter((path) =>
+    /(^|\/)(openai|@llamaindex\/openai|\.env)(\/|$)/.test(path),
+  );
+  if (forbidden.length) throw Error('Unexpected provider ' + forbidden.join(', '));
+  // Лицензии транзитивных зависимостей, действительно попавших в JS.
+  const licenses = new Set();
+  for (const path of inputs) {
+    let folder = dirname(resolve(path));
+    while (folder.includes('node_modules') && !existsSync(join(folder, 'package.json')))
+      folder = dirname(folder);
+    if (!folder.includes('node_modules') || licenses.has(folder)) continue;
+    licenses.add(folder);
+    for (const file of readdirSync(folder).filter((name) =>
+      /^(license|notice|copying)(\..*)?$/i.test(name),
+    )) {
+      copy(join(folder, file), join('licenses', folder.split('node_modules').at(-1), file));
+    }
+  }
+  copy('packages/web-docs/dist', 'dist');
+  copy('packages/web-docs/bin/cognidoc-web.mjs', 'bin/cognidoc-web.mjs');
+  copy('packages/rag/src/index-store/migrations', 'bin/migrations');
+  copy('integrations/standalone/index.d.ts', 'index.d.ts');
+  write(
+    'index.mjs',
+    "import api from './bin/config.cjs';\nexport const { createLocalLlm, defineConfig } = api;\n",
+  );
+  for (const file of readdirSync('packages/contracts/src').filter((file) => file.endsWith('.ts'))) {
+    const declaration = file.replace(/\.ts$/, '.d.ts');
+    copy('packages/contracts/dist/' + declaration, 'types/' + declaration);
+  }
+  // esbuild-wasm запускается только если Node не смог нативно загрузить TS.
+  for (const file of [
+    'lib/main.js',
+    'bin/esbuild',
+    'esbuild.wasm',
+    'wasm_exec_node.js',
+    'wasm_exec.js',
+    'package.json',
+    'LICENSE.md',
+  ]) {
+    copy('node_modules/esbuild-wasm/' + file, 'bin/esbuild/' + file);
+  }
+  // Сохраняем только готовые N-API модули из установленных npm-пакетов.
+  // Смешивать разные peerDependencies грамматик в проекте пользователя не нужно.
+  const deps = json('packages/core/package.json').dependencies;
+  for (const name of Object.keys(deps).filter((name) => name.startsWith('tree-sitter'))) {
+    const source = dirname(requireCore.resolve(name + '/package.json')),
+      dest = 'bin/native/' + name;
+    copy(join(source, 'prebuilds'), dest + '/prebuilds');
+    const { version, license } = json(join(source, 'package.json'));
+    write(dest + '/package.json', JSON.stringify({ name, version, license }));
+    for (const file of readdirSync(source).filter((path) => /^license(\..*)?$/i.test(path)))
+      copy(join(source, file), dest + '/' + file);
+    if (name === 'tree-sitter') {
+      await build({
+        entryPoints: [join(source, 'index.js')],
+        platform: 'node',
+        target: 'node18',
+        banner: {
+          js: `if (process.platform === 'win32' && Number(process.versions.node.split('.')[0]) < 19) {
+  console.error('Cognidoc: нативный Tree-sitter для Windows несовместим с этой версией Node.js. Используйте Node.js 24.');
+  process.exit(1);
+}`,
+        },
+        external: ['./prebuilds/*'],
+        bundle: true,
+        outfile: join(temporary, dest, 'index.js'),
+      });
+      copy(
+        dirname(requireCore.resolve('node-gyp-build')) + '/LICENSE',
+        dest + '/node-gyp-build.LICENSE',
+      );
+    }
+  }
+  copy('integrations/standalone/README.md', 'README.md');
+  for (const role of ['galaxy', 'world']) {
+    for (const file of ['cognidoc.config.mts', '.env.example'])
+      copy('integrations/standalone/' + role + '/' + file, 'templates/' + role + '/' + file);
+  }
+  for (const file of Object.values(manifest.bin)) {
+    if (!readFileSync(join(temporary, file), 'utf8').startsWith('#!'))
+      throw Error('Missing shebang in ' + file);
+  }
+  mkdirSync(output, { recursive: true });
+  const npm = process.env.npm_execpath;
+  if (!npm) throw Error('Use npm run pack:standalone');
+  execFileSync(
+    process.execPath,
+    [npm, 'pack', '--ignore-scripts', '--pack-destination', output, '--loglevel', 'error'],
+    { cwd: temporary, stdio: 'inherit' },
+  );
+}
+try {
+  await assemble();
+} finally {
+  rmSync(temporary, { recursive: true, force: true });
+}

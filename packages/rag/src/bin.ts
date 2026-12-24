@@ -3,6 +3,8 @@ import { loadProjectConfig } from '@cognidoc/config';
 import type { ProjectSettings } from '@cognidoc/contracts';
 import { withProjectGenerationLock, withPublicationProgress } from '@cognidoc/core';
 import { Command } from 'commander';
+import dotenv from 'dotenv';
+import { join } from 'pathe';
 import { createAnswerTranscript } from './chat/transcript';
 import { syncPreparedDocumentation } from './core-ports/output';
 import { readArtifact } from './corpus/artifact';
@@ -39,8 +41,9 @@ function describeSync(result: SyncResult | undefined): string {
   );
 }
 
-/** Настройки RAG из конфига проекта; пустой объект — работаем на окружении. */
+/** Загружаем окружение до исполнения конфигурации выбранной галактики. */
 async function settingsFor(dir: string, explicit?: string): Promise<ProjectSettings> {
+  dotenv.config({ path: join(findProjectRoot(dir), '.env'), quiet: true });
   const { settings } = await loadProjectConfig({
     ...(explicit ? { explicit } : {}),
     start: dir,
@@ -66,7 +69,7 @@ program
       options.dir,
       Number.parseInt(options.port, 10) || DEFAULT_PORT,
       settings.rag,
-      options.config || settings.world ? (settings.core ?? {}) : undefined,
+      settings.core ?? {},
       settings,
     );
   });
@@ -86,7 +89,7 @@ program
       );
     const wiki = await createWiki(options.dir, {
       settings: settings.rag,
-      ...(options.config ? { coreSettings: settings.core ?? {} } : {}),
+      coreSettings: settings.core ?? {},
     });
 
     // В терминале события процесса идут в stderr: текст ответа остаётся

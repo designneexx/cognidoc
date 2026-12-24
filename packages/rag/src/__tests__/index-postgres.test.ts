@@ -15,7 +15,7 @@ import { generationOf } from '../index-store/sync';
  *
  * Модель эмбеддингов здесь не нужна: синхронизация проверяется на векторах
  * фиксированной длины. Это возможно, потому что запись идёт в обход сети —
- * `syncIndex` принимает готовые узлы, а не ходит в OpenAI сам.
+ * `syncIndex` принимает готовые узлы.
  */
 
 const databaseURL = process.env['COGNIDOC_DATABASE_URL'];
@@ -95,10 +95,11 @@ function config(dimensions = 8): IndexStoreConfig {
 
   return {
     ...base,
+    searchMode: 'semantic',
     projectId: PROJECT,
     // Отдельная таблица: тест не должен писаться в рабочую.
     tableName: `cognidoc_test_${dimensions}`,
-    embedding: { ...base.embedding, dimensions },
+    embedding: { model: 'test', dimensions },
     chunkSize: 60,
     chunkOverlap: 8,
   };

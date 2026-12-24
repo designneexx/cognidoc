@@ -21,9 +21,9 @@ export type CoreSettings = {
   nodeGraph?: NodeGraphSettings;
   /** Классы моделей: `fast` — извлечение по файлу, `heavy` — синтез и письмо. */
   models?: { fast?: string; heavy?: string };
-  /** Адрес OpenAI-совместимого эндпоинта. Ключ берётся из OPEN_AI_API_KEY. */
+  /** @deprecated Транспорт и его адрес задаются в llm или customLlm. */
   baseURL?: string;
-  /** Свой транспорт к модели. Заменяет обращение к OpenAI целиком. */
+  /** Явный транспорт к модели. */
   llm?: LlmProvider;
   /**
    * Единый пользовательский провайдер. По сравнению с `llm` получает ещё
@@ -53,12 +53,13 @@ export type CoreSettings = {
 export type RagSettings = {
   /** Модели разговора: маршрутизатор, ответчик и углублённый разбор. */
   models?: { router?: string; answer?: string; heavy?: string };
+  /** @deprecated Передайте транспорт через provider или customLlm. */
   baseURL?: string;
-  /** Свой транспорт диалога. Заменяет OpenAI-клиент Вики целиком. */
+  /** Явный транспорт диалога. */
   provider?: ChatProvider;
   /** Единый пользовательский провайдер, общий с ядром. */
   customLlm?: CustomLlmProvider;
-  /** Своя модель эмбеддингов. Заменяет OpenAIEmbedding целиком. */
+  /** Явный провайдер для семантического индекса. Без него доступен lexical. */
   embedding?: EmbeddingProvider;
   database?: {
     /** lexical — поиск по словам, именам и путям без сервиса эмбеддингов. */

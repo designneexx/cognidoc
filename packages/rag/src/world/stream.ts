@@ -32,7 +32,7 @@ export async function answer(
   if (!hits.length)
     text +=
       'По доступным индексам совпадений нет. Попробуйте указать имя сущности или маршрут API.';
-  else if (!settings.provider && !settings.customLlm && !config.apiKey) {
+  else if (!settings.provider && !settings.customLlm) {
     text +=
       'Модель ответа не настроена. Найденные выдержки из документации\n\n' +
       hits.map((hit) => '**' + reference(hit) + '**\n\n' + hit.text.slice(0, 600)).join('\n\n');

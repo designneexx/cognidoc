@@ -21,11 +21,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = join(fileURLToPath(new URL('..', import.meta.url)));
 
 /** `.env` читается вручную: у скрипта нет сборки, а `dotenv` не обязателен. */
-function loadEnv() {
+function loadEnv(dir) {
   let text = '';
 
   try {
-    text = readFileSync(join(ROOT, '.env'), 'utf8');
+    text = readFileSync(join(dir, '.env'), 'utf8');
   } catch {
     return;
   }
@@ -64,12 +64,12 @@ const USAGE = `
   -d, --dir       корень проекта: по нему считается идентификатор проекта
   --force         переиндексировать, даже если это поколение уже опубликовано
 
-Требует COGNIDOC_DATABASE_URL и OPEN_AI_API_KEY в .env (или в окружении).
+Задайте COGNIDOC_DATABASE_URL либо rag.database.url. Для lexical эмбеддинги не нужны.
 `;
 
 /** Импорты берутся из собранного пакета: скрипт не умеет исполнять TS. */
 async function loadRag() {
-  const entry = join(ROOT, 'packages', 'rag', 'dist', 'index.js');
+  const entry = join(ROOT, 'packages', 'rag', 'dist', 'index.cjs');
 
   try {
     readFileSync(entry);
@@ -77,7 +77,7 @@ async function loadRag() {
     throw new Error('Пакет rag не собран. Выполните: npm run build --workspace @cognidoc/rag');
   }
 
-  return import(pathToFileURL(entry).href);
+  return (await import(pathToFileURL(entry).href)).default;
 }
 
 async function main() {
@@ -88,10 +88,13 @@ async function main() {
     return;
   }
 
-  loadEnv();
+  loadEnv(args.dir);
 
   const rag = await loadRag();
-  const config = rag.loadIndexStoreConfig(args.dir);
+  const { loadProjectConfig } = await import('@cognidoc/config');
+  const { settings } = await loadProjectConfig({ start: args.dir });
+  if (settings.world) throw new Error('Импорт запускается в папке галактики.');
+  const config = rag.loadIndexStoreConfig(args.dir, process.env, settings.rag);
 
   if (!config) {
     throw new Error(

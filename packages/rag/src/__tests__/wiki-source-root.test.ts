@@ -90,15 +90,15 @@ async function fixture(dir: string, initial?: StoredDocumentation, explicit = fa
   };
 }
 describe('Wiki source root continuity', () => {
-  it('uses the old documentation root and its config for research and plans', async () => {
+  it('allows the documented source root but takes the provider from the selected config only', async () => {
     const foreign = await root({ 'package.json': '{}' });
     const own = await root({ 'src/index.ts': 'export const value = 1;' });
     const { wiki } = await fixture(foreign, documentation(own));
-    expect(mocks.config).toHaveBeenCalledWith({ start: own });
+    expect(mocks.config).toHaveBeenCalledWith({ start: foreign });
     expect(mocks.explorer).toHaveBeenCalledWith(
       expect.objectContaining({
         rootDir: own,
-        settings: { baseURL: own },
+        settings: { baseURL: foreign },
       }),
     );
     await wiki.plan('Explain this file');
@@ -123,22 +123,24 @@ describe('Wiki source root continuity', () => {
       }),
     );
   });
-  it('refreshes the selected root and its settings on a new publication', async () => {
+  it('refreshes sources without switching providers on a new publication', async () => {
     const foreign = await root({});
     const first = await root({ 'src/index.ts': 'export const first = 1;' });
     const next = await root({ 'src/index.ts': 'export const next = 2;' });
     const { wiki, setStored } = await fixture(foreign, documentation(first));
     setStored(documentation(next, 'next'));
     await wiki.chat('Explain the file', vi.fn());
-    expect(mocks.config).toHaveBeenLastCalledWith({ start: next });
+    expect(mocks.config).toHaveBeenCalledTimes(1);
+    expect(mocks.config).toHaveBeenCalledWith({ start: foreign });
     expect(mocks.explorer).toHaveBeenLastCalledWith(
       expect.objectContaining({
         rootDir: next,
-        settings: { baseURL: next },
+        settings: { baseURL: foreign },
       }),
     );
     await wiki.reload();
     expect(mocks.explorer).toHaveBeenCalledTimes(3);
+    expect(mocks.config).toHaveBeenCalledTimes(1);
   });
   it('pins a world plan to the local root and sends other projects only to the planner', async () => {
     const own = await root({ 'src/index.ts': 'export const active = true;' });

@@ -99,7 +99,7 @@ describe('конфигурация индекса', () => {
     expect(loadIndexStoreConfig('.', {})).toBeUndefined();
   });
 
-  it('читает модель, размерность и адрес API из окружения', () => {
+  it('игнорирует модель, размерность, ключ и адрес API из окружения', () => {
     const config = loadIndexStoreConfig('.', {
       COGNIDOC_DATABASE_URL: 'postgres://localhost/db',
       OPEN_AI_API_KEY: 'key',
@@ -108,25 +108,24 @@ describe('конфигурация индекса', () => {
       OPEN_AI_BASE_URL: 'https://proxy.example/v1',
     });
 
-    expect(config?.embedding.model).toBe('text-embedding-3-large');
-    expect(config?.embedding.dimensions).toBe(3072);
-    expect(config?.embedding.baseURL).toBe('https://proxy.example/v1');
-    expect(config?.tableName).toBe(tableFor(3072));
+    expect(config?.searchMode).toBe('lexical');
+    expect(config?.embedding).toEqual({ model: 'cognidoc-lexical-v1', dimensions: 0 });
   });
 
-  it('по умолчанию берёт text-embedding-3-small и 1536', () => {
-    const config = loadIndexStoreConfig('.', {
-      COGNIDOC_DATABASE_URL: 'postgres://localhost/db',
-      OPEN_AI_API_KEY: 'key',
-    });
-
-    expect(config?.embedding).toMatchObject({ model: 'text-embedding-3-small', dimensions: 1536 });
+  it('без настроек модели создаёт лексический индекс', () => {
+    const config = loadIndexStoreConfig('.', { COGNIDOC_DATABASE_URL: 'postgres://localhost/db' });
+    expect(config?.searchMode).toBe('lexical');
+    expect(config?.embedding.provider).toBeUndefined();
   });
 
-  it('сообщает об отсутствии ключа эмбеддингов, а не падает на первом фрагменте', () => {
+  it('в явном режиме semantic требует провайдер до запуска индекса', () => {
     expect(() =>
-      loadIndexStoreConfig('.', { COGNIDOC_DATABASE_URL: 'postgres://localhost/db' }),
-    ).toThrow('OPEN_AI_API_KEY');
+      loadIndexStoreConfig(
+        '.',
+        { COGNIDOC_DATABASE_URL: 'postgres://localhost/db', OPENAI_API_KEY: 'unused' },
+        { database: { searchMode: 'semantic' } },
+      ),
+    ).toThrow('rag.embedding');
   });
 
   it('идентификатор проекта по умолчанию стабилен и различается по путям', () => {

@@ -107,6 +107,7 @@ async function world(members: WorldMember[], timeout = 3000, route?: (prompt: st
   const app = await createApp(
     '.',
     {
+      models: { answer: 'test' },
       provider: {
         complete: async (request) => {
           const prompt = request.messages.at(-1)!.content;
@@ -137,6 +138,36 @@ async function events(url: string, body: object) {
     .map((line) => JSON.parse(line.slice(6)));
 }
 describe('Мировая вселенная через HTTP', () => {
+  it('без явного провайдера отвечает выдержками и не запускает маршрутизатор из окружения', async () => {
+    const forbidden = vi.fn();
+    const fake = express();
+    fake.use((_req, res) => {
+      forbidden();
+      res.sendStatus(403);
+    });
+    const endpoint = await listen(fake);
+    vi.stubEnv('OPEN_AI_API_KEY', 'unused');
+    vi.stubEnv('RAG_BASE_URL', endpoint);
+    vi.stubEnv('RAG_ANSWER_MODEL', 'unconfigured');
+    try {
+      const rail = await member('rail');
+      const app = await createApp('.', {}, {}, { world: true, universe, galaxies: [rail.entry] });
+      const url = await listen(app);
+      const chat = await events(url + '/api/chat', { scope: 'all', question: 'rail' });
+      expect(chat.at(-2).text).toContain('Модель ответа не настроена');
+      expect(chat.at(-1).usage.calls).toBe(0);
+      const plan = await events(url + '/api/plan', {
+        scope: 'all',
+        task: 'Исправь только галактику rail',
+      });
+      expect(plan.at(-1).type).toBe('done');
+      expect(rail.plan).toHaveBeenCalledOnce();
+      expect(forbidden).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('не совмещает одинаковые пути и идентификаторы узлов, не сравнивает несоизмеримые локальные баллы', async () => {
     const a = await member('bus'),
       b = await member('rail');

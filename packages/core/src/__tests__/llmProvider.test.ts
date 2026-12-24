@@ -1,140 +1,101 @@
 import type { CustomLlmRequest, CustomLlmResponse } from '@cognidoc/contracts';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthorRole, type Config } from '../config';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AuthorRole, loadConfig } from '../config';
 import { createProvider } from '../llm/provider';
 import { Budget } from '../system/io/budget';
 import { S } from '../system/io/json';
 
-/**
- * Адаптер старого `Provider` к порту `LlmProvider`.
- *
- * Срез не должен менять поведение прогона, поэтому проверяется ровно то,
- * что прежняя реализация делала сама: модель выбирается по роли, режим JSON
- * включается по форме ответа, расход учитывается один раз, а пустой ответ —
- * ошибка, а не пустая строка в документации.
- */
-
-const created = vi.hoisted(() => ({
-  requests: [] as Record<string, unknown>[],
-  reply: 'ответ',
-  rejectMaxTokens: false,
-}));
-
-vi.mock('openai', () => ({
-  default: class {
-    chat = {
-      completions: {
-        create: async (request: Record<string, unknown>) => {
-          created.requests.push(request);
-          if (created.rejectMaxTokens && request.max_tokens)
-            throw Object.assign(new Error('Unsupported parameter: max_tokens'), { status: 400 });
-          return {
-            choices: [{ message: { content: created.reply }, finish_reason: 'stop' }],
-            usage: { prompt_tokens: 7, completion_tokens: 3 },
-          };
-        },
-      },
-    };
+const config = loadConfig(
+  {},
+  {
+    models: { fast: 'fast-model', heavy: 'heavy-model' },
+    contextTokens: 0,
   },
-}));
+);
+const prompt = { role: AuthorRole.Writer, system: 's', user: 'u', shape: S.string() };
+const reply = { text: 'ответ', finishReason: 'stop', model: 'fixture' };
 
-vi.mock('../system/io/logger', () => ({ warn: vi.fn(), step: vi.fn() }));
-
-const config = {
-  apiKey: 'key',
-  baseURL: 'https://example.test/v1',
-  models: { fast: 'fast-model', heavy: 'heavy-model' },
-  requestTimeoutMs: 1_000,
-  maxRetries: 2,
-} as unknown as Config;
-
-describe('LLM-адаптер', () => {
-  beforeEach(() => {
-    created.requests.length = 0;
-    created.reply = 'ответ';
-    created.rejectMaxTokens = false;
+describe('выход к модели', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
-  it('берёт модель по роли и включает JSON для структурного ответа', async () => {
-    const provider = createProvider(config, new Budget(0));
+  it('не создаёт сетевой транспорт по переменным окружения', () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    vi.stubEnv('OPEN_AI_API_KEY', 'test');
+    vi.stubEnv('OPEN_AI_BASE_URL', 'http://ignored.invalid');
+    vi.stubEnv('LLM_MODEL_FAST', 'ignored');
+    expect(() => createProvider(loadConfig(), new Budget(0))).toThrow('core.llm');
+    expect(() => createProvider(config, new Budget(0))).toThrow('core.llm');
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
-    const result = await provider.complete({
+  it('без имён моделей не вызывает пользовательские транспорты', () => {
+    const complete = vi.fn();
+    const budget = new Budget(0);
+    expect(() => createProvider(loadConfig(), budget, { complete })).toThrow('core.models');
+    expect(() => createProvider(loadConfig(), budget, undefined, { complete })).toThrow(
+      'core.models',
+    );
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('при отказе явно заданного порта не переключается на другой транспорт', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const complete = vi.fn().mockRejectedValue(new Error('offline'));
+    const other = { complete: vi.fn() };
+    const provider = createProvider(config, new Budget(0), { complete }, other);
+    await expect(provider.complete(prompt)).rejects.toThrow('offline');
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(other.complete).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('передаёт тип задачи, формат и резерв ответа только выбранному порту', async () => {
+    const complete = vi.fn().mockResolvedValue(reply);
+    const provider = createProvider({ ...config, contextTokens: 32768 }, new Budget(0), {
+      complete,
+    });
+    await provider.complete({
+      ...prompt,
       role: AuthorRole.Anatomist,
-      system: 's',
-      user: 'u',
       shape: S.object({ a: S.string() }),
     });
-
-    expect(result).toMatchObject({ text: 'ответ', finishReason: 'stop', model: 'fast-model' });
-    expect(created.requests[0]).toMatchObject({
-      model: 'fast-model',
-      response_format: { type: 'json_object' },
+    await provider.complete({ ...prompt, maxTokens: 123 });
+    expect(complete.mock.calls[0]?.[0]).toMatchObject({
+      tier: 'fast',
+      json: true,
+      maxTokens: 8192,
+    });
+    expect(complete.mock.calls[1]?.[0]).toMatchObject({
+      tier: 'heavy',
+      json: false,
+      maxTokens: 123,
     });
   });
-
-  it('не включает JSON, когда автор пишет прозу', async () => {
-    const provider = createProvider(config, new Budget(0));
-
-    await provider.complete({ role: AuthorRole.Writer, system: 's', user: 'u', shape: S.string() });
-
-    expect(created.requests[0]).not.toHaveProperty('response_format');
-    expect(created.requests[0]).toMatchObject({ model: 'heavy-model' });
-  });
-
-  it('сохраняет резерв вывода при смене max_tokens на max_completion_tokens', async () => {
-    created.rejectMaxTokens = true;
-    const provider = createProvider({ ...config, contextTokens: 32768 }, new Budget(0));
-    await provider.complete({
-      role: AuthorRole.Engineer,
-      system: 'system',
-      user: 'code',
-      shape: S.string(),
-    });
-    expect(created.requests).toHaveLength(2);
-    expect(created.requests[0]).toHaveProperty('max_tokens', 8192);
-    expect(created.requests[1]).toHaveProperty('max_completion_tokens', 8192);
-    expect(created.requests[1]).not.toHaveProperty('max_tokens');
-  }, 30000);
 
   it('учитывает расход ровно один раз', async () => {
     const budget = new Budget(0);
-    const provider = createProvider(config, budget);
-
-    await provider.complete({ role: AuthorRole.Critic, system: 's', user: 'u', shape: S.string() });
-
+    const provider = createProvider(config, budget, {
+      complete: async () => ({ ...reply, usage: { promptTokens: 7, completionTokens: 3 } }),
+    });
+    await provider.complete(prompt);
     expect(budget.snapshot()).toMatchObject({ promptTokens: 7, completionTokens: 3, calls: 1 });
   });
 
-  it('считает пустой ответ ошибкой', async () => {
-    created.reply = '   ';
-    const provider = createProvider(config, new Budget(0));
-
-    await expect(
-      provider.complete({ role: AuthorRole.Critic, system: 's', user: 'u', shape: S.string() }),
-    ).rejects.toThrow('critic');
-  });
-
-  it('без ключа сообщает, как его задать', () => {
-    expect(() => createProvider({ ...config, apiKey: '' }, new Budget(0))).toThrow(
-      'OPEN_AI_API_KEY',
-    );
-  });
-
   it('не отправляет запрос сверх окна модели', async () => {
-    const provider = createProvider({ ...config, contextTokens: 1_000 }, new Budget(0));
-
-    await expect(
-      provider.complete({
-        role: AuthorRole.Anatomist,
-        system: '',
-        user: 'м'.repeat(2_000),
-        shape: S.string(),
-      }),
-    ).rejects.toThrow('COGNIDOC_CONTEXT_TOKENS');
-
-    // Провайдер не должен получить даже попытки: ошибка — до HTTP-вызова.
-    expect(created.requests).toHaveLength(0);
-  }, 30000);
+    const complete = vi.fn();
+    const provider = createProvider({ ...config, contextTokens: 1_000 }, new Budget(0), {
+      complete,
+    });
+    await expect(provider.complete({ ...prompt, user: 'м'.repeat(2_000) })).rejects.toThrow(
+      'COGNIDOC_CONTEXT_TOKENS',
+    );
+    expect(complete).not.toHaveBeenCalled();
+  });
 });
 
 describe('единый пользовательский провайдер', () => {
@@ -168,6 +129,7 @@ describe('единый пользовательский провайдер', () 
     });
     expect(calls[0]).toMatchObject({
       module: 'core',
+      model: 'heavy-model',
       role: 'writer',
       tier: 'heavy',
       text: 'система\n\nвопрос',
@@ -181,7 +143,7 @@ describe('единый пользовательский провайдер', () 
     expect(budget.snapshot()).toMatchObject({ promptTokens: 4, completionTokens: 2 });
   });
 
-  it('считает пустой ответ ошибкой, как встроенный путь', async () => {
+  it('считает пустой ответ ошибкой', async () => {
     const custom = {
       async complete(): Promise<CustomLlmResponse> {
         return { text: '   ' };

@@ -1,5 +1,3 @@
-import { OpenAIEmbedding } from '@llamaindex/openai';
-import type { BaseEmbedding } from 'llamaindex';
 import pg from 'pg';
 import type { IndexStoreConfig } from './config';
 
@@ -35,17 +33,6 @@ export function createPool(config: IndexStoreConfig): pg.Pool {
     // клиент, и поиск падает на первом же запросе к нему.
     idleTimeoutMillis: 30_000,
     keepAlive: true,
-  });
-}
-
-export function createEmbedding(config: IndexStoreConfig): BaseEmbedding {
-  return new OpenAIEmbedding({
-    model: config.embedding.model,
-    dimensions: config.embedding.dimensions,
-    apiKey: config.embedding.apiKey,
-    ...(config.embedding.baseURL ? { baseURL: config.embedding.baseURL } : {}),
-    // Пачка крупнее штатной десятки: синхронизация корпуса — тысячи фрагментов.
-    embedBatchSize: 64,
   });
 }
 
@@ -119,7 +106,7 @@ export async function ensureVectorTable(
   if (existing !== undefined && existing !== dimensions) {
     throw new Error(
       `Таблица ${table} создана под размерность ${existing}, а настроена ${dimensions}. ` +
-        'Смени COGNIDOC_EMBED_DIMENSIONS или имя таблицы и переиндексируй корпус.',
+        'Смени rag.embedding.dimensions или имя таблицы и переиндексируй корпус.',
     );
   }
 

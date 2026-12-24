@@ -47,7 +47,7 @@ class ProvidedEmbedding extends BaseEmbedding {
   };
 }
 
-/** Обёртка над готовым провайдером; `undefined` — провайдера нет, работает OpenAI. */
+/** Обёртка над явным провайдером. Без него векторы недоступны. */
 export function providedEmbedding(
   provider: EmbeddingProvider | undefined,
 ): BaseEmbedding | undefined {

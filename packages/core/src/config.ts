@@ -75,18 +75,6 @@ const TIER_BY_ROLE: Record<AuthorRole, ModelTier> = {
   [AuthorRole.Vocabulary]: 'heavy',
 };
 
-/**
- * Модель по умолчанию согласована с эндпоинтом по умолчанию.
- *
- * Связка жёсткая: идентификатор вида `vendor/model` обслуживает только
- * OpenRouter-совместимый путь, а простое имя — только OpenAI-совместимый.
- * Менять модель здесь, не меняя OPEN_AI_BASE_URL, значит получить отказ
- * на каждом вызове. Правильное место для выбора модели — .env
- * (LLM_MODEL_FAST / LLM_MODEL_HEAVY): оттуда её видят и ядро, и Вики,
- * а константы в двух пакетах неизбежно разъезжаются.
- */
-const FALLBACK_MODEL = 'gpt-6-luna';
-
 function env(name: string): string | undefined {
   const value = process.env[name];
   return value && value.trim() ? value.trim() : undefined;
@@ -103,10 +91,9 @@ export type Config = {
   nodeGraph?: boolean;
   nodeOptions?: CoreSettings['nodeGraph'];
   mode: GenerationMode;
-  apiKey: string;
-  baseURL: string;
+  /** Пустые имена допустимы для dry, инспекции документации и программного Provider. */
   models: Record<ModelTier, string>;
-  /** Собственный провайдер вместо OpenAI. */
+  /** Явный транспорт программного запуска. */
   provider?: Provider;
 
   /**
@@ -189,24 +176,20 @@ function readResponseFormat(value: unknown): Config['responseFormat'] {
 /**
  * Собирает конфигурацию прогона.
  *
- * Три источника, и порядок между ними не случаен: конфиг проекта важнее
- * окружения (он описывает именно этот проект, а .env — машину), окружение
- * важнее встроенных значений, а `overrides` — флаги командной строки —
- * важнее всего. Раньше конфига не было вовсе, поэтому пустой `settings`
- * даёт ровно прежнее поведение, включая OpenAI по умолчанию.
+ * Имена моделей задаются только в настройках галактики. Один явно заданный
+ * вариант обслуживает оба класса задач. Для параметров прогона приоритет
+ * имеют флаги командной строки, затем конфиг и окружение.
  */
 export function loadConfig(overrides: ConfigOverrides = {}, settings: CoreSettings = {}): Config {
-  const fast =
-    pick(settings.models?.fast, env('LLM_MODEL_FAST') ?? env('OPENAI_MODEL')) ?? FALLBACK_MODEL;
-  const heavy = pick(settings.models?.heavy, env('LLM_MODEL_HEAVY')) ?? fast;
+  const fast = settings.models?.fast?.trim();
+  const heavy = settings.models?.heavy?.trim();
+  // Способ включения не должен менять отпечаток того же узлового анализа.
+  const { enabled, ...nodeOptions } = settings.nodeGraph ?? {};
+  const nodeGraph = overrides.nodeGraph ?? enabled ?? false;
 
   return {
     mode: 'full',
-    apiKey: env('OPEN_AI_API_KEY') ?? env('OPENAI_API_KEY') ?? '',
-    baseURL:
-      pick(settings.baseURL, env('OPEN_AI_BASE_URL') ?? env('OPENAI_BASE_URL')) ??
-      'https://api.openai.com/v1',
-    models: { fast, heavy },
+    models: { fast: fast || heavy || '', heavy: heavy || fast || '' },
 
     contextTokens: pick(settings.contextTokens, intEnv('COGNIDOC_CONTEXT_TOKENS', 0)),
     concurrency: pick(settings.concurrency, intEnv('COGNIDOC_CONCURRENCY', 4)),
@@ -239,7 +222,8 @@ export function loadConfig(overrides: ConfigOverrides = {}, settings: CoreSettin
     useCache: pick(settings.useCache, true),
     verbose: false,
     ...overrides,
-    ...(overrides.nodeGraph ? { nodeOptions: settings.nodeGraph ?? {} } : {}),
+    nodeGraph,
+    ...(nodeGraph ? { nodeOptions } : {}),
   };
 }
 

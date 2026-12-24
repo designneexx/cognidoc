@@ -61,6 +61,12 @@ function anchors(): string[] {
 }
 
 function resolvePackage(pkg: string): string | undefined {
+  // Единый npm-архив поставляет готовые грамматики рядом с CLI.
+  // Не подменяем их версиями из проекта пользователя.
+  if (typeof __dirname === 'string') {
+    const bundled = join(__dirname, 'native', pkg.split('/')[0]!, 'package.json');
+    if (existsSync(bundled)) return bundled;
+  }
   for (const anchor of anchors()) {
     try {
       return createRequire(anchor).resolve(pkg);

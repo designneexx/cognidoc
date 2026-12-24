@@ -99,8 +99,10 @@ export async function startServer(
   worldSettings: WorldSettings = {},
 ): Promise<void> {
   const app = await createApp(projectDir, settings, coreSettings, worldSettings);
-  const ready = () => log.info('Cognidoc слушает http://localhost:' + port);
-  if (worldSettings.world) app.listen(port, '127.0.0.1', ready);
+  const local = worldSettings.world || worldSettings.universe;
+  const ready = () =>
+    log.info('Cognidoc слушает http://' + (local ? '127.0.0.1' : 'localhost') + ':' + port);
+  if (local) app.listen(port, '127.0.0.1', ready);
   else app.listen(port, ready);
 }
 

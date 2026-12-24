@@ -29,8 +29,9 @@ afterEach(() => {
 });
 
 describe('валидация', () => {
-  it('разрешает ограничить исследование узлов, но запрещает включать его из конфига', async () => {
+  it('принимает явное включение узлового режима и проверяет его параметры', async () => {
     const nodeGraph = {
+      enabled: true,
       projectId: 'app',
       maxDepth: 0,
       maxIterations: 2,
@@ -43,7 +44,7 @@ describe('валидация', () => {
       'export default ' + JSON.stringify({ core: { nodeGraph } }),
     );
     expect((await loadProjectConfig({ start: dir })).settings.core?.nodeGraph).toEqual(nodeGraph);
-    for (const value of [{ enabled: true }, { maxDepth: -1 }, { projects: [{ projectId: '' }] }]) {
+    for (const value of [{ enabled: 'yes' }, { maxDepth: -1 }, { projects: [{ projectId: '' }] }]) {
       const invalid = withConfig(
         'cognidoc.config.mjs',
         'export default ' + JSON.stringify({ core: { nodeGraph: value } }),

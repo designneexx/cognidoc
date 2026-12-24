@@ -7,6 +7,7 @@ import { startServer } from '../server';
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
+  listen: vi.fn(),
   documentation: vi.fn(),
 }));
 vi.mock('express', () => ({
@@ -18,7 +19,7 @@ vi.mock('express', () => ({
       delete: vi.fn(),
       locals: {},
       use: vi.fn(),
-      listen: vi.fn(),
+      listen: mocks.listen,
     }),
     { json: vi.fn() },
   ),
@@ -80,6 +81,11 @@ async function fixture(explicitHasSource = false) {
   return { explicit, recorded, invoke };
 }
 describe('Source API root matches research', () => {
+  it('binds a galaxy to loopback when it joins a universe', async () => {
+    await startServer('.', 5729, {}, {}, { universe: 'rail', galaxyName: 'tickets' });
+    expect(mocks.listen).toHaveBeenCalledWith(5729, '127.0.0.1', expect.any(Function));
+  });
+
   it('uses documentation fallback for both the source header and entity contents', async () => {
     const { recorded, invoke } = await fixture();
     const docs = await invoke('/api/documentation');

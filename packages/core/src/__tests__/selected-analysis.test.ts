@@ -60,6 +60,22 @@ function client() {
 }
 
 describe('адресный полноценный анализ', () => {
+  it('соблюдает транспорт настроек при разборе исходника из Вики', async () => {
+    const { rootDir } = project({ 'entry.ts': 'export const entry = 1;' });
+    const complete = vi.fn().mockRejectedValue(new DOMException('stop', 'AbortError'));
+    const other = { complete: vi.fn() };
+    await expect(
+      analyseSelectedFiles({
+        rootDir,
+        paths: ['entry.ts'],
+        settings: { customLlm: { complete }, models: { fast: 'local' } },
+        provider: other,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(other.complete).not.toHaveBeenCalled();
+  });
+
   it('читает только выбранные файлы и контекст, сохраняет evidence и зависимости', async () => {
     const { rootDir } = project({
       'entry.ts': "import { lib } from './lib';\nexport const entry = lib;",

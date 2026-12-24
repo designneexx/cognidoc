@@ -45,15 +45,13 @@ const CLEAN = {
 };
 
 describe('значения по умолчанию', () => {
-  it('без настроек остаётся OpenAI и прежние модели', () => {
+  it('без настроек нет транспорта и модели', () => {
     const config = withEnv(CLEAN, () => loadConfig());
 
-    expect(config.baseURL).toBe('https://api.openai.com/v1');
-    // Имя модели — настройка под доступного провайдера, а не поведение:
-    // на слабой модели fallback меняется на другую. Проверяется, что модель
-    // задана и что тяжёлый тир по умолчанию совпадает с быстрым.
-    expect(config.models.fast.length).toBeGreaterThan(0);
-    expect(config.models.heavy).toBe(config.models.fast);
+    expect(config).not.toHaveProperty('baseURL');
+    expect(config).not.toHaveProperty('apiKey');
+    expect(config.provider).toBeUndefined();
+    expect(config.models).toEqual({ fast: '', heavy: '' });
     expect(config.concurrency).toBe(4);
     expect(config.useCache).toBe(true);
     expect(config.contextTokens).toBe(0);
@@ -63,13 +61,12 @@ describe('значения по умолчанию', () => {
 });
 
 describe('настройки из конфига', () => {
-  it('задают модели и адрес', () => {
+  it('задают модели', () => {
     const config = withEnv(CLEAN, () =>
-      loadConfig({}, { models: { fast: 'cfg-fast', heavy: 'cfg-heavy' }, baseURL: 'https://x/v1' }),
+      loadConfig({}, { models: { fast: 'cfg-fast', heavy: 'cfg-heavy' } }),
     );
 
     expect(config.models).toEqual({ fast: 'cfg-fast', heavy: 'cfg-heavy' });
-    expect(config.baseURL).toBe('https://x/v1');
   });
 
   it('важнее окружения', () => {
@@ -94,10 +91,27 @@ describe('настройки из конфига', () => {
     expect(config.models).toEqual({ fast: 'only-fast', heavy: 'only-fast' });
   });
 
-  it('окружение работает, когда конфига нет', () => {
-    const config = withEnv({ ...CLEAN, LLM_MODEL_FAST: 'env-fast' }, () => loadConfig({}, {}));
-
-    expect(config.models.fast).toBe('env-fast');
+  it('игнорирует ключи, модели и адреса из окружения даже без конфига', () => {
+    const env = {
+      ...CLEAN,
+      LLM_MODEL_FAST: 'env-fast',
+      LLM_MODEL_HEAVY: 'env-heavy',
+      OPENAI_MODEL: 'env-default',
+      OPEN_AI_BASE_URL: 'https://ignored.invalid',
+      OPENAI_BASE_URL: 'https://ignored.invalid',
+      OPENAI_API_KEY: 'test',
+      OPEN_AI_API_KEY: 'test',
+    };
+    withEnv(env, () => {
+      const config = loadConfig();
+      expect(config.models).toEqual({ fast: '', heavy: '' });
+      expect(config).not.toHaveProperty('apiKey');
+      expect(config).not.toHaveProperty('baseURL');
+      expect(loadConfig({}, { models: { heavy: 'local' } }).models).toEqual({
+        fast: 'local',
+        heavy: 'local',
+      });
+    });
   });
 
   it('useCache и tokenBudget берутся из конфига', () => {
@@ -137,13 +151,6 @@ describe('настройки из конфига', () => {
 });
 
 describe('пользовательский транспорт', () => {
-  it('не подменяет встроенный провайдер, пока не подключён', () => {
-    const config = withEnv(CLEAN, () => loadConfig({}, {}));
-
-    expect(config.provider).toBeUndefined();
-    expect(config.models.fast).not.toBe('');
-  });
-
   it('модель по роли по-прежнему берётся из тира', () => {
     const config = withEnv(CLEAN, () => loadConfig({}, { models: { fast: 'f', heavy: 'h' } }));
 

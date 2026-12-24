@@ -35,9 +35,13 @@ async function migrationFiles(): Promise<{ version: string; sql: string }[]> {
  * факт применения, а проверять схему по наличию колонок — хрупко.
  */
 export async function migrate(pool: pg.Pool): Promise<MigrationResult> {
+  const files = await migrationFiles();
   const client = await pool.connect();
 
   try {
+    await client.query('BEGIN');
+    // При одновременном первом запуске галактик блокируем и создание таблицы версий.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('cognidoc_migrations', 0))");
     await client.query(`
       CREATE TABLE IF NOT EXISTS cognidoc_migrations (
         version TEXT PRIMARY KEY,
@@ -50,27 +54,24 @@ export async function migrate(pool: pg.Pool): Promise<MigrationResult> {
     const applied: string[] = [];
     const skipped: string[] = [];
 
-    for (const migration of await migrationFiles()) {
+    for (const migration of files) {
       if (known.has(migration.version)) {
         skipped.push(migration.version);
         continue;
       }
 
-      await client.query('BEGIN');
-      try {
-        await client.query(migration.sql);
-        await client.query('INSERT INTO cognidoc_migrations (version) VALUES ($1)', [
-          migration.version,
-        ]);
-        await client.query('COMMIT');
-        applied.push(migration.version);
-      } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-      }
+      await client.query(migration.sql);
+      await client.query('INSERT INTO cognidoc_migrations (version) VALUES ($1)', [
+        migration.version,
+      ]);
+      applied.push(migration.version);
     }
 
+    await client.query('COMMIT');
     return { applied, skipped };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
   } finally {
     client.release();
   }

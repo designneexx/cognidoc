@@ -187,7 +187,12 @@ async function fixture(large = false, chains = false) {
     plan,
     signal: controller.signal,
     selected: plan.nodes.map((n) => n.id),
-    settings: { contextTokens: 32768, responseFormat: 'json' as const, customLlm: { complete } },
+    settings: {
+      models: { fast: 'local' },
+      contextTokens: 32768,
+      responseFormat: 'json' as const,
+      customLlm: { complete },
+    },
     progress: (e: DeepNodeEvent) => progress.push(e),
   };
   return {

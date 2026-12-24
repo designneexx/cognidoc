@@ -19,13 +19,6 @@ vi.mock('../system/io/logger', () => ({
   warn: vi.fn(),
 }));
 
-const send = vi.hoisted(() => vi.fn());
-vi.mock('openai', () => ({
-  default: class {
-    chat = { completions: { create: send } };
-  },
-}));
-
 const engineer: AuthorSpec<string, { description: string }> = {
   role: AuthorRole.Engineer,
   promptVersion: 'node.metrics.test',
@@ -37,7 +30,7 @@ const engineer: AuthorSpec<string, { description: string }> = {
 const config = () =>
   loadConfig(
     { nodeGraph: true, mode: 'full', tokenBudget: 0 },
-    { maxRetries: 3, contextTokens: 0, responseFormat: 'json' },
+    { models: { fast: 'fixture' }, maxRetries: 3, contextTokens: 0, responseFormat: 'json' },
   );
 const reply = (text: string) => ({ text, model: 'fixture', finishReason: 'stop' });
 
@@ -123,42 +116,40 @@ describe('метрики узловой генерации', () => {
     }
   });
 
-  it('учитывает повтор HTTP после отказа от JSON и повтор автора раздельно', async () => {
+  it('отличает повтор автора от новой работы и не додумывает HTTP-повторы внутри порта', async () => {
     const metrics = new NodeMetrics();
     const budget = new Budget(0, metrics);
-    const options = { ...config(), apiKey: 'fake' };
-    const completion = (content: string) => ({
-      choices: [{ message: { content }, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 7, completion_tokens: 3 },
+    const options = config();
+    const completion = (text: string) => ({
+      ...reply(text),
+      usage: { promptTokens: 7, completionTokens: 3 },
     });
-    send
-      .mockRejectedValueOnce(
-        Object.assign(new Error('response_format not supported'), { status: 400 }),
-      )
+    const complete = vi
+      .fn()
       .mockResolvedValueOnce(completion('{}'))
       .mockResolvedValueOnce(completion('{"description":"Узел"}'));
     await consult(
       {
         budget,
         config: options,
-        provider: createProvider(options, budget),
+        provider: createProvider(options, budget, { complete }),
         cache: new Cache(createInMemoryCache()),
         artifacts: new RunArtifacts(createInMemoryOutputSink()),
       },
       engineer,
       'address',
     );
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(complete).toHaveBeenCalledTimes(2);
     expect(metrics.snapshot()).toMatchObject({
-      requests: 3,
+      requests: 2,
       calls: 2,
       llmNodes: 1,
       totalTokens: 20,
       reportedTokens: 20,
       estimatedTokens: 0,
-      retries: 2,
+      retries: 1,
       authorRetries: 1,
-      transportRetries: 1,
+      transportRetries: 0,
     });
   });
 

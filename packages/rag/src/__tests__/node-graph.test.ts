@@ -27,6 +27,7 @@ import { createExplorer } from '../research/explore';
 import { buildCorpusMap } from '../retrieve/map';
 import { createWiki } from '../wiki';
 
+const coreSettings = { models: { fast: 'test' } };
 const roots: string[] = [];
 const config = loadRagConfig({ contextTokens: 32768, contextCharBudget: 60000 });
 const sources = {
@@ -94,7 +95,7 @@ function fixture(): RawDocumentation {
     project: 'billing',
     generatedAt: '2026-01-01T00:00:00.000Z',
     generation: {
-      ...inspectNodeGraphConfig({}, 'fast'),
+      ...inspectNodeGraphConfig(coreSettings, 'fast'),
       sourceFingerprint: 'fixture',
       fileFingerprints: Object.fromEntries(nodes.map((node) => [node.relPath, node.hash])),
       mode: 'fast',
@@ -162,7 +163,7 @@ async function prepare() {
       completeFull: vi.fn(),
       stream: vi.fn(),
     };
-    return createExplorer({ rootDir, settings: {}, store, initial })({
+    return createExplorer({ rootDir, settings: coreSettings, store, initial })({
       question,
       llm,
       config,
@@ -272,7 +273,7 @@ describe('документационный граф в Вики', () => {
     expect(section).toContain('Метод не совпал');
     const published = { content: JSON.stringify(initial), generation: 'ready' };
     const index = { documentation: async () => published } as unknown as DocIndex;
-    const wiki = await createWiki(rootDir, { index, research: store, coreSettings: {}, llm });
+    const wiki = await createWiki(rootDir, { index, research: store, coreSettings, llm });
     expect(await wiki.documentation()).toEqual(published);
     expect(await store.listFiles()).toEqual([]);
   });
@@ -322,7 +323,12 @@ describe('документационный граф в Вики', () => {
     const core = {
       complete: vi.fn().mockRejectedValue(new Error('Unexpected full-file analysis')),
     };
-    const result = await createExplorer({ initial, rootDir, store, settings: { llm: core } })({
+    const result = await createExplorer({
+      initial,
+      rootDir,
+      store,
+      settings: { ...coreSettings, llm: core },
+    })({
       question: 'Что делает buildPlan?',
       config,
       control: createResearchControl(),
@@ -394,7 +400,12 @@ describe('документационный граф в Вики', () => {
       complete: vi.fn().mockRejectedValue(new Error('Unexpected full-file analysis')),
     };
     const events: ChatEvent[] = [];
-    const result = await createExplorer({ initial, rootDir, store, settings: { llm: core } })({
+    const result = await createExplorer({
+      initial,
+      rootDir,
+      store,
+      settings: { ...coreSettings, llm: core },
+    })({
       question,
       config,
       control: createResearchControl(),

@@ -15,7 +15,7 @@ description: Разработка и диагностика генератора
 | Порядок фаз, различия `fast` / `full`       | [conductor.ts](src/system/orchestration/conductor.ts), модули [run](src/system/orchestration/run)                      |
 | Разбор нескольких выбранных файлов для Вики | [selected.ts](src/system/orchestration/selected.ts)                                                                    |
 | Параметры и выбор моделей для ролей         | [config.ts](src/config.ts)                                                                                             |
-| Транспорт, отмена и расход токенов          | [provider.ts](src/llm/provider.ts), [openaiProvider.ts](src/llm/openaiProvider.ts)                                     |
+| Транспорт, отмена и расход токенов          | [provider.ts](src/llm/provider.ts), [budget.ts](src/system/io/budget.ts)                                             |
 | Подготовка промпта и повторы автора         | [authors/types.ts](src/authors/types.ts), [inputBudget.ts](src/authors/inputBudget.ts)                                 |
 | JSON / XTXT и проверка формы                | [json.ts](src/system/io/json.ts), [xtxt.ts](src/system/io/xtxt.ts)                                                     |
 | Идентичность и публикация результата        | [generation.ts](src/system/orchestration/generation.ts), [publication.ts](src/system/orchestration/run/publication.ts) |
@@ -39,7 +39,10 @@ description: Разработка и диагностика генератора
 
 ## Узловая генерация
 
-После инвентаризации явный `--node-graph` направляет запуск в [pipeline.ts](src/system/nodeGraph/pipeline.ts).
+После инвентаризации флаг `--node-graph` или настройка `core.nodeGraph.enabled: true`
+направляет запуск в [pipeline.ts](src/system/nodeGraph/pipeline.ts). Остальные
+свойства `nodeGraph` сами по себе этот режим не включают. При одинаковых
+параметрах оба способа включения дают одинаковый отпечаток графа.
 В обоих режимах [отбор](src/system/nodeGraph/selection.ts) назначает роли до вызова
 Инженера. Самостоятельный запрос получают только `primary`. Проверяй
 [тестовые сценарии](src/system/nodeGraph/testCorpus.ts) отдельно от рабочих
@@ -125,7 +128,19 @@ description: Разработка и диагностика генератора
 
 ## Провайдер и контекст
 
-В [src/index.ts](src/index.ts) `settings.llm` и `settings.customLlm` объединяются с портами, заменяя соответствующие поля. Явный аргумент `provider` исключает эти настройки. В `createProvider` порядок выбора: внутренний `config.provider`, внешний `llm`, `customLlm`, встроенный OpenAI. В `dryRun` используется заглушка независимо от транспорта.
+В [src/index.ts](src/index.ts) явные `settings.llm` и `settings.customLlm` заменяют
+оба порта моделей и имеют приоритет над аргументом `provider`. Та же граница
+действует для [выборочного анализа](src/system/orchestration/selected.ts).
+Программный запуск без транспорта в настройках может передать `provider` или
+порты явно. У `llm` приоритет перед `customLlm`. При ошибке транспорт не меняется.
+
+Для `llm` и `customLlm` укажи модели в `core.models`. Если имя одно, оно используется
+в обоих классах задач. Провайдер `llm` получает роль и класс, поэтому выбор
+реальной модели в нём нужно согласовать с конфигом. У `customLlm` в запросе
+уже есть имя модели. Ядро не загружает ключи и адреса модели из окружения
+и не содержит собственного сетевого клиента. В `dryRun` используется заглушка.
+Проверь [отказ без конфигурации](src/__tests__/llmProvider.test.ts) и
+[приоритет явных настроек](src/__tests__/generation-modes.test.ts).
 
 При пользовательском транспорте entrypoint выставляет `useCache: false`: ключи стандартного файлового кэша не умеют надёжно различать функции провайдеров. Явный `ports.cache` подключается отдельно в [run/context.ts](src/system/orchestration/run/context.ts); проверяй его политику отдельно. Не возвращай переиспользование ответов без решения вопроса идентичности.
 
@@ -163,6 +178,6 @@ npm run build --workspace @cognidoc/core
 Живой быстрый прогон запускается корневым `npm run generate:jsdoc`. У него есть хуки сборки, индексации и запуска сервисов — учитывай их при выборе проверки. Актуальные команды заданы в [корневом package.json](../../package.json); пакетные `start` и `dry` не используй как универсальные команды запуска без проверки их путей.
 
 Для проверки установленного пакета собирай его с dev-зависимостями. В
-[сборку](esbuild.config.mjs) входят `marked` и `openai`, а нативные грамматики
+[сборку](esbuild.config.mjs) входит `marked`, а нативные грамматики
 Tree-sitter загружаются на машине потребителя. На Windows x64 с Node 18.20.8
 загрузка `tree-sitter@0.25.1` завершает процесс до запуска CLI.

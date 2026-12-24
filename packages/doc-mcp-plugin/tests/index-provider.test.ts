@@ -52,7 +52,7 @@ it('берёт корень запуска npm workspace, соблюдает я�
   expect(loadConfig().projectDir).toBe(resolve(process.cwd()));
 });
 
-it('читает ключ из .env корня даже при заданном адресе БД, сохраняя приоритет окружения', async () => {
+it('ключ в .env не включает внешнюю модель, окружение сохраняет приоритет адреса базы', async () => {
   vi.stubEnv('COGNIDOC_DATABASE_URL', 'postgres://localhost/selected');
   await writeFile(
     join(root, '.env'),
@@ -62,8 +62,8 @@ it('читает ключ из .env корня даже при заданном 
   expect(createDocIndex).toHaveBeenCalledWith(
     expect.objectContaining({
       databaseURL: 'postgres://localhost/selected',
-      searchMode: 'semantic',
-      embedding: expect.objectContaining({ apiKey: 'fixture' }),
+      searchMode: 'lexical',
+      embedding: { model: 'cognidoc-lexical-v1', dimensions: 0 },
     }),
   );
 });
@@ -92,7 +92,7 @@ it('загружает .env до фабрики .mts, берёт идентиф�
       projectId: root,
       topK: 19,
       searchMode: 'lexical',
-      embedding: expect.objectContaining({ apiKey: '' }),
+      embedding: { model: 'cognidoc-lexical-v1', dimensions: 0 },
     }),
   );
 });
@@ -117,9 +117,14 @@ it('передаёт живой rag.embedding и адрес из конфига 
   await expect(config.embedding.provider?.embed(['test'])).resolves.toEqual([[1, 0]]);
 });
 
-it('сохраняет диагностику semantic без ключа и провайдера', async () => {
+it('отклоняет явный semantic без провайдера даже при наличии ключа окружения', async () => {
   vi.stubEnv('COGNIDOC_DATABASE_URL', 'postgres://localhost/test');
-  await expect(createIndexProvider(root)).rejects.toThrow('нет ключа модели эмбеддингов');
+  vi.stubEnv('OPEN_AI_API_KEY', 'fixture');
+  await writeFile(
+    join(root, 'cognidoc.config.mjs'),
+    "export default { rag: { database: { searchMode: 'semantic' } } }",
+  );
+  await expect(createIndexProvider(root)).rejects.toThrow('rag.embedding');
   expect(createDocIndex).not.toHaveBeenCalled();
 });
 

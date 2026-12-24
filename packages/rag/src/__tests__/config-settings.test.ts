@@ -47,25 +47,56 @@ const CLEAN = {
 };
 
 describe('настройки RAG', () => {
-  it('без настроек остаются прежние значения', () => {
-    const config = withEnv(CLEAN, () => loadRagConfig());
-
-    expect(config.baseURL).toBe('https://api.openai.com/v1');
-    // Имя модели — настройка, а не поведение: его меняют под доступного
-    // провайдера (на слабой модели — на qwen). Проверяется, что маршрутизатор
-    // получил хоть какую-то модель, а не конкретное имя.
-    expect(config.routerModel.length).toBeGreaterThan(0);
+  it('не выбирает модель или API по окружению', () => {
+    const config = withEnv(
+      {
+        ...CLEAN,
+        OPEN_AI_API_KEY: 'not-used',
+        OPENAI_API_KEY: 'also-not-used',
+        OPEN_AI_BASE_URL: 'https://unconfigured.invalid',
+        OPENAI_BASE_URL: 'https://unconfigured.invalid',
+        RAG_BASE_URL: 'https://unconfigured.invalid',
+        RAG_ROUTER_MODEL: 'env-router',
+        RAG_HEAVY_MODEL: 'env-heavy',
+        RAG_ANSWER_MODEL: 'env-answer',
+        LLM_MODEL_FAST: 'env-fast',
+        LLM_MODEL_HEAVY: 'env-heavy',
+        OPENAI_MODEL: 'env-openai',
+      },
+      () => loadRagConfig(),
+    );
+    expect(config).not.toHaveProperty('baseURL');
+    expect(config).not.toHaveProperty('apiKey');
+    expect([config.routerModel, config.answerModel, config.heavyModel]).toEqual(['', '', '']);
     expect(config.maxPages).toBe(10);
     expect(config.maxRounds).toBe(2);
   });
 
   it('модели из конфига важнее окружения', () => {
     const config = withEnv({ ...CLEAN, RAG_ROUTER_MODEL: 'env-router' }, () =>
-      loadRagConfig({ models: { router: 'cfg-router', answer: 'cfg-answer' } }),
+      loadRagConfig({ models: { router: 'cfg-router', answer: 'cfg-answer', heavy: 'cfg-heavy' } }),
     );
 
     expect(config.routerModel).toBe('cfg-router');
     expect(config.answerModel).toBe('cfg-answer');
+  });
+
+  it('с одной явно заданной моделью все роли используют только её', () => {
+    const config = loadRagConfig({ models: { answer: 'local' } });
+    expect([config.routerModel, config.answerModel, config.heavyModel]).toEqual([
+      'local',
+      'local',
+      'local',
+    ]);
+  });
+
+  it('при нескольких моделях требует определить каждую роль', () => {
+    const provider = { complete: vi.fn() };
+    expect(() => loadRagConfig({ provider })).toThrow('rag.models');
+    expect(() => loadRagConfig({ provider, models: { answer: 'one', heavy: 'two' } })).toThrow(
+      'rag.models',
+    );
+    expect(provider.complete).not.toHaveBeenCalled();
   });
 
   it('пределы из конфига доезжают до конфигурации', () => {
@@ -80,14 +111,14 @@ describe('настройки RAG', () => {
 });
 
 describe('пользовательский транспорт диалога', () => {
-  it('заменяет OpenAI даже без ключа', async () => {
+  it('использует провайдер без ключа', async () => {
     const complete = vi.fn<(request: ChatRequest) => Promise<ChatResponse>>(async () => ({
       text: 'ответ провайдера',
       stop: 'stop' as const,
     }));
 
     const llm = withEnv({ ...CLEAN, OPEN_AI_API_KEY: undefined, OPENAI_API_KEY: undefined }, () =>
-      createLlm(loadRagConfig(), { complete }),
+      createLlm(loadRagConfig({ models: { answer: 'any' } }), { complete }),
     );
 
     await expect(
@@ -107,7 +138,7 @@ describe('пользовательский транспорт диалога', (
       stop: 'stop' as const,
     }));
 
-    const llm = createLlm(loadRagConfig(), { complete });
+    const llm = createLlm(loadRagConfig({ models: { answer: 'm' } }), { complete });
 
     await llm.complete({ model: 'm', json: true, maxTokens: 100, messages: [] });
 
@@ -119,7 +150,7 @@ describe('пользовательский транспорт диалога', (
       text: 'целиком',
       stop: 'length' as const,
     }));
-    const llm = createLlm(loadRagConfig(), { complete });
+    const llm = createLlm(loadRagConfig({ models: { answer: 'm' } }), { complete });
     const chunks: string[] = [];
 
     const result = await llm.stream({ model: 'm', messages: [] }, (text) => chunks.push(text));
@@ -136,7 +167,10 @@ describe('пользовательский транспорт диалога', (
       return { text: 'раздва', stop: 'stop' as const };
     });
 
-    const llm = createLlm(loadRagConfig(), { complete: vi.fn(), stream });
+    const llm = createLlm(loadRagConfig({ models: { answer: 'm' } }), {
+      complete: vi.fn(),
+      stream,
+    });
     const chunks: string[] = [];
 
     const result = await llm.stream({ model: 'm', messages: [] }, (text) => chunks.push(text));
@@ -146,10 +180,13 @@ describe('пользовательский транспорт диалога', (
     expect(stream).toHaveBeenCalledOnce();
   });
 
-  it('без провайдера и без ключа — прежняя понятная ошибка', () => {
-    withEnv({ ...CLEAN, OPEN_AI_API_KEY: undefined, OPENAI_API_KEY: undefined }, () => {
-      expect(() => createLlm(loadRagConfig())).toThrow('OPEN_AI_API_KEY');
-    });
+  it('без провайдера отвергает даже вручную подставленные ключ и URL', () => {
+    const config = {
+      ...loadRagConfig({ models: { answer: 'model' } }),
+      apiKey: 'unused',
+      baseURL: 'https://unused.invalid',
+    };
+    expect(() => createLlm(config)).toThrow('rag.provider');
   });
 });
 
@@ -182,19 +219,25 @@ describe('настройки базы и эмбеддингов', () => {
     expect(config).toMatchObject({ chunkSize: 256, chunkOverlap: 32, topK: 9, projectId: 'proj' });
   });
 
-  it('свой поставщик векторов снимает требование ключа OpenAI', () => {
+  it('свой поставщик векторов включает семантический режим', () => {
     const embedding = { model: 'local', dimensions: 8, embed: async () => [[0]] };
     const config = loadIndexStoreConfig('.', {}, { database: { url: databaseURL }, embedding });
 
+    expect(config?.searchMode).toBe('semantic');
     expect(config?.embedding.provider).toBe(embedding);
     expect(config?.embedding.dimensions).toBe(8);
     expect(config?.tableName).toBe(tableFor(8));
   });
 
-  it('без ключа и без своего поставщика — понятная ошибка', () => {
-    expect(() => loadIndexStoreConfig('.', {}, { database: { url: databaseURL } })).toThrow(
-      'OPEN_AI_API_KEY',
+  it('явный lexical отключает даже настроенный провайдер', () => {
+    const embedding = { model: 'local', dimensions: 8, embed: vi.fn() };
+    const config = loadIndexStoreConfig(
+      '.',
+      {},
+      { database: { url: databaseURL, searchMode: 'lexical' }, embedding },
     );
+    expect(config?.embedding.provider).toBeUndefined();
+    expect(config?.embedding.dimensions).toBe(0);
   });
 });
 

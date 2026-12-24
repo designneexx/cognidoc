@@ -54,7 +54,6 @@
   "devDependencies": {
     "@types/proper-lockfile": "^4.1.4",
     "marked": "^18.4.0",
-    "openai": "^7.4.0",
     "tsc-alias": "^1.9.1",
     "yalc": "^1.0.0-pre.53"
   }

@@ -6,7 +6,7 @@ const servers: Server[] = [];
 type RequestBody = Record<string, unknown>;
 type Handler = (body: RequestBody, request: IncomingMessage, response: ServerResponse) => void;
 
-async function fixture(handle: Handler, timeoutMs = 1000) {
+async function fixture(handle: Handler, timeoutMs = 1000, messages = false) {
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += String(chunk);
@@ -20,6 +20,7 @@ async function fixture(handle: Handler, timeoutMs = 1000) {
     baseURL: `http://127.0.0.1:${address.port}`,
     model: 'local-test',
     timeoutMs,
+    messages,
   });
 }
 
@@ -47,6 +48,44 @@ afterEach(async () => {
 });
 
 describe('локальный complete/stream транспорт', () => {
+  it('отклоняет внешний сервер, подмену хоста, пустую модель и лишние поля адреса', () => {
+    for (const baseURL of [
+      'https://example.org',
+      'http://127.0.0.1@other.test',
+      'http://localhost?key=x',
+    ])
+      expect(() => createLocalLlm({ baseURL, model: 'local' })).toThrow();
+    expect(() => createLocalLlm({ baseURL: 'http://127.0.0.1', model: ' ' })).toThrow();
+  });
+
+  it('сохраняет messages без склеивания и использует только заданную в конфиге модель', async () => {
+    const messages = [
+      { role: 'system' as const, content: 'Задача' },
+      { role: 'assistant' as const, content: 'Готово' },
+      { role: 'user' as const, content: 'Проверить' },
+    ];
+    const provider = await fixture(
+      (body, _req, response) => {
+        expect(body).toEqual({ model: 'local-test', messages });
+        completion(response, 'ok');
+      },
+      1000,
+      true,
+    );
+    await provider.rag.complete({ model: 'unexpected', messages });
+  });
+
+  it('не следует перенаправлениям шлюза', async () => {
+    let calls = 0;
+    const provider = await fixture((_body, _req, response) => {
+      calls++;
+      response.writeHead(307, { Location: '/other' });
+      response.end();
+    });
+    await expect(provider.rag.complete({ model: 'local-test', messages: [] })).rejects.toThrow();
+    expect(calls).toBe(1);
+  });
+
   it('передаёт core промпты, JSON, лимит и возвращает расход и причину остановки', async () => {
     const provider = await fixture((body, request, response) => {
       expect(request.method).toBe('POST');
@@ -82,7 +121,7 @@ describe('локальный complete/stream транспорт', () => {
     const provider = await fixture((body, request, response) => {
       expect(request.url).toBe('/complete');
       expect(body).toEqual({
-        model: 'chat-model',
+        model: 'local-test',
         systemPrompt: 'Первый\n\nВторой',
         userPrompt: 'USER:\nВопрос\n\nASSISTANT:\nОтвет\n\nUSER:\nУточнение',
       });

@@ -59,13 +59,15 @@ description: Разработка и диагностика «Спроси Ви�
 
 ## Настройки, транспорт и хранение
 
-`bin.ts` загружает проектный конфиг. Фактические параметры и приоритет полей над окружением определены в [config.ts](src/config.ts). `createWiki` выбирает `options.llm`, затем транспорт из `rag.provider` / `rag.customLlm`, затем встроенный OpenAI. Провайдеры RAG и авторов core настраиваются отдельно. При файловой публикации `analyse` использует провайдер core.
+[bin.ts](src/bin.ts) загружает окружение выбранной галактики до чтения `cognidoc.config.*`. При старте CLI передаёт один и тот же конфиг в Вики, Планировщик и адресный анализ. Путь из снимка документации не должен менять провайдера. Серверы вселенной и её галактик слушают IPv4-адрес `127.0.0.1`.
+
+[Настройки](src/config.ts) читают имена моделей только из `rag.models`. Задай одно имя для всех ролей или заполни `router`, `answer`, `heavy` при нескольких моделях. Для работы Вики укажи `rag.provider` или `rag.customLlm`. В программном API `createWiki` можно явно передать готовый `options.llm`. Для исследования через core настрой `core.llm` или `core.customLlm` и `core.models` отдельно. [Адаптер](src/llm.ts) проверяет имя вызываемой модели и окно до каждого запроса. При отказе провайдера не добавляй смену транспорта. Ключи, модели и адреса API из окружения внутри RAG не читаются. Поведение проверяют [config-settings.test.ts](src/__tests__/config-settings.test.ts) и [llm-output-limit.test.ts](src/__tests__/llm-output-limit.test.ts).
 
 Для окна 32K задай `contextTokens: 32768` в секции `rag` и отдельно в `core`, если его модель имеет такое же окно. Проверяй вход с историей, инструкциями, резервом ответа и запасом 10% через [context-window.ts](../contracts/src/context-window.ts) и [chat/stages/budget.ts](src/chat/stages/budget.ts). `contextCharBudget` ограничивает материал в символах.
 
 В Планировщике `RAG_PLAN_CHUNK_CHARS` задаёт размер фрагмента в символах. `RAG_PLAN_MAX_OUTPUT_TOKENS` ограничивает один ответ при составлении плана, по умолчанию 16 384 токена. Если сервер допускает до 4096 токенов вывода при окне 32K, задай `RAG_PLAN_MAX_OUTPUT_TOKENS=4096` и перезапусти RAG. `maxTokensOf` дополнительно учитывает оставшееся место после сообщений и бюджет вывода. При проверке используй [planner-window32k.test.ts](src/__tests__/planner-window32k.test.ts) и [node-graph.test.ts](src/__tests__/node-graph.test.ts) с настоящим исходником `plan.ts`.
 
-Эмбеддинги имеют отдельный провайдер. В `rag.database.searchMode: 'lexical'` поиск использует слова, идентификаторы и пути; эмбеддинги и pgvector не требуются, но PostgreSQL остаётся нужен. `semantic` использует векторный индекс. Для выбора режима проверяй [index-store/config.ts](src/index-store/config.ts), не привязывай инструкции к конкретному адресу или модели из текущего окружения.
+Без `rag.embedding` индекс по умолчанию лексический. Явный `semantic` требует `rag.embedding`. В `rag.database.searchMode: 'lexical'` поиск использует слова, идентификаторы и пути; эмбеддинги и pgvector не требуются, но PostgreSQL остаётся нужен. `semantic` использует векторный индекс. Для выбора режима проверяй [index-store/config.ts](src/index-store/config.ts), не привязывай инструкции к конкретному адресу или модели из текущего окружения.
 
 Сохраняй различия между двумя видами данных:
 
@@ -143,9 +145,8 @@ npm run tsc --workspace @cognidoc/rag -- --noEmit
 npm run build --workspace @cognidoc/rag
 ```
 
-В npm-пакет входит `dist` с миграциями. Собирай его с dev-зависимостями,
-включая `openai`, который esbuild встраивает в бандл. Для загрузки конфигов
-TypeScript во внешнем проекте сам `esbuild` нужен и после установки.
+В npm-пакет входит `dist` с миграциями. Для загрузки конфигов
+TypeScript во внешнем проекте `esbuild` нужен и после установки. Первая миграция нескольких галактик в одной базе сериализуется транзакционной блокировкой PostgreSQL.
 При проверке отмены запусти [research-control.test.ts](src/__tests__/research-control.test.ts)
 и [abort.test.ts](../contracts/src/__tests__/abort.test.ts).
 

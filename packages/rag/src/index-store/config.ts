@@ -3,18 +3,7 @@ import type { EmbeddingProvider, RagSettings } from '@cognidoc/contracts';
 import { resolve } from 'pathe';
 import { z } from 'zod';
 
-/**
- * Настройки индекса в PostgreSQL.
- *
- * В репозитории не было ни переменной подключения, ни соглашения по миграциям:
- * существовали только `COGNIDOC_*` для плагина, и здесь вводится та же
- * приставка — `COGNIDOC_DATABASE_URL`. Секреты (URL с паролем и ключ) в лог
- * не попадают: наружу отдаётся только описание ошибки.
- */
-
-/** Модель по умолчанию: дешевле большой и достаточна для поиска по описаниям. */
-const DEFAULT_EMBED_MODEL = 'text-embedding-3-small';
-const DEFAULT_EMBED_DIMENSIONS = 1536;
+const LEXICAL_IDENTITY = { model: 'cognidoc-lexical-v1', dimensions: 0 };
 const DEFAULT_CHUNK_SIZE = 512;
 const DEFAULT_CHUNK_OVERLAP = 64;
 const DEFAULT_TOP_K = 24;
@@ -32,22 +21,11 @@ const DEFAULT_CONNECTION_TIMEOUT_MS = 30_000;
 export type EmbeddingConfig = {
   model: string;
   dimensions: number;
-  /** Ключ OpenAI. Пуст, когда векторы считает свой провайдер. */
-  apiKey: string;
-  /** Адрес, совместимый с OpenAI. Не задан — SDK берёт свой. */
-  baseURL: string | undefined;
-  /**
-   * Свой поставщик векторов вместо OpenAI.
-   *
-   * Живёт здесь, а не в настройках индекса, потому что дальше не расходится:
-   * `createDocIndex` создаёт эмбеддинг ровно из этого поля, и второй путь
-   * подключения провайдера означал бы, что один из них разойдётся.
-   */
   provider?: EmbeddingProvider;
 };
 
 export type IndexStoreConfig = {
-  /** По умолчанию semantic; lexical не требует эмбеддингов и pgvector. */
+  /** Лексический режим без поставщика эмбеддингов не требует pgvector. */
   searchMode?: 'semantic' | 'lexical';
   projectId: string;
   databaseURL: string;
@@ -83,9 +61,7 @@ function read(value: string | undefined): string | undefined {
 
 /** Лексический индекс не выдаёт отсутствие векторов за модель эмбеддингов. */
 export function indexIdentity(config: IndexStoreConfig): { model: string; dimensions: number } {
-  return config.searchMode === 'lexical'
-    ? { model: 'cognidoc-lexical-v1', dimensions: 0 }
-    : config.embedding;
+  return config.searchMode === 'lexical' ? LEXICAL_IDENTITY : config.embedding;
 }
 
 function intOf(value: string | undefined, fallback: number, min = 1): number {
@@ -119,14 +95,10 @@ export function tableFor(dimensions: number): string {
   return `cognidoc_embeddings_${dimensions}`;
 }
 
-/**
- * Читает конфигурацию. `undefined` — база не настроена: вызывающий решает,
- * откатиться на лексический поиск или сказать об этом явно.
- *
- * Значения из конфига проекта (`settings.database`, `settings.embedding`)
- * важнее окружения: они описывают этот проект, а не машину. Ключ из конфига
- * не берётся вовсе — секреты остаются в `.env`.
- */
+/** Отсутствие базы выключает индекс. Векторный поиск требует явного провайдера. */
+export const embeddingRequired =
+  'Для семантического поиска задайте rag.embedding в cognidoc.config.* или выберите rag.database.searchMode = "lexical".';
+
 export function loadIndexStoreConfig(
   projectDir: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -136,40 +108,19 @@ export function loadIndexStoreConfig(
   const databaseURL = database.url ?? read(env['COGNIDOC_DATABASE_URL']);
   if (!databaseURL) return undefined;
 
-  const provider = settings.embedding;
-  const searchMode = database.searchMode ?? 'semantic';
-  const dimensions =
-    provider?.dimensions ?? intOf(env['COGNIDOC_EMBED_DIMENSIONS'], DEFAULT_EMBED_DIMENSIONS);
-  const apiKey = read(env['OPEN_AI_API_KEY']) ?? read(env['OPENAI_API_KEY']) ?? '';
-
-  /**
-   * Ключ здесь обязателен, и молчание было бы хуже отказа: без него sync
-   * падал бы на первом же фрагменте, уже записав часть поколения. Свой
-   * провайдер ключа не требует — он ходит от своего.
-   */
-  if (searchMode !== 'lexical' && !apiKey && !provider) {
-    throw new Error(
-      'Индекс в PostgreSQL настроен, но нет ключа модели эмбеддингов: задай OPEN_AI_API_KEY ' +
-        'или укажи своего поставщика в cognidoc.config.* (rag.embedding).',
-    );
-  }
+  const searchMode = database.searchMode ?? (settings.embedding ? 'semantic' : 'lexical');
+  const provider = searchMode === 'semantic' ? settings.embedding : undefined;
+  if (searchMode === 'semantic' && !provider) throw new Error(embeddingRequired);
+  const embedding = provider
+    ? { model: provider.model, dimensions: provider.dimensions, provider }
+    : { ...LEXICAL_IDENTITY };
 
   return {
     projectId: projectIdOf(projectDir, database.projectId ?? env['COGNIDOC_PROJECT_ID']),
     databaseURL,
     searchMode,
-    embedding: {
-      model: provider?.model ?? read(env['COGNIDOC_EMBED_MODEL']) ?? DEFAULT_EMBED_MODEL,
-      dimensions,
-      apiKey,
-      baseURL:
-        read(env['RAG_EMBED_BASE_URL']) ??
-        read(env['RAG_BASE_URL']) ??
-        read(env['OPEN_AI_BASE_URL']) ??
-        read(env['OPENAI_BASE_URL']),
-      ...(provider ? { provider } : {}),
-    },
-    tableName: tableFor(dimensions),
+    embedding,
+    tableName: tableFor(embedding.dimensions),
     chunkSize: database.chunkSize ?? intOf(env['COGNIDOC_CHUNK_SIZE'], DEFAULT_CHUNK_SIZE),
     chunkOverlap:
       database.chunkOverlap ?? intOf(env['COGNIDOC_CHUNK_OVERLAP'], DEFAULT_CHUNK_OVERLAP, 0),

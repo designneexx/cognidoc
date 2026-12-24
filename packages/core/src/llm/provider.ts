@@ -6,14 +6,11 @@ import { stubFromShape, type Shape } from '../system/io/json';
 import { step } from '../system/io/logger';
 import { serializeXtxt } from '../system/io/xtxt';
 import { assertFitsWindow, reserveFor } from './contextWindow';
-import { createOpenAiProvider } from './openaiProvider';
 
 /**
  * Единственная точка выхода наружу. Ни один SystemModel сюда не обращается —
  * граница AuthorModels / SystemModels проходит ровно по этому файлу.
- *
- * Прежняя реализация перенесена в openaiProvider. Этот файл теперь только
- * адаптирует старый интерфейс к новому порту LlmProvider.
+ * Конкретный транспорт предоставляет конфиг или вызывающая программа.
  */
 
 export type CompletionRequest = {
@@ -85,8 +82,11 @@ export function createProvider(
     };
   }
 
-  // Внешний провайдер через порт: он работает от своего ключа и не смотрит
-  // на конфиг, а core только ведёт учёт расхода.
+  if ((external || custom) && (!config.models.fast || !config.models.heavy)) {
+    throw new Error(
+      'Задайте имя модели в core.models.fast или core.models.heavy в cognidoc.config.*.',
+    );
+  }
   if (external) {
     return {
       async complete(request, authorRetry): Promise<CompletionResult> {
@@ -135,66 +135,9 @@ export function createProvider(
 
   if (custom) return createCustomProvider(config, budget, custom);
 
-  if (!config.apiKey) {
-    throw new Error(
-      'Не задан ключ. Пропишите OPEN_AI_API_KEY в .env или запустите с флагом --dry.',
-    );
-  }
-
-  // Адаптер OpenAI: внутренний провайдер для каждой модели.
-  const providers = new Map<string, ReturnType<typeof createOpenAiProvider>>();
-
-  function providerFor(role: AuthorRole): ReturnType<typeof createOpenAiProvider> {
-    const model = modelFor(config, role);
-    let provider = providers.get(model);
-    if (provider) return provider;
-
-    provider = createOpenAiProvider(
-      {
-        apiKey: config.apiKey,
-        baseURL: config.baseURL,
-        model,
-        contextTokens: config.contextTokens,
-        requestTimeoutMs: config.requestTimeoutMs,
-        maxRetries: config.maxRetries,
-      },
-      budget,
-    );
-    providers.set(model, provider);
-    return provider;
-  }
-
-  return {
-    async complete(request, authorRetry): Promise<CompletionResult> {
-      request = prepareRequest(request, config);
-      throwIfAborted(request.signal);
-      const provider = providerFor(request.role);
-      const wantsJson = wantsJsonResponse(request);
-
-      const response = await provider.complete(
-        {
-          signal: request.signal,
-          role: request.role,
-          tier: tierFor(request.role),
-          system: request.system,
-          user: request.user,
-          json: wantsJson,
-          maxTokens: request.maxTokens,
-          label: describe(request),
-        },
-        authorRetry,
-      );
-      rejectEmptyProse(request, response.text);
-
-      return {
-        text: response.text,
-        finishReason: response.finishReason,
-        model: response.model,
-        jsonModeRefused: response.jsonModeRefused,
-        usage: response.usage,
-      };
-    },
-  };
+  throw new Error(
+    'Укажите core.llm или core.customLlm и core.models в cognidoc.config.* либо запустите с --dry.',
+  );
 }
 
 /** Роль и то, над чем она работала: без этого сообщение не привязано ни к чему. */
@@ -207,7 +150,7 @@ function describe(request: CompletionRequest): string {
  *
  * Провайдер получает и сообщения, и готовый `text`: простому callback хватает
  * второго, а тому, кто различает системную установку и вопрос, нужен первый.
- * Модель и тир подставляет ядро — оно решает, кто отвечает, а не пользователь.
+ * Роль определяет класс задачи и одно из имён, заданных в core.models.
  */
 function createCustomProvider(
   config: Config,

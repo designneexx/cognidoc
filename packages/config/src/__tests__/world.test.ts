@@ -38,14 +38,22 @@ describe('конфигурация мировой вселенной', () => {
         galaxyDir: '.',
         rag: { database: { galaxyId: 'original' } },
         core: {
-          nodeGraph: { galaxyId: 'g', galaxies: [{ galaxyId: 'other', graph: 'graph.json' }] },
+          nodeGraph: {
+            enabled: true,
+            galaxyId: 'g',
+            galaxies: [{ galaxyId: 'other', graph: 'graph.json' }],
+          },
         },
       }),
     ).toEqual({
       projectDir: '.',
       rag: { database: { projectId: 'original' } },
       core: {
-        nodeGraph: { projectId: 'g', projects: [{ projectId: 'other', graph: 'graph.json' }] },
+        nodeGraph: {
+          enabled: true,
+          projectId: 'g',
+          projects: [{ projectId: 'other', graph: 'graph.json' }],
+        },
       },
     });
   });

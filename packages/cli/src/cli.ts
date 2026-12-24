@@ -4,6 +4,7 @@ import type { ProjectSettings } from '@cognidoc/contracts';
 import { type ConfigOverrides } from '@cognidoc/core';
 import { watch as watchFiles } from 'chokidar';
 import { Command, Option } from 'commander';
+import { config as loadEnv } from 'dotenv';
 import { type EditOptions } from './edit';
 
 export const REPRESENTATION_DIR = 'philosophy-represenation';
@@ -78,6 +79,8 @@ async function generateArgs(
   }
 
   const start = options.dir || targetDir || process.cwd();
+  // Конфиг читает process.env уже при импорте. Не подмешиваем .env чужого cwd.
+  loadEnv({ path: resolve(start, '.env'), quiet: true });
   const { settings } = await loadProjectConfig({
     ...(options.config ? { explicit: options.config } : {}),
     start,
@@ -114,11 +117,12 @@ function shouldIgnoreWatchPath(rootDir: string, path: string): boolean {
 
 async function watchProject(args: GenerateArgs, generate: Handlers['generate']): Promise<void> {
   const rootDir = resolve(args.targetDir);
+  const nodeGraph = args.overrides.nodeGraph ?? args.settings?.core?.nodeGraph?.enabled ?? false;
   const watcher = watchFiles(rootDir, {
     ignoreInitial: true,
     ignored: (path) =>
       shouldIgnoreWatchPath(rootDir, path) ||
-      (args.overrides.nodeGraph === true &&
+      (nodeGraph &&
         relative(rootDir, path)
           .split(sep)
           .some((part) => part === '.cognidoc' || part === '.token-optimizer')),
@@ -227,7 +231,8 @@ export function createProgram(handlers: Handlers): Command {
       'after',
       `
 Результат: ${REPRESENTATION_DIR}/documentation.json в корне разбираемого проекта.
-Окружение (.env): OPEN_AI_API_KEY, OPEN_AI_BASE_URL, LLM_MODEL_FAST, LLM_MODEL_HEAVY.
+Задайте core.llm или core.customLlm и core.models в cognidoc.config.*.
+Перед чтением конфига CLI загружает .env из выбранного каталога.
 `,
     );
   addGenerateOptions(program);

@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Генератор технической документации: команда авторских моделей над детерминированным разбором проекта",
   "scripts": {
+    "pack:standalone": "npm run build --workspace @cognidoc/contracts && npm run docs:build && node scripts/pack-standalone.mjs",
     "lint:check": "eslint packages \"packages/**/*.{ts,tsx}\"",
     "lint:write": "eslint packages \"packages/**/*.{ts,tsx}\" --fix",
     "format:write": "prettier --write packages \"packages/**/*.{ts,tsx,json,md}\"",
@@ -55,6 +56,7 @@
     "concurrently": "^9.1.2",
     "dotenv": "^17.4.2",
     "esbuild": "^0.25.0",
+    "esbuild-wasm": "0.25.12",
     "eslint": "^9.20.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-import": "^2.32.0",

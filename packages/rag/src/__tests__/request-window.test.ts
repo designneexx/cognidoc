@@ -1,89 +1,52 @@
 import type { CustomLlmRequest, CustomLlmResponse } from '@cognidoc/contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RagConfig } from '../config';
+import { loadRagConfig, type RagConfig } from '../config';
 import { ContextWindowExceededError } from '../context-window';
 import { createLlm } from '../llm';
 
-/**
- * Проверка окна стоит до отправки, на всех путях: встроенный OpenAI,
- * старый порт `ChatProvider` и единый пользовательский провайдер.
- *
- * Ошибка провайдера о переполнении приходит сырым текстом и не говорит,
- * какой параметр менять. Собственный отказ говорит и стоит дешевле.
- */
-
-const state = vi.hoisted(() => ({ requests: [] as Record<string, unknown>[] }));
-
-vi.mock('openai', () => ({
-  default: class {
-    chat = {
-      completions: {
-        create: async (request: Record<string, unknown>) => {
-          state.requests.push(request);
-
-          return {
-            choices: [{ message: { content: 'ответ' }, finish_reason: 'stop' }],
-          };
-        },
-      },
-    };
-  },
-}));
-
 function config(overrides: Partial<RagConfig> = {}): RagConfig {
   return {
-    apiKey: 'key',
-    baseURL: 'https://example.test/v1',
-    requestTimeoutMs: 1_000,
-    contextTokens: 1_000,
+    ...loadRagConfig({
+      models: { router: 'm', heavy: 'm', answer: 'answer' },
+      contextTokens: 1_000,
+    }),
     ...overrides,
-  } as RagConfig;
+  };
 }
 
 function message(content: string) {
   return [{ role: 'user' as const, content }];
 }
 
-describe('встроенный провайдер', () => {
+describe('окно явного провайдера Вики', () => {
+  const complete = vi.fn(async () => ({ text: 'ответ' }));
   beforeEach(() => {
-    state.requests.length = 0;
+    complete.mockClear();
   });
 
   it('не отправляет запрос сверх окна', async () => {
-    const llm = createLlm(config());
-
-    await expect(
-      llm.complete({ model: 'm', messages: message('м'.repeat(2_000)) }),
-    ).rejects.toThrow(ContextWindowExceededError);
-    expect(state.requests).toHaveLength(0);
-  });
-
-  it('отправляет запрос, который влезает', async () => {
-    const llm = createLlm(config());
-
-    await expect(llm.complete({ model: 'm', messages: message('м'.repeat(300)) })).resolves.toBe(
-      'ответ',
-    );
-    expect(state.requests).toHaveLength(1);
-  });
-
-  it('учитывает явный потолок ответа в резерве', async () => {
-    const llm = createLlm(config());
-
-    await expect(
-      llm.complete({ model: 'm', maxTokens: 800, messages: message('м'.repeat(700)) }),
-    ).rejects.toThrow(ContextWindowExceededError);
-    expect(state.requests).toHaveLength(0);
-  });
-});
-
-describe('пользовательский транспорт диалога', () => {
-  it('проверяет окно до вызова провайдера', async () => {
-    const complete = vi.fn(async () => ({ text: 'ответ', stop: 'stop' as const }));
     const llm = createLlm(config(), { complete });
 
     await expect(
       llm.complete({ model: 'm', messages: message('м'.repeat(2_000)) }),
+    ).rejects.toThrow(ContextWindowExceededError);
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('отправляет запрос, который влезает', async () => {
+    const llm = createLlm(config(), { complete });
+
+    await expect(llm.complete({ model: 'm', messages: message('м'.repeat(300)) })).resolves.toBe(
+      'ответ',
+    );
+    expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it('учитывает явный потолок ответа в резерве', async () => {
+    const llm = createLlm(config(), { complete });
+
+    await expect(
+      llm.complete({ model: 'm', maxTokens: 800, messages: message('м'.repeat(700)) }),
     ).rejects.toThrow(ContextWindowExceededError);
     expect(complete).not.toHaveBeenCalled();
   });

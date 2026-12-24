@@ -46,6 +46,7 @@
     "@cognidoc/rag": "^0.1.0",
     "chokidar": "^3.6.0",
     "commander": "^12.1.0",
+    "dotenv": "^17.4.2",
     "esbuild": "^0.24.2"
   }
 }

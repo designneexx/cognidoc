@@ -184,7 +184,7 @@ async function analyseSelection(
   options: SelectedFilesOptions & { provider?: Provider },
 ): Promise<SelectedAnalysisResult> {
   const { being, store, config, selected, identity } = await readSelection(options);
-  config.provider = options.provider;
+  if (!options.settings?.llm && !options.settings?.customLlm) config.provider = options.provider;
   const custom = Boolean(options.provider || options.settings?.llm || options.settings?.customLlm);
   const budget = new Budget(config.tokenBudget);
   const failures: string[] = [];

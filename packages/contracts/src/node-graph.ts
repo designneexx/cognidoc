@@ -1,5 +1,7 @@
-/** Настройки применяются лишь к явному запуску --node-graph. */
+/** Параметры режима --node-graph или enabled: true в конфигурации. */
 export type NodeGraphSettings = {
+  /** Включить узловую генерацию и без флага --node-graph. */
+  enabled?: boolean;
   projectId?: string;
   documentAll?: boolean;
   retainStructure?: boolean;

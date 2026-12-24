@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -32,13 +31,9 @@ export type ParsedArgs = {
   help: boolean;
   /** Сохраняет stdout вызывающей программы для её собственного результата. */
   logToStderr?: boolean;
-  /** Собственный провайдер; без него используется OpenAI. В режиме dry игнорируется. */
+  /** Явный провайдер программного запуска без транспорта в настройках. */
   provider?: Provider;
-  /**
-   * Настройки из `cognidoc.config.*`. Необязательны: без них конфигурация
-   * собирается из окружения, как прежде. Провайдер отсюда подключается тем же
-   * путём, что и `ports.llm`, — второго способа задать транспорт нет.
-   */
+  /** Настройки из `cognidoc.config.*`. Их транспорт имеет приоритет над портами. */
   settings?: CoreSettings;
   /**
    * Источник файлов вместо диска. Необязателен: без него проект читается
@@ -63,7 +58,8 @@ async function main(params: ParsedArgs): Promise<ConductorResult> {
   }
 
   const config = loadConfig(overrides, settings ?? {});
-  if (provider && !config.dryRun) {
+  const configured = settings?.llm || settings?.customLlm;
+  if (!configured && provider && !config.dryRun) {
     config.provider = provider;
     // Ключи кэша не различают провайдеров: старые ответы нельзя выдавать за новые.
     config.useCache = false;
@@ -73,24 +69,17 @@ async function main(params: ParsedArgs): Promise<ConductorResult> {
   output(logMessages.project(rootDir));
   if (config.dryRun) {
     output(logMessages.dryRun);
-  } else {
+  } else if (config.models.fast) {
     output(logMessages.models(config.models.fast, config.models.heavy));
   }
   if (config.tokenBudget > 0) output(logMessages.budget(config.tokenBudget));
 
   const started = Date.now();
-  /**
-   * Транспорт из конфига подключается портом, а не подменой `config.provider`:
-   * порт уже умеет и учёт бюджета, и пустой ответ как ошибку. Явный `provider`
-   * в аргументах важнее конфига — он пришёл от того, кто вызвал `run`.
-   */
-  const configuredLlm = provider ? undefined : settings?.llm;
-  const configuredCustom = provider ? undefined : settings?.customLlm;
   const runPorts: CorePorts = {
     ...ports,
     ...(files ? { files } : {}),
-    ...(configuredLlm ? { llm: configuredLlm } : {}),
-    ...(configuredCustom ? { customLlm: configuredCustom } : {}),
+    // Заменяем пару целиком, иначе ports.llm может перехватить запрос core.customLlm.
+    ...(configured ? { llm: settings.llm, customLlm: settings.customLlm } : {}),
   };
   if (!config.dryRun && (runPorts.llm || runPorts.customLlm)) {
     // Кэш не различает провайдеров: чужой ответ нельзя выдать за свой.

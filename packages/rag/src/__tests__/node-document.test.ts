@@ -91,6 +91,7 @@ describe.skipIf(!connectionString)('HTTP-исследование узла с Po
       targetDir: root,
       help: false,
       overrides: { nodeGraph: true, dryRun: true, mode: 'fast' },
+      settings: { models: { fast: 'test' } },
       ports: { output },
     });
     const doc = parseDocumentation(output.documentation!.content);
@@ -114,6 +115,7 @@ describe.skipIf(!connectionString)('HTTP-исследование узла с Po
         contextTokens: 32768,
         maxRetries: 3,
         responseFormat: 'json',
+        models: { fast: 'test' },
         customLlm: { complete, nodeResearchKey: 'test.v1' },
       }),
     );
@@ -440,6 +442,7 @@ describe.skipIf(!connectionString)('HTTP-исследование узла с Po
         contextTokens: 32768,
         maxRetries: 3,
         responseFormat: 'json',
+        models: { fast: 'test' },
         customLlm: { complete, nodeResearchKey },
       });
       const events: NodeEvent[] = [];

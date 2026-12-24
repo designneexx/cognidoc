@@ -63,6 +63,7 @@ export const coreSettingsSchema = z
         z
           .object({
             projectId: z.string().trim().min(1).optional(),
+            enabled: z.boolean().optional(),
             documentAll: z.boolean().optional(),
             retainStructure: z.boolean().optional(),
             maxDepth: nonNegativeInt.optional(),

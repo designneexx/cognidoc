@@ -75,7 +75,6 @@ export function inspectNodeGraphConfig(
 
 function analysisIdentity(config: Config) {
   const executionOptions = new Set([
-    'apiKey',
     'provider',
     'mode',
     ...(config.nodeGraph ? ['tokenBudget'] : []),

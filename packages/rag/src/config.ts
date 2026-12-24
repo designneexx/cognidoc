@@ -1,22 +1,7 @@
 import { contextInputTokens, type RagSettings } from '@cognidoc/contracts';
-import dotenv from 'dotenv';
-import { join } from 'pathe';
 import { CHARS_PER_TOKEN } from './retrieve/budget';
-import { findProjectRoot } from './root';
-
-/**
- * Конфигурация читает те же переменные, что и @cognidoc/core: ключ и эндпоинт
- * у них общие, и второй .env означал бы, что один из двух рано или поздно
- * отстанет, а расхождение проявится отказом в рантайме.
- *
- * Путь к .env считается от корня проекта, а не от cwd: иначе запуск через
- * workspace-скрипт ищет его внутри пакета и не находит.
- */
-dotenv.config({ path: join(findProjectRoot(), '.env'), quiet: true });
 
 export type RagConfig = {
-  apiKey: string;
-  baseURL: string;
   /** Модель-маршрутизатор: выбирает страницы по оглавлению. Задача простая. */
   routerModel: string;
   /** Модель-ответчик: читает выбранные страницы целиком. */
@@ -119,17 +104,6 @@ function pick<T>(value: T | undefined, fallback: T): T {
 }
 
 /**
- * Модель по умолчанию согласована с базовым путём по умолчанию.
- *
- * Это не вкусовщина, а жёсткая связка: у proxyapi на каждого поставщика свой
- * путь, и `/openai/v1` отвечает «Model not supported» на любой идентификатор
- * вида `vendor/model`, а `/openrouter/v1` — наоборот. Меняя модель на чужую
- * для текущего пути, обязательно меняйте и RAG_BASE_URL, иначе получите отказ
- * на каждом вопросе.
- */
-const FALLBACK_MODEL = 'gpt-6-luna';
-
-/**
  * Сколько знаков влезает в окно модели.
  *
  * Четверть окна оставлена ответу: без запаса модель упирается в предел
@@ -174,9 +148,17 @@ export function contextCharsOf(config: RagConfig): number {
 }
 
 export function loadRagConfig(settings: RagSettings = {}): RagConfig {
-  const fast = env('LLM_MODEL_FAST') ?? env('OPENAI_MODEL') ?? FALLBACK_MODEL;
-  const heavy = env('LLM_MODEL_HEAVY') ?? fast;
-  const models = settings.models ?? {};
+  // Для нескольких разных моделей назначение каждой роли должно быть явным.
+  const { router, answer, heavy } = settings.models ?? {};
+  const names = new Set([router?.trim(), answer?.trim(), heavy?.trim()].filter(Boolean));
+  const common = names.size === 1 ? [...names][0]! : '';
+  const routerModel = router?.trim() ?? common;
+  const answerModel = answer?.trim() ?? common;
+  const heavyModel = heavy?.trim() ?? common;
+  if ((settings.provider || settings.customLlm) && !(routerModel && answerModel && heavyModel))
+    throw new Error(
+      'Для провайдера Вики укажите rag.models в cognidoc.config.*. Задайте одну модель для всех ролей или заполните router, answer, heavy.',
+    );
   /**
    * Пока бюджет не нужен: по умолчанию окно не ограничивает материал, и
    * сильная модель получает файлы целиком. Ограничение — явное решение:
@@ -185,17 +167,9 @@ export function loadRagConfig(settings: RagSettings = {}): RagConfig {
   const contextTokens = pick(settings.contextTokens, intEnv('RAG_CONTEXT_TOKENS', 0));
 
   return {
-    apiKey: env('OPEN_AI_API_KEY') ?? env('OPENAI_API_KEY') ?? '',
-    // RAG_BASE_URL отделяет Вики от генерации: у них может быть разный
-    // поставщик, и тогда общий OPEN_AI_BASE_URL ведёт один из двух не туда.
-    baseURL:
-      pick(
-        settings.baseURL,
-        env('RAG_BASE_URL') ?? env('OPEN_AI_BASE_URL') ?? env('OPENAI_BASE_URL'),
-      ) ?? 'https://api.openai.com/v1',
-    routerModel: models.router ?? env('RAG_ROUTER_MODEL') ?? fast,
-    answerModel: models.answer ?? env('RAG_ANSWER_MODEL') ?? heavy,
-    heavyModel: models.heavy ?? env('RAG_HEAVY_MODEL') ?? heavy,
+    routerModel,
+    answerModel,
+    heavyModel,
 
     maxPages: pick(settings.maxPages, intEnv('RAG_MAX_PAGES', 10)),
     contextTokens,

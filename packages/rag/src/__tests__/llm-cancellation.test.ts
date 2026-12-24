@@ -7,7 +7,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('отмена транспорта Вики', () => {
   it.each(['complete', 'stream'] as const)(
-    'SDK %s отменяет HTTP и не повторяет отменённый запрос',
+    'Провайдер %s отменяет HTTP и не повторяет отменённый запрос',
     async (method) => {
       let transportSignal: AbortSignal | undefined;
       const transport = vi.fn(
@@ -21,10 +21,13 @@ describe('отмена транспорта Вики', () => {
       );
       vi.stubGlobal('fetch', transport);
       const controller = new AbortController();
-      const llm = createLlm({
-        ...loadRagConfig(),
-        apiKey: 'test-key',
-        baseURL: 'http://provider.invalid/v1',
+      const complete = async (request: ChatRequest) => {
+        const response = await fetch('http://provider.invalid/', { signal: request.signal });
+        return { text: await response.text() };
+      };
+      const llm = createLlm(loadRagConfig({ models: { answer: 'test' } }), {
+        complete,
+        stream: complete,
       });
       const params = { model: 'test', messages: [], signal: controller.signal };
       const result = method === 'stream' ? llm.stream(params, () => {}) : llm.complete(params);
@@ -40,7 +43,7 @@ describe('отмена транспорта Вики', () => {
     const complete = vi.fn<(request: ChatRequest) => Promise<{ text: string }>>(
       () => new Promise(() => {}),
     );
-    const llm = createLlm(loadRagConfig(), { complete });
+    const llm = createLlm(loadRagConfig({ models: { answer: 'test' } }), { complete });
     const result = llm.complete({ model: 'test', messages: [], signal: controller.signal });
     expect(complete.mock.calls[0]?.[0].signal).toBe(controller.signal);
     controller.abort();
@@ -54,7 +57,7 @@ describe('отмена транспорта Вики', () => {
   it('передаёт сигнал единому CustomLlmProvider', async () => {
     const controller = new AbortController();
     const complete = vi.fn(async () => ({ text: 'answer' }));
-    const llm = createLlm(loadRagConfig(), undefined, { complete });
+    const llm = createLlm(loadRagConfig({ models: { answer: 'test' } }), undefined, { complete });
     await expect(
       llm.complete({ model: 'test', messages: [], signal: controller.signal }),
     ).resolves.toBe('answer');

@@ -103,7 +103,7 @@ export type WikiOptions = {
   index?: DocIndex;
   /**
    * Настройки из `cognidoc.config.*`: модели, транспорт диалога, база
-   * и поставщик векторов. Пусто — работает окружение, как прежде.
+   * и поставщик векторов. Только явно настроенные транспорты.
    */
   settings?: RagSettings;
   /** Настройки адресного анализа, включая провайдер из явно выбранного конфига. */
@@ -279,6 +279,9 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
   const settings: RagSettings = options.settings ?? {};
   const resolved = options.config ?? loadRagConfig(settings);
   const llm: Llm = options.llm ?? createLlm(resolved, settings.provider, settings.customLlm);
+  // Снимок может ссылаться на другой каталог. Его корень не выбирает провайдера.
+  const coreSettings =
+    options.coreSettings ?? (await loadProjectConfig({ start: projectDir })).settings.core ?? {};
   const index = await openIndex(projectDir, options.index, settings);
   const semanticFor = semanticOf(index);
   const initial = await index.documentation();
@@ -295,10 +298,6 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
       throw new Error(
         'Корень опубликованной документации не соответствует корню участника вселенной',
       );
-    const coreSettings =
-      options.coreSettings ??
-      (await loadProjectConfig({ start: snapshot.rootDir })).settings.core ??
-      {};
     return createExplorer({
       rootDir: snapshot.rootDir,
       store: research,

@@ -11,10 +11,10 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('../index-store/store', () => ({
   createPool: mocks.pool,
-  createEmbedding: mocks.embedding,
   ensureVectorExtension: mocks.extension,
   ensureVectorTable: mocks.table,
 }));
+vi.mock('../index-store/embeddingProvider', () => ({ providedEmbedding: mocks.embedding }));
 vi.mock('../index-store/migrate', () => ({ migrate: mocks.migrate }));
 
 function database() {
@@ -94,6 +94,11 @@ describe('индекс без сервиса эмбеддингов', () => {
       {},
       { database: { url: 'postgres://local/test', projectId: 'isolated', searchMode: 'lexical' } },
     )!;
+
+  it('не строит семантический индекс без явного провайдера даже через программный API', () => {
+    expect(() => createDocIndex({ ...config(), searchMode: 'semantic' })).toThrow('rag.embedding');
+    expect(mocks.pool).not.toHaveBeenCalled();
+  });
 
   it('готовит обычную схему, публикует документацию и ищет слова/имена/пути без векторов', async () => {
     const index = createDocIndex(config());

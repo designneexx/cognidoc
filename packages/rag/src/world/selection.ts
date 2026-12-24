@@ -182,7 +182,7 @@ export async function selectGalaxies(options: {
   const cards = catalog(members, graph, result);
   const hints = constraints(request.task, cards);
   let selected: Division | undefined;
-  if (settings.provider || settings.customLlm || config.apiKey) {
+  if (settings.provider || settings.customLlm) {
     try {
       const budget = Math.floor(Math.min(24000, contextCharsOf(config)) / 3);
       const task =

@@ -2,14 +2,14 @@ import type { PublicationProgress } from '@cognidoc/contracts';
 import type { BaseEmbedding } from 'llamaindex';
 import type pg from 'pg';
 import type { CorpusPage } from '../corpus/types';
-import type { IndexStoreConfig } from './config';
+import { embeddingRequired, type IndexStoreConfig } from './config';
 import { activeRevision, readActiveDocumentation, type StoredDocumentation } from './documentation';
 import { providedEmbedding } from './embeddingProvider';
 import { createLexicalSearcher } from './lexical';
 import { info } from './log';
 import { migrate } from './migrate';
 import { createPageSearcher, storeFor, type PageSearcher } from './retriever';
-import { createEmbedding, createPool, ensureVectorExtension, ensureVectorTable } from './store';
+import { createPool, ensureVectorExtension, ensureVectorTable } from './store';
 import { activeState, adapterStore, syncIndex, type SyncResult, type SyncDeps } from './sync';
 
 /**
@@ -99,15 +99,12 @@ export type DocIndexOptions = {
 };
 
 export function createDocIndex(config: IndexStoreConfig, options: DocIndexOptions = {}): DocIndex {
-  const pool = createPool(config);
-  // Свой поставщик из конфига важнее OpenAI по умолчанию, а готовый адаптер
-  // из тестов важнее обоих: он подставлен вызывающим явно.
   const embedding =
     config.searchMode === 'lexical'
       ? undefined
-      : (options.embedding ??
-        providedEmbedding(config.embedding.provider) ??
-        createEmbedding(config));
+      : (options.embedding ?? providedEmbedding(config.embedding.provider));
+  if (config.searchMode !== 'lexical' && !embedding) throw new Error(embeddingRequired);
+  const pool = createPool(config);
   const searcher = embedding
     ? createPageSearcher({ pool, config, embedding })
     : createLexicalSearcher(pool, config);
