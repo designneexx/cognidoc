@@ -87,8 +87,28 @@ describe('strict on-demand publication', () => {
     Object.assign(doc.generation, { nodeGraph: true, dryRun: true });
     const sync = vi.fn();
     const index = { sync } as unknown as DocIndex;
-    await syncPreparedDocumentation(index, JSON.stringify(doc), '.', { force: true });
+    await expect(
+      syncPreparedDocumentation(index, JSON.stringify(doc), '.', { force: true }),
+    ).resolves.toBeNull();
     expect(sync).not.toHaveBeenCalled();
+  });
+
+  it('не сообщает об актуальности базы, если пробный граф не публиковался', async () => {
+    const input = document(true);
+    const doc = JSON.parse(input.content);
+    Object.assign(doc.generation, { nodeGraph: true, dryRun: true });
+    const index = { prepare: vi.fn(), sync: vi.fn() } as unknown as DocIndex;
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      await createRagOutputSink('.', index).writeDocumentation({
+        ...input,
+        content: JSON.stringify(doc),
+      });
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining('индексация пропущена'));
+      expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining('база уже актуальна'));
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('не подменяет поколение другого режима даже при совпадении всех остальных метаданных', async () => {

@@ -6,6 +6,7 @@ import { createRagSearchProvider } from './ragSearchProvider';
 export type RagPortsResult = {
   ports: CorePorts;
   index: DocIndex;
+  readonly publicationFailed: boolean;
 };
 
 /**
@@ -23,6 +24,7 @@ export async function createRagPorts(
   projectDir: string,
   settings: RagSettings = {},
 ): Promise<RagPortsResult | undefined> {
+  let index: DocIndex | undefined;
   try {
     const storeConfig = loadIndexStoreConfig(projectDir, process.env, settings);
     if (!storeConfig) {
@@ -32,18 +34,44 @@ export async function createRagPorts(
       return undefined;
     }
 
-    const index = createDocIndex(storeConfig);
+    index = createDocIndex(storeConfig);
     await index.prepare();
 
+    const output = createRagOutputSink(projectDir, index);
+    // Запись файла может завершиться успешно и при сбое публикации в БД.
+    let publicationFailed = false;
     const ports: CorePorts = {
-      output: createRagOutputSink(projectDir, index),
+      output: {
+        ...output,
+        writeDocumentation(doc, progress) {
+          return output.writeDocumentation(doc, (event) => {
+            if (event.stage === 'failed') publicationFailed = true;
+            progress?.(event);
+          });
+        },
+      },
       search: createRagSearchProvider(index),
     };
 
-    return { ports, index };
+    return {
+      ports,
+      index,
+      get publicationFailed() {
+        return publicationFailed;
+      },
+    };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     process.stderr.write(`[ports] не удалось создать RAG-порты: ${reason}\n`);
+    // При отказе подготовки индекс не будет передан генератору для закрытия.
+    if (index) {
+      try {
+        await index.close();
+      } catch (closeError) {
+        const detail = closeError instanceof Error ? closeError.message : String(closeError);
+        process.stderr.write(`[ports] не удалось закрыть пул генератора: ${detail}\n`);
+      }
+    }
     return undefined;
   }
 }

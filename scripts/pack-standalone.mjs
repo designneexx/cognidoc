@@ -28,7 +28,7 @@ const copy = (from, to) => cpSync(from, join(temporary, to), { recursive: true }
 const write = (path, data) => writeFileSync(join(temporary, path), data);
 const manifest = {
   name: 'cognidoc',
-  version: json('package.json').version + '-local.3',
+  version: json('package.json').version + '-local.5',
   description: 'Cognidoc. Генератор, Вики, Планировщик, MCP и интерфейс Мировой вселенной',
   engines: { node: '>=19.9.0' },
   private: true,
@@ -58,7 +58,7 @@ async function assemble() {
   const result = await build({
     entryPoints: {
       gen: 'packages/cli/src/index.ts',
-      rag: 'packages/rag/src/bin.ts',
+      rag: 'integrations/standalone/rag.mjs',
       mcp: 'packages/doc-mcp-plugin/src/bin.ts',
       config: 'integrations/standalone/index.ts',
       serve: 'integrations/standalone/start.mjs',
@@ -72,6 +72,7 @@ async function assemble() {
     outExtension: { '.js': '.cjs' },
     metafile: true,
     ...cjsInterop,
+    define: { ...cjsInterop.define, __COGNIDOC_STANDALONE__: 'true' },
     plugins: [
       {
         name: 'runtime',
@@ -113,6 +114,7 @@ async function assemble() {
   }
   copy('packages/web-docs/dist', 'dist');
   copy('packages/web-docs/bin/cognidoc-web.mjs', 'bin/cognidoc-web.mjs');
+  copy('packages/web-docs/bin/web-server.mjs', 'bin/web-server.mjs');
   copy('packages/rag/src/index-store/migrations', 'bin/migrations');
   copy('integrations/standalone/index.d.ts', 'index.d.ts');
   write(
@@ -184,6 +186,9 @@ async function assemble() {
   }
   if (process.platform === 'win32' && process.arch === 'x64') {
     execFileSync(process.execPath, ['scripts/check-standalone.mjs', temporary], {
+      stdio: 'inherit',
+    });
+    execFileSync(process.execPath, ['scripts/check-standalone-serve.mjs', temporary], {
       stdio: 'inherit',
     });
   }

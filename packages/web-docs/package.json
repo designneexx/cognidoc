@@ -9,6 +9,7 @@
   },
   "files": [
     "bin/cognidoc-web.mjs",
+    "bin/web-server.mjs",
     "dist"
   ],
   "scripts": {

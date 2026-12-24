@@ -30,7 +30,8 @@ function defaultDir(): string {
   return fromEnv && fromEnv.length > 0 ? fromEnv : findProjectRoot();
 }
 
-function describeSync(result: SyncResult | undefined): string {
+function describeSync(result: SyncResult | undefined | null): string {
+  if (result === null) return 'пробный граф не публикуется';
   if (!result) return 'база актуальна: артефакт и модель не менялись';
   if (result.documentationOnly) return `в поколение ${result.generation} дописана документация`;
 

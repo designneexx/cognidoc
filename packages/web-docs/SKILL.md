@@ -128,9 +128,9 @@ npm run build --workspace @cognidoc/web-docs
 Для сборки на Node 18.20.8 используй Vite 6. После сборки `@cognidoc/contracts`
 в корне монорепозитория выполни `npm pack --workspace @cognidoc/web-docs`.
 Сценарий `prepack` проверяет типы и собирает интерфейс. В архив входят
-`dist` и [локальный HTTP-сервер](bin/cognidoc-web.mjs), клиентские библиотеки
+`dist`, [команда запуска](bin/cognidoc-web.mjs) и [общий HTTP-сервер](bin/web-server.mjs). Клиентские библиотеки
 уже включены в бандл. Для проверки после сборки запусти
-`node --test packages/web-docs/test/serve.mjs`.
+`node --test packages/web-docs/test/serve.mjs`. Общий HTTP-сервер использует и фоновая команда `cognidoc-serve` из автономного пакета.
 
 В каталоге стороннего проекта установи архив и задай порты явно.
 

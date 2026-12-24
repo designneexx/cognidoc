@@ -81,6 +81,7 @@ async function publish(
       retainFull: !strict,
       progress,
     });
+    if (result === null) return;
     const state = result ? `опубликовано поколение ${result.generation}` : 'база уже актуальна';
     process.stderr.write(`[output] документация в базе: ${state}\n`);
   } catch (error) {
@@ -95,12 +96,12 @@ async function publish(
     const reason = error instanceof Error ? error.message : String(error);
     process.stderr.write(
       `[output] документация НЕ опубликована в базе: ${reason}\n` +
-        `[output] артефакт на диске; повторить публикацию: npm run docs:index\n`,
+        `[output] Артефакт на диске. В каталоге галактики выполните npx --no-install cognidoc-rag index --dir .\n`,
     );
   }
 }
 
-/** Повторная быстрая подготовка тех же исходников не лишает Вики полного корпуса. */
+/** null — пробный граф, undefined — сверка подтвердила актуальность индекса. */
 export async function syncPreparedDocumentation(
   index: DocIndex,
   content: string,
@@ -110,7 +111,7 @@ export async function syncPreparedDocumentation(
     force = false,
     progress,
   }: { retainFull?: boolean; force?: boolean; progress?: PublicationProgress } = {},
-): Promise<SyncResult | undefined> {
+): Promise<SyncResult | undefined | null> {
   progress?.({
     stage: 'prepare',
     done: 0,
@@ -120,7 +121,7 @@ export async function syncPreparedDocumentation(
   const incoming = parseDocumentation(content).generation;
   if (incoming?.nodeGraph && incoming.dryRun) {
     process.stderr.write('[output] пробный граф сохранён только на диске, индексация пропущена\n');
-    return;
+    return null;
   }
   if (
     retainFull &&
