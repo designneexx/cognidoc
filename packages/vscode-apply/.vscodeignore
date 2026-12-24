@@ -1,0 +1,7 @@
+src/**
+dist/*.map
+dist/extension.js
+dist/*.vsix
+tsconfig.json
+SKILL.md
+esbuild.config.mjs

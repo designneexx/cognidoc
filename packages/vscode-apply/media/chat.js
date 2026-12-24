@@ -4,7 +4,8 @@
   const post = (type, args = {}) => api.postMessage({ type, ...args });
   const input = el('input');
   const list = el('messages');
-  const drafts = { wiki: '', plan: '' };
+  const drafts = new Map();
+  const keyOf = (s) => s.mode + '/' + (s.active || '');
   let state = { mode: 'wiki', busy: false };
   const node = (tag, text, cls) => {
     const result = document.createElement(tag);
@@ -49,12 +50,12 @@
         'p',
         plan
           ? 'Опишите задачу. Сравните версии файлов и подтвердите правки. Затем выберите проверки.'
-          : 'Задайте вопрос об открытом проекте. Вики найдёт нужные файлы и объяснит связи.',
+          : 'Задайте вопрос об открытой галактике. Вики найдёт нужные файлы и объяснит связи.',
       ),
     );
     for (const prompt of plan
       ? ['Добавь тесты для ', 'Исправь ошибку в ']
-      : ['Как устроен запуск проекта?', 'Какие модули зависят от ']) {
+      : ['Как устроен запуск галактики?', 'Какие модули зависят от ']) {
       const btn = node('button', prompt.trimEnd() + (prompt.endsWith(' ') ? '…' : ''));
       btn.onclick = () => {
         input.value = prompt;
@@ -67,9 +68,9 @@
   }
 
   function enable() {
-    el('send').disabled = state.busy || !!state.blocked || !input.value.trim();
+    el('send').disabled = state.busy || state.remote || !!state.blocked || !input.value.trim();
     el('disk').disabled = state.busy || !input.value.trim();
-    drafts[state.mode] = input.value;
+    drafts.set(keyOf(state), input.value);
   }
 
   const duration = (ms) => {
@@ -138,23 +139,67 @@
   }
 
   function render(next) {
-    const switched = state.mode !== next.mode || state.folder !== next.folder;
+    const switched =
+      state.mode !== next.mode || state.folder !== next.folder || state.active !== next.active;
+    if (
+      switched &&
+      state.active === undefined &&
+      next.busy &&
+      next.mode === state.mode &&
+      next.active
+    )
+      drafts.set(keyOf(next), input.value);
     const stick = switched || list.scrollTop + list.clientHeight >= list.scrollHeight - 55;
     if (state.revision !== next.revision) {
-      drafts.wiki = drafts.plan = '';
+      drafts.clear();
       input.value = el('feedback').value = '';
       el('context').hidden = true;
     }
     if (state.feedback !== next.feedback || switched) el('context').hidden = true;
     state = next;
     const plan = state.mode === 'plan';
-    if (switched) input.value = drafts[state.mode];
+    if (switched) input.value = drafts.get(keyOf(state)) ?? state.draft ?? '';
+    el('history').hidden = !state.synced;
+    const chats = el('chats');
+    const choices = [new Option('Новый диалог', '')];
+    for (const c of state.chats || []) {
+      const prefix =
+        (c.pinned ? '★ ' : '') +
+        (c.live ? '● ' : '') +
+        (c.mode === 'askShort' ? 'Кратко · ' : c.mode === 'reasoning' ? 'Рассуждения · ' : '');
+      choices.push(new Option(prefix + c.title, c.id));
+    }
+    const optionKey = JSON.stringify(choices.map((c) => [c.text, c.value]));
+    if (chats.dataset.key !== optionKey) {
+      chats.dataset.key = optionKey;
+      chats.replaceChildren(...choices);
+    }
+    chats.value = state.active || '';
+    chats.disabled = state.busy;
+    el('pin').textContent = state.pinned ? '★' : '☆';
+    el('pin').title = state.pinned ? 'Открепить чат' : 'Закрепить чат';
+    el('pin').setAttribute('aria-label', el('pin').title);
+    el('pin').disabled = el('delete').disabled = !state.active || state.busy || state.remote;
+    const scope = el('scope');
+    scope.hidden = !state.galaxy;
+    if (state.galaxy) {
+      const name = state.scope === 'all' ? state.galaxy : state.scope.galaxyName;
+      scope.replaceChildren(
+        new Option('Вся вселенная', 'all'),
+        new Option('Галактика · ' + name, 'local'),
+      );
+      scope.value = state.scope === 'all' ? 'all' : 'local';
+      scope.disabled = state.busy || !!state.active;
+    }
+    const remote = state.remote && !state.busy;
+    el('sync').textContent = state.syncIssue || (remote ? 'Ответ поступает из другого окна…' : '');
+    el('sync').hidden = !el('sync').textContent;
     for (const id of ['wiki', 'plan'])
       el(id).setAttribute('aria-pressed', String(id === state.mode));
     for (const id of ['wiki', 'plan', 'new', 'check', 'docs', 'folder', 'apply', 'repair'])
       el(id).disabled = state.busy;
     el('folder').disabled = state.busy || !state.multi;
-    el('folder').textContent = (state.folder || 'Выбрать проект') + (state.multi ? ' ▾' : '');
+    el('folder').textContent = (state.folder || 'Выбрать галактику') + (state.multi ? ' ▾' : '');
     el('check').hidden = !plan;
     el('notice').hidden = !state.stale;
     el('blocked').hidden = !state.blocked || state.busy;
@@ -189,14 +234,14 @@
     el('apply').disabled = state.busy || !state.apply;
     el('reject').disabled = state.busy || !state.proposalId;
     el('repair').hidden = !state.feedback || !el('context').hidden;
-    el('feedback').disabled = input.disabled = state.busy;
-    input.placeholder = plan ? 'Опишите задачу или уточните план' : 'Задайте вопрос о проекте';
+    el('feedback').disabled = input.disabled = state.busy || state.remote;
+    input.placeholder = plan ? 'Опишите задачу или уточните план' : 'Задайте вопрос о галактике';
     enable();
     const content = document.createDocumentFragment();
     running = undefined;
     if (!state.entries.length) content.append(welcome(plan));
     for (const entry of state.entries) {
-      if (!entry.content && !entry.progress) continue;
+      if (!entry.content && !entry.progress && !entry.trace?.length) continue;
       const block = node('article', '', entry.role);
       if (entry.role === 'assistant') {
         block.append(node('div', plan ? 'Планировщик' : 'Спроси Вики', 'byline'));
@@ -205,6 +250,12 @@
           block.append(trace(entry.progress));
           if (entry.content && ['error', 'stopped'].includes(entry.progress.outcome))
             block.append(node('strong', 'Незавершённый черновик'));
+        }
+        if (entry.trace?.length) {
+          const details = node('details', '', 'trace');
+          details.append(node('summary', 'Ход работы · ' + entry.trace.length));
+          for (const note of entry.trace) details.append(node('div', note, 'stage'));
+          block.append(details);
         }
         markdown(block, entry.content);
       } else block.textContent = entry.content;
@@ -216,6 +267,11 @@
     if (stick) list.scrollTop = list.scrollHeight;
   }
 
+  el('chats').onchange = () =>
+    el('chats').value ? post('open', { id: el('chats').value }) : post('clear');
+  el('scope').onchange = () => post('scope', { value: el('scope').value });
+  for (const action of ['pin', 'delete'])
+    el(action).onclick = () => post(action, { id: state.active });
   for (const mode of ['wiki', 'plan']) el(mode).onclick = () => post('mode', { mode });
   for (const type of ['folder', 'check', 'docs', 'stop']) el(type).onclick = () => post(type);
   for (const type of ['apply', 'reject'])
@@ -252,7 +308,7 @@
     }
   };
   function submit(disk) {
-    if (state.busy || !input.value.trim() || (state.blocked && !disk)) return;
+    if (state.busy || state.remote || !input.value.trim() || (state.blocked && !disk)) return;
     el('disk').disabled = el('send').disabled = true;
     post('send', {
       disk,
@@ -267,7 +323,8 @@
   };
   window.addEventListener('message', ({ data }) => {
     if (data.type === 'sent') {
-      drafts[data.mode] = '';
+      drafts.delete(data.mode + '/');
+      drafts.delete(keyOf(state));
       if (data.mode === state.mode) {
         input.value = '';
         el('context').hidden = true;

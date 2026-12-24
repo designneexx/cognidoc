@@ -5,8 +5,10 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { workspaceRootId, type PlanTarget } from '@cognidoc/apply';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as vscode from 'vscode';
+import type { Row, SharedChat } from '../chatSync';
 import { ChatView } from '../chatView';
 import { checksFor, diagnostic, runCheck } from '../checks';
 import { PlanClient } from '../planClient';
@@ -72,8 +74,18 @@ let state: {
   apply: boolean;
   stale: boolean;
   files: string[];
+  active?: string;
+  chats: { id: string; title: string; pinned: boolean; live: boolean }[];
+  remote: boolean;
+  galaxy?: string;
 };
+let world = false;
+let chatScope = 'scope-id';
+let change: Row | undefined;
+let proposed: unknown[] = [];
 let publication: string;
+let target: PlanTarget | undefined;
+let requestedPlan: URL | undefined;
 let version: string;
 let wrongRoot: boolean;
 let incomplete: boolean;
@@ -89,6 +101,12 @@ beforeEach(async () => {
   vi.clearAllMocks();
   root = mkdtempSync(join(tmpdir(), 'cognidoc-chat-'));
   publication = 'initial';
+  target = undefined;
+  world = false;
+  chatScope = 'scope-id';
+  change = undefined;
+  proposed = [];
+  requestedPlan = undefined;
   version = '1';
   wrongRoot = false;
   incomplete = false;
@@ -117,11 +135,16 @@ beforeEach(async () => {
   const builds = new Map<string, unknown>();
   server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
-    if (req.url === '/api/documentation?published=1') {
+    if (req.url?.startsWith('/api/documentation?published=1&rootId=')) {
       const generated = existsSync(join(root, 'published.txt'));
       const snapshot = generated ? readFileSync(join(root, 'published.txt'), 'utf8') : publication;
       res.setHeader('X-Source-Root', encodeURIComponent(wrongRoot ? join(root, 'another') : root));
       res.setHeader('X-Cognidoc-Plan-Context', '1');
+      if (world) {
+        res.setHeader('X-Cognidoc-Chats', '1');
+        res.setHeader('X-Cognidoc-World', '1');
+      }
+      if (target) res.setHeader('X-Cognidoc-Target', encodeURIComponent(JSON.stringify(target)));
       res.setHeader('etag', generated ? hash(snapshot) : version);
       res.end(
         JSON.stringify({
@@ -133,12 +156,44 @@ beforeEach(async () => {
           },
         }),
       );
+    } else if (req.url === '/api/health') {
+      res.end(JSON.stringify({ chatScope, world: true }));
+    } else if (req.url?.startsWith('/api/chats')) {
+      const url = new URL(req.url, address);
+      if (
+        url.searchParams.get('chatScope') !== chatScope ||
+        url.searchParams.get('rootId') !== target?.rootId
+      ) {
+        res.statusCode = 412;
+        res.end();
+        return;
+      }
+      if (req.method === 'GET') {
+        const cursor = change?.revision ?? 0;
+        res.end(
+          JSON.stringify({
+            cursor,
+            items: change && cursor > Number(url.searchParams.get('after')) ? [change] : [],
+          }),
+        );
+      } else {
+        let body = '';
+        for await (const part of req) body += part;
+        const { chat, revision } = body
+          ? JSON.parse(body)
+          : { revision: Number(url.searchParams.get('revision')), chat: null };
+        if (revision !== (change?.revision ?? 0)) res.statusCode = 409;
+        else change = { id: url.pathname.split('/').at(-1)!, revision: revision + 1, chat };
+        res.end(JSON.stringify(change));
+      }
     } else if (req.url === '/api/reload') {
       reloaded++;
       res.end(JSON.stringify({ pages: 5 }));
-    } else if (req.url?.startsWith('/build/'))
-      res.end(JSON.stringify(builds.get(req.url.slice(7))));
-    else if (req.url === '/api/builds') res.end('{"plans":[]}');
+    } else if (req.url?.startsWith('/build/')) {
+      requestedPlan = new URL(req.url, address);
+      res.end(JSON.stringify(builds.get(requestedPlan.pathname.slice(7))));
+    } else if (req.url?.startsWith('/api/builds'))
+      res.end(JSON.stringify({ plans: proposed, world, target }));
     else {
       let data = '';
       req.setEncoding('utf8');
@@ -177,18 +232,61 @@ beforeEach(async () => {
         const after = before === 'initial' ? 'wrong' : 'fixed';
         const plan = {
           version: 1,
+          target,
           summary: 'Изменить цену',
           steps: [],
           baseFiles: [{ path: file, sha256: hash(before) }],
           operations: [{ op: 'write', path: file, content: after }],
         };
         builds.set(id, plan);
+        if (world && target) {
+          const other = {
+            ...target,
+            galaxyName: 'склад',
+            rootId: '9'.repeat(64),
+            projectId: 'db2',
+          };
+          const entry = (dest: PlanTarget) => ({
+            id: dest === target ? id : randomUUID(),
+            target: dest,
+            url:
+              address +
+              '/build/' +
+              id +
+              '?' +
+              new URLSearchParams({
+                galaxyName: dest.galaxyName,
+                projectId: dest.projectId,
+                rootId: dest.rootId,
+              }),
+            summary: 'Изменить цену',
+            operations: 1,
+            plan: {
+              ...plan,
+              target: dest,
+              diffs: [{ path: dest === target ? file : 'other.js', before, after }],
+            },
+          });
+          proposed = [entry(other), entry(target)];
+          res.write(
+            'data: ' +
+              JSON.stringify({
+                type: 'galaxy-plan',
+                galaxyName: other.galaxyName,
+                ...entry(other),
+              }) +
+              '\n\n',
+          );
+          res.end('data: ' + JSON.stringify({ type: 'done', plans: proposed }));
+          return;
+        }
         res.end(
           'data: ' +
             JSON.stringify({
               type: 'done',
               id,
               url: 'https://invalid.invalid/',
+              target,
               plan: { ...plan, diffs: [{ path: file, before, after }] },
             }) +
             '\n\n',
@@ -257,6 +355,41 @@ afterEach(async () => {
 });
 
 describe('Cognidoc в боковой панели', () => {
+  it('сохраняет привязку участника в задаче, ссылке и JSON при применении', async () => {
+    const rootId = await workspaceRootId(root);
+    target = { universe: 'shop', galaxyName: 'касса', projectId: 'db', rootId };
+    await send({ type: 'mode', mode: 'plan' });
+    await send({ type: 'send', text: 'Цена' });
+    expect(posts[0]?.target).toEqual(target);
+    expect(state.apply).toBe(true);
+    await send({ type: 'apply', id: state.proposalId });
+    expect(requestedPlan?.origin).toBe(address);
+    expect(Object.fromEntries(requestedPlan!.searchParams)).toEqual({
+      galaxyName: 'касса',
+      projectId: 'db',
+      rootId,
+    });
+    expect(contents()).toBe('wrong');
+  });
+
+  it('останавливается при смене участника на том же порту до скачивания плана', async () => {
+    target = {
+      universe: 'shop',
+      galaxyName: 'касса',
+      projectId: 'db',
+      rootId: await workspaceRootId(root),
+    };
+    await send({ type: 'mode', mode: 'plan' });
+    await send({ type: 'send', text: 'Цена' });
+    const id = state.proposalId;
+    expect(id).toBeTruthy();
+    target = { ...target, projectId: 'another' };
+    await send({ type: 'apply', id });
+    expect(error()).toContain('изменил');
+    expect(requestedPlan).toBeUndefined();
+    expect(contents()).toBe('initial');
+  });
+
   it('явно блокирует запрос до сохранения, затем разрешает повтор без автоматической отправки', async () => {
     await send({ type: 'mode', mode: 'plan' });
     const dirty = { uri: { scheme: 'file', fsPath: join(root, file) }, isDirty: true };
@@ -444,7 +577,7 @@ describe('Cognidoc в боковой панели', () => {
     expect(state.stale).toBe(true);
   });
 
-  it('не отправляет запросы в чужой проект или из недоверенной папки', async () => {
+  it('не отправляет запросы в чужую галактику или из недоверенной папки', async () => {
     wrongRoot = true;
     await send({ type: 'send', text: 'Вопрос' });
     expect(error()).toContain('не совпадает');
@@ -517,4 +650,134 @@ describe('Cognidoc в боковой панели', () => {
     expect(result.log).toContain('ready');
     expect(diagnostic('a'.repeat(8000) + ' PASSWORD=private')).toHaveLength(6000);
   }, 8000);
+});
+describe('Синхронизация редактора с RAG', () => {
+  beforeEach(async () => {
+    target = {
+      universe: 'shop',
+      galaxyName: 'касса',
+      projectId: 'db',
+      rootId: await workspaceRootId(root),
+    };
+    world = true;
+  });
+  const conversation = (): SharedChat => ({
+    id: 'shared',
+    title: 'Оплата',
+    pinned: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    draft: '',
+    mode: 'ask',
+    world: { scope: 'all' },
+    messages: [
+      { role: 'user', content: 'Какая цена?' },
+      { role: 'assistant', content: '120', sources: ['касса:price.js'] },
+    ],
+  });
+  it('показывает историю из браузера, продолжает её, синхронизирует закрепление и удаление', async () => {
+    change = { id: 'shared', revision: 4, chat: conversation() };
+    await send({ type: 'ready' });
+    expect(state.galaxy).toBe('касса');
+    expect(state.chats[0]?.title).toBe('Оплата');
+    await send({ type: 'open', id: 'shared' });
+    expect(state.entries[1]?.content).toContain('касса:price.js');
+    await send({ type: 'send', text: 'Почему?' });
+    expect(posts[0]).toMatchObject({
+      scope: 'all',
+      history: [
+        { role: 'user', content: 'Какая цена?' },
+        { role: 'assistant', content: expect.stringContaining('120') },
+      ],
+    });
+    expect(change.chat?.messages).toHaveLength(4);
+    expect(change.chat?.messages[3]).toMatchObject({
+      role: 'assistant',
+      content: 'Итог',
+      sources: ['price.js'],
+      streaming: false,
+    });
+    await send({ type: 'pin', id: 'shared' });
+    expect(change.chat?.pinned).toBe(true);
+    await send({ type: 'delete', id: 'shared' });
+    expect(change.chat).toBeNull();
+    expect(state.active).toBeUndefined();
+  });
+
+  it('сбрасывает список и активный разговор при смене истории на прежнем порту', async () => {
+    change = { id: 'shared', revision: 4, chat: conversation() };
+    await send({ type: 'ready' });
+    await send({ type: 'open', id: 'shared' });
+    expect(state.active).toBe('shared');
+    chatScope = 'other-scope';
+    await send({ type: 'ready' });
+    expect(state.active).toBeUndefined();
+    expect(state.entries).toHaveLength(0);
+    expect(posts).toHaveLength(0);
+  });
+
+  it('показывает поток соседнего окна, не допускает конкурирующую отправку и потерю изменений', async () => {
+    change = { id: 'shared', revision: 1, chat: conversation() };
+    change.chat!.messages[1]!.streaming = true;
+    await send({ type: 'ready' });
+    await send({ type: 'open', id: 'shared' });
+    expect(state.remote).toBe(true);
+    await send({ type: 'send', text: 'Рано' });
+    expect(posts).toHaveLength(0);
+    change = { id: 'shared', revision: 2, chat: conversation() };
+    await send({ type: 'ready' });
+    expect(state.remote).toBe(false);
+    change = { id: 'shared', revision: 3, chat: null };
+    await send({ type: 'send', text: 'Поздно' });
+    expect(posts).toHaveLength(0);
+    expect(error()).toContain('Чат уже изменён');
+    await send({ type: 'ready' });
+    expect(state.active).toBeUndefined();
+  });
+
+  it('публикует черновик плана в ходе работы и закрывает поток при остановке', async () => {
+    holdPlan = true;
+    await send({ type: 'ready' });
+    await send({ type: 'mode', mode: 'plan' });
+    const request = send({ type: 'send', text: 'Исправить цену' });
+    try {
+      await vi.waitFor(() => expect(change?.chat?.messages.at(-1)?.content).toContain('Черновик'), {
+        timeout: 4000,
+      });
+      expect(change?.chat?.messages.at(-1)).toMatchObject({
+        streaming: true,
+        process: { working: true },
+      });
+    } finally {
+      await send({ type: 'stop' });
+      await request;
+    }
+    expect(change?.chat?.messages.at(-1)).toMatchObject({
+      streaming: false,
+      process: { working: false },
+      error: 'Остановлено.',
+    });
+  });
+
+  it('сохраняет оба плана, открывает и применяет только локальный и передаёт все цели при уточнении', async () => {
+    await send({ type: 'ready' });
+    await send({ type: 'mode', mode: 'plan' });
+    await send({ type: 'send', text: 'Исправить цену везде' });
+    expect(posts[0]).toMatchObject({ scope: 'all' });
+    expect(posts[0]?.targetGalaxy).toBeUndefined();
+    expect(change?.chat?.messages.at(-1)?.plans).toHaveLength(2);
+    expect(state.files).toEqual(['price.js']);
+    expect(state.entries.at(-1)?.content).toContain('склад');
+    const id = state.active;
+    await send({ type: 'clear' });
+    await send({ type: 'open', id });
+    expect(state.files).toEqual(['price.js']);
+    await send({ type: 'send', text: 'Добавить скидку' });
+    expect(posts[1]?.targets).toHaveLength(2);
+    expect(state.apply).toBe(true);
+    editor.window.showQuickPick.mockResolvedValueOnce(undefined);
+    await send({ type: 'apply', id: state.proposalId });
+    expect(requestedPlan?.searchParams.get('galaxyName')).toBe('касса');
+    expect(contents()).toBe('wrong');
+  });
 });

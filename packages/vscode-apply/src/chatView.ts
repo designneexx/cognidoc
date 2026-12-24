@@ -1,7 +1,18 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { basename, relative } from 'node:path';
+import { assertSameTarget, workspaceRootId } from '@cognidoc/apply';
 import * as vscode from 'vscode';
+import { localProposal, targetsOf, textOf } from './chatPayload';
+import {
+  chatMode,
+  live,
+  HistoryChanged,
+  RemoteHistory,
+  type Row,
+  type Mode,
+  type Scope,
+} from './chatSync';
 import {
   checksFor,
   checkSummary,
@@ -15,8 +26,12 @@ import { startProgress, type PlanProgress } from './planProgress';
 import { PlanProvider, type Review } from './planProvider';
 import { RagClient, type Proposal, type Turn } from './ragClient';
 
-type Mode = 'wiki' | 'plan';
-type Entry = { role: Turn['role'] | 'info' | 'error'; content: string; progress?: PlanProgress };
+type Entry = {
+  role: Turn['role'] | 'info' | 'error';
+  content: string;
+  trace?: string[];
+  progress?: PlanProgress;
+};
 type Session = {
   wiki: Entry[];
   plan: Entry[];
@@ -124,7 +139,124 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
     return folders?.length === 1 ? folders[0]?.uri.fsPath : undefined;
   }
 
+  private synced?: RemoteHistory;
+  private active: Partial<Record<Mode, Row>> = {};
+  private lastSync?: AbortController;
+  private timer?: ReturnType<typeof setInterval>;
+  private syncIssue = '';
+  private scope: Scope = 'all';
+
+  private clearHistory() {
+    this.lastSync?.abort();
+    this.synced = undefined;
+    this.active = {};
+    this.syncIssue = '';
+    this.scope = 'all';
+  }
+
+  private select(mode: Mode, row?: Row) {
+    const chat = row?.chat;
+    const entries: Entry[] =
+      chat?.messages.map((turn) => ({
+        role: turn.role,
+        content: textOf(turn),
+        trace: Array.isArray(turn.process?.lines)
+          ? turn.process.lines.flatMap((line) =>
+              typeof line?.note === 'string' ? [line.note] : [],
+            )
+          : undefined,
+      })) ?? [];
+    const last = chat?.messages.at(-1);
+    if (last?.streaming && !live(chat))
+      entries.push({ role: 'info', content: 'Ответ прервался. Можно продолжить разговор.' });
+    this.active[mode] = chat ? row : undefined;
+    this.session[mode] = entries;
+    if (mode === 'wiki')
+      this.session.history = entries
+        .filter((e): e is Turn => e.role === 'user' || e.role === 'assistant')
+        .slice(-10);
+    else {
+      this.session.goal = chat?.messages.find((m) => m.role === 'user')?.content;
+      this.session.previous = last?.role === 'assistant' ? textOf(last) : undefined;
+      this.session.proposal = undefined;
+      this.session.warning = this.session.blocked = this.session.feedback = undefined;
+      this.snapshots.clear();
+      if (last && this.synced)
+        this.session.proposal = localProposal(last, this.synced.binding, this.synced.origin);
+    }
+  }
+
+  private async connect(client: RagClient, signal: AbortSignal) {
+    const binding = await client.identify(signal);
+    signal.throwIfAborted();
+    if (this.synced) {
+      assertSameTarget(this.synced.binding.target, binding.target);
+      if (
+        !binding.chats ||
+        binding.world !== this.synced.binding.world ||
+        this.synced.origin !== client.origin
+      )
+        throw new Error('Сменился сервер истории. Выберите папку повторно.');
+    }
+    if (!binding.chats) return;
+    if (this.synced) return this.synced;
+    const scopeId = await client.chatScope(signal);
+    signal.throwIfAborted();
+    const rootId = await workspaceRootId(client.root);
+    signal.throwIfAborted();
+    return (this.synced = new RemoteHistory(client.origin, binding, scopeId, rootId));
+  }
+
+  private async sync() {
+    if (
+      !this.root ||
+      !this.view ||
+      this.view.visible === false ||
+      this.current ||
+      this.plans.busy ||
+      this.lastSync
+    )
+      return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    this.lastSync = controller;
+    try {
+      // Область проверяет сам /api/chats. Не парсим заново документацию при каждом опросе.
+      const history = this.synced?.scopeId
+        ? this.synced
+        : await this.connect(clientFor(this.root), controller.signal);
+      if (!history) return;
+      const changed = await history.poll(controller.signal);
+      if (controller.signal.aborted || history !== this.synced || this.current) return;
+      let render = changed || !!this.syncIssue;
+      this.syncIssue = '';
+      for (const mode of ['wiki', 'plan'] as const) {
+        const selected = this.active[mode];
+        if (!selected) continue;
+        const row = history.rows.get(selected.id);
+        if (row && row.revision !== selected.revision) {
+          this.select(mode, row);
+          if (!row.chat) this.syncIssue = 'Чат удалён в другом окне.';
+          render = true;
+        }
+        if (row?.chat?.messages.at(-1)?.streaming) render = true;
+      }
+      if (render || history.rows.size === 0) this.publish();
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        if (error instanceof HistoryChanged) this.reset(this.root);
+        this.syncIssue =
+          'Синхронизация · ' + (error instanceof Error ? error.message : String(error));
+        this.publish();
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (this.lastSync === controller) this.lastSync = undefined;
+    }
+  }
+
   private reset(root?: string) {
+    this.clearHistory();
     this.current?.abort();
     this.revision++;
     this.root = root;
@@ -134,6 +266,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
   }
 
   dispose() {
+    clearInterval(this.timer);
+    this.clearHistory();
     this.current?.abort();
     this.output.dispose();
     this.diffs.dispose();
@@ -149,6 +283,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       listener.dispose();
       if (this.view === view) {
         this.view = undefined;
+        clearInterval(this.timer);
+        this.lastSync?.abort();
         this.current?.abort();
       }
     });
@@ -163,14 +299,26 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
   }
 
   private publish() {
+    const chat = this.active[this.mode]?.chat;
     const plan = this.mode === 'plan' ? this.session.proposal : undefined;
     void this.view?.webview.postMessage({
       type: 'state',
+      synced: !!this.synced,
+      syncIssue: this.syncIssue,
+      remote: live(chat),
+      galaxy: this.synced?.binding.world ? this.synced.binding.target?.galaxyName : undefined,
+      scope: chat?.world?.scope ?? this.scope,
+      active: chat?.id,
+      draft: chat?.draft,
+      pinned: chat?.pinned,
+      chats: this.synced
+        ?.list(this.mode)
+        .map((c) => ({ id: c.id, title: c.title, pinned: c.pinned, live: live(c), mode: c.mode })),
       mode: this.mode,
       folder: this.root && basename(this.root),
       multi: !ChatView.onlyRoot(),
       revision: this.revision,
-      entries: this.session[this.mode].slice(-40),
+      entries: this.session[this.mode],
       busy: !!this.current,
       status: this.status,
       cancellable: this.cancellable,
@@ -191,7 +339,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
   private async receive(msg: Record<string, unknown>) {
     if (!msg || typeof msg.type !== 'string') return;
-    if (msg.type === 'ready') return this.publish();
+    if (msg.type === 'ready') {
+      this.publish();
+      clearInterval(this.timer);
+      this.timer = setInterval(() => void this.sync(), 2500);
+      return this.sync();
+    }
     if (msg.type === 'stop' && this.cancellable) return this.current?.abort();
     if (this.current) return;
     if (this.plans.busy)
@@ -200,6 +353,32 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       this.mode = msg.mode;
       return this.publish();
     }
+    if (msg.type === 'open') {
+      const row = typeof msg.id === 'string' ? this.synced?.rows.get(msg.id) : undefined;
+      if (row?.chat && chatMode(row.chat) === this.mode) {
+        try {
+          this.select(this.mode, row);
+          this.publish();
+        } catch (e) {
+          this.note(String(e), 'error');
+        }
+      }
+      return;
+    }
+    if (msg.type === 'scope' && !this.active[this.mode] && this.synced?.binding.world) {
+      this.scope =
+        msg.value === 'local' ? { galaxyName: this.synced.binding.target!.galaxyName } : 'all';
+      return this.publish();
+    }
+    if (msg.type === 'clear') {
+      this.select(this.mode);
+      return this.publish();
+    }
+    if (
+      live(this.active[this.mode]?.chat) &&
+      ['pin', 'delete', 'send', 'apply', 'reject'].includes(msg.type)
+    )
+      return this.note('Дождитесь окончания ответа в другом окне.');
     if (
       msg.type === 'reject' &&
       this.mode === 'plan' &&
@@ -215,18 +394,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       this.note('План отклонён. Файлы не изменены.');
       return;
     }
-    if (msg.type === 'clear') {
-      this.session[this.mode] = [];
-      if (this.mode === 'wiki') this.session.history = [];
-      else {
-        this.session.goal = this.session.feedback = this.session.previous = undefined;
-        this.session.proposal = undefined;
-        this.session.blocked = this.session.warning = undefined;
-        this.snapshots.clear();
-      }
-      return this.publish();
-    }
-    if (!['folder', 'send', 'check', 'docs', 'apply', 'diff'].includes(msg.type)) return;
+    if (!['pin', 'delete', 'folder', 'send', 'check', 'docs', 'apply', 'diff'].includes(msg.type))
+      return;
+    this.lastSync?.abort();
     const controller = new AbortController();
     const { signal } = controller;
     this.current = controller;
@@ -240,12 +410,38 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       if (!root) return;
       configuration(root);
       if (this.root !== root) {
+        this.clearHistory();
         this.revision++;
         this.root = root;
         this.session = fresh();
         this.snapshots.clear();
       }
       if (msg.type === 'folder') return;
+      if (msg.type === 'pin' || msg.type === 'delete') {
+        const row = this.active[this.mode];
+        if (!row?.chat || row.id !== msg.id) return;
+        const remove = msg.type === 'delete';
+        if (
+          remove &&
+          (await vscode.window.showWarningMessage(
+            'Удалить чат «' + row.chat.title + '» из RAG во всех окнах?',
+            { modal: true },
+            'Удалить',
+          )) !== 'Удалить'
+        )
+          return;
+        const history = await this.connect(clientFor(root), signal);
+        if (!history) return;
+        const next = await history.save(
+          { ...row, chat: { ...row.chat, pinned: !row.chat.pinned } },
+          remove,
+        );
+        if (!signal.aborted) {
+          if (remove) this.select(this.mode);
+          else this.active[this.mode] = next;
+        }
+        return;
+      }
       if (msg.type === 'send' && typeof msg.text === 'string' && msg.text.trim()) {
         await this.send(
           root,
@@ -264,12 +460,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
           const client = clientFor(root);
           if (new URL(proposal.link.url).origin !== client.origin)
             throw new Error('Адрес RAG изменился. Пересоставьте план.');
-          await client.verify(signal);
+          const confirmed = await client.verifyPlan(signal, proposal.link);
           signal.throwIfAborted();
           this.session.warning = undefined;
           this.status = 'Проверяю версии файлов и состояние Git…';
           this.publish();
-          await this.plans.applyPlan(proposal.link, root);
+          await this.plans.applyPlan(confirmed, root);
           if (this.session.proposal !== proposal && this.pending(root) && !signal.aborted) {
             this.cancellable = true;
             await this.check(root, signal);
@@ -287,6 +483,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       );
     } finally {
       this.current = undefined;
+      if (msg.type === 'folder') void this.sync();
       this.status = '';
       this.publish();
     }
@@ -340,19 +537,43 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
             .join('\n\n')
             .slice(0, 12000)
         : '';
+    const history = await this.connect(client, signal);
+    const selected = this.active[mode];
+    const targets = targetsOf(selected?.chat?.messages);
+    const stream = await history?.start(selected, mode, text, this.scope);
+    if (stream && history && this.synced === history)
+      this.active[mode] = history.rows.get(stream.chat.id);
     const user = { role: 'user' as const, content: text };
     const progress = mode === 'plan' ? startProgress() : undefined;
     const reply = { role: 'assistant' as const, content: '', progress };
     session[mode].push(user, reply);
-    if (session[mode].length > 40) session[mode].splice(0, session[mode].length - 40);
-    this.status = mode === 'wiki' ? 'Изучаю проект…' : 'Готовлю план…';
+    this.status = mode === 'wiki' ? 'Изучаю галактику…' : 'Готовлю план…';
     this.publish();
     let last = 0;
     let result: Awaited<ReturnType<RagClient['ask']>>;
+    let issue: string | undefined;
     try {
+      signal.throwIfAborted();
       result = await client.ask(
-        { mode, text, context: context || undefined, history: session.history, progress },
+        {
+          mode,
+          text,
+          context: context || undefined,
+          history: session.history,
+          progress,
+          binding: history?.binding,
+          shared: stream?.turn,
+          world: stream?.chat.world,
+          targets: targets.length ? targets : undefined,
+          chatMode:
+            stream?.chat.mode === 'askShort'
+              ? 'short'
+              : stream?.chat.mode === 'reasoning'
+                ? 'reasoning'
+                : 'chat',
+        },
         (answer, status) => {
+          stream?.changed();
           reply.content = answer;
           if (status) this.status = status;
           if (mode === 'plan' || Date.now() - last > 65) {
@@ -365,10 +586,18 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       signal.throwIfAborted();
       if (progress) progress.outcome = 'done';
     } catch (error) {
+      issue = signal.aborted
+        ? 'Остановлено.'
+        : error instanceof Error
+          ? error.message
+          : String(error);
       if (progress) progress.outcome = signal.aborted ? 'stopped' : 'error';
       throw error;
     } finally {
       if (progress) progress.updated = Date.now();
+      await stream?.finish(issue);
+      if (stream && history && this.synced === history)
+        this.active[mode] = history.rows.get(stream.chat.id);
     }
     reply.content = result.answer;
     if (mode === 'wiki') session.history = [...session.history, user, reply].slice(-10);
@@ -480,7 +709,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       checks.length &&
       !(await ChatView.confirm(
         root,
-        'Разрешить запуск команд проекта?',
+        'Разрешить запуск команд галактики?',
         checks.map(commandText).join('\n\n'),
       ))
     )
@@ -516,7 +745,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       !(await ChatView.confirm(
         root,
         'Обновить документацию и опубликовать её в базе?',
-        'Запуск CLI читает конфигурацию проекта и может потребовать времени и платных запросов к моделям.\n' +
+        'Запуск CLI читает конфигурацию галактики и может потребовать времени и платных запросов к моделям.\n' +
           commandText(item),
       ))
     )

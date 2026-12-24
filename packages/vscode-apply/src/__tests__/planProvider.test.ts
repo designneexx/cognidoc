@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { workspaceRootId } from '@cognidoc/apply';
 import type { Instructions } from '@cognidoc/apply';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlanProvider } from '../planProvider';
@@ -9,6 +10,7 @@ import { PlanProvider } from '../planProvider';
 const editor = vi.hoisted(() => ({
   workspace: {
     isTrusted: true,
+    getConfiguration: vi.fn(),
     workspaceFolders: [{ uri: { scheme: 'file', fsPath: '' } }],
     textDocuments: [{ uri: { scheme: 'file', fsPath: '' }, isDirty: false }],
   },
@@ -66,6 +68,19 @@ afterEach(() => rmSync(folder.uri.fsPath, { recursive: true, force: true }));
 const content = () => readFileSync(document.uri.fsPath, 'utf8');
 
 describe('применение JSON через VS Code', () => {
+  it('отказывает плану другого участника до подтверждения и записи', async () => {
+    instructions.target = {
+      universe: 'shop',
+      galaxyName: 'orders',
+      projectId: 'db',
+      rootId: '0'.repeat(64),
+    };
+    await provider.applyPlan({ ...plan, target: instructions.target });
+    expect(window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('другой папки'));
+    expect(window.showWarningMessage).not.toHaveBeenCalled();
+    expect(content()).toBe('prior');
+  });
+
   it('не загружает план в недоверенной рабочей области', async () => {
     workspace.isTrusted = false;
     await provider.applyPlan(plan);
@@ -128,4 +143,51 @@ describe('применение JSON через VS Code', () => {
     expect(window.withProgress).not.toHaveBeenCalled();
     expect(content()).toBe('prior');
   });
+});
+it('сверяет каждый корень отдельно и не показывает в a и c планы для b, d, e', async () => {
+  const roots = ['a', 'b', 'c', 'd', 'e'].map((name) =>
+    mkdtempSync(join(tmpdir(), 'editor-' + name + '-')),
+  );
+  const previous = workspace.workspaceFolders;
+  try {
+    const ids = await Promise.all(roots.map(workspaceRootId));
+    const links = [1, 3, 4].map((i) => ({
+      ...plan,
+      id: String(i),
+      target: { rootId: ids[i], galaxyName: 'abcde'[i], projectId: 'galaxy' + i, universe: 'demo' },
+    }));
+    const listPlans = vi.fn().mockResolvedValue(links);
+    const setPlans = vi.fn();
+    type Args = ConstructorParameters<typeof PlanProvider>;
+    const multi = new PlanProvider(
+      { listPlans } as unknown as Args[0],
+      { setPlans } as unknown as Args[1],
+      output as unknown as Args[2],
+    );
+    workspace.getConfiguration.mockImplementation((_, uri) => ({
+      get: () => 'http://localhost:' + (5700 + roots.indexOf(uri.fsPath)),
+    }));
+    const folders = roots.map((fsPath) => ({ uri: { scheme: 'file', fsPath } }));
+    workspace.workspaceFolders = folders;
+    await multi.refresh();
+    for (const [i, id] of ids.entries())
+      expect(listPlans).toHaveBeenCalledWith('http://localhost:' + (5700 + i), id);
+    expect(
+      setPlans.mock.calls[0]?.[0].map((p: { folder: { path: string } }) => p.folder.path),
+    ).toEqual([roots[1], roots[3], roots[4]]);
+    for (const [i, f] of folders.entries()) {
+      workspace.workspaceFolders = [f];
+      await multi.refresh();
+      expect(setPlans.mock.calls.at(-1)?.[0]).toHaveLength([1, 3, 4].includes(i) ? 1 : 0);
+    }
+    await multi.applyTreeItem({ plan: setPlans.mock.calls[0]?.[0][0] } as Parameters<
+      PlanProvider['applyTreeItem']
+    >[0]);
+    expect(window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Папка или сервер изменились'),
+    );
+  } finally {
+    workspace.workspaceFolders = previous;
+    for (const path of roots) rmSync(path, { recursive: true, force: true });
+  }
 });

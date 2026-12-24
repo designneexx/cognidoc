@@ -33,7 +33,18 @@ export function activate(context: vscode.ExtensionContext) {
     ),
   );
 
-  const timer = setInterval(() => void provider.refresh(true), 30_000);
+  const reload = () => {
+    tree.setPlans([]);
+    void provider.refresh();
+  };
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(reload),
+    vscode.workspace.onDidGrantWorkspaceTrust(reload),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('cognidocApply.serverUrl')) reload();
+    }),
+  );
+  const timer = setInterval(() => void provider.refresh(true), 5_000);
   context.subscriptions.push({ dispose: () => clearInterval(timer) });
   void provider.refresh();
   return { mcp: registerMcp(context) };

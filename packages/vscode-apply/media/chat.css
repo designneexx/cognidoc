@@ -341,3 +341,44 @@ form span {
     justify-content: flex-end;
   }
 }
+.history {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+}
+select {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: var(--vscode-dropdown-foreground);
+  background: var(--vscode-dropdown-background);
+  border: 1px solid var(--vscode-dropdown-border, var(--line));
+  border-radius: 4px;
+  padding: 4px;
+}
+select:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+}
+#scope {
+  width: 100%;
+  margin-top: 5px;
+}
+#pin,
+#delete {
+  font-size: 17px;
+  padding: 2px 6px;
+}
+#pin:hover {
+  color: var(--accent);
+}
+#delete:hover {
+  color: var(--vscode-errorForeground);
+}
+#sync {
+  overflow-wrap: anywhere;
+}
+header,
+footer {
+  max-height: 42vh;
+  overflow-y: auto;
+}

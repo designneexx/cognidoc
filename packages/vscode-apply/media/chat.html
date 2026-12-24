@@ -17,8 +17,15 @@
         <button id="plan" aria-pressed="false">Планировщик</button>
         <button id="new" aria-label="Новый диалог" title="Новый диалог">＋</button>
       </div>
+      <div id="history" class="history" hidden>
+        <select id="chats" aria-label="История чатов" title="История чатов"></select>
+        <button id="pin" title="Закрепить чат" aria-label="Закрепить чат">☆</button>
+        <button id="delete" title="Удалить чат" aria-label="Удалить чат">×</button>
+      </div>
+      <select id="scope" aria-label="Область поиска" hidden></select>
+      <div id="sync" class="notice" role="status" hidden></div>
       <div class="tools">
-        <button id="folder" title="Папка проекта">Проект</button>
+        <button id="folder" title="Папка галактики">Галактика</button>
         <button id="check" hidden>Проверки и запуск</button>
       </div>
       <div class="notice" id="notice" hidden>
@@ -58,7 +65,7 @@
           rows="3"
           aria-label="Сообщение"
           maxlength="120000"
-          placeholder="Задайте вопрос о проекте"
+          placeholder="Задайте вопрос о галактике"
         ></textarea>
         <div class="bar">
           <span>Shift + Enter · перенос</span>

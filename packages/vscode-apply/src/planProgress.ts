@@ -46,17 +46,27 @@ const content = new Map([
 
 export function recordProgress(progress: PlanProgress, event: Record<string, unknown>) {
   progress.updated = Date.now();
-  if (event.type === 'stage') {
+  const prefix = typeof event.galaxyName === 'string' ? event.galaxyName + ' · ' : '';
+  if (event.type === 'galaxies') {
+    progress.stage = 'Выбор галактик';
+    progress.stages.push('Галактики · ' + paths(event.galaxies).join(', '));
+  } else if (event.type === 'galaxy-plan' || event.type === 'galaxy-error') {
+    progress.stages.push(
+      prefix + (event.type === 'galaxy-plan' ? 'План готов' : String(event.error ?? 'Ошибка')),
+    );
+  } else if (event.type === 'stage') {
     progress.stage = phases.get(String(event.stage)) ?? 'Работа над планом';
-    if (typeof event.note === 'string' && event.note && progress.stages.at(-1) !== event.note)
-      progress.stages.push(event.note);
+    if (
+      typeof event.note === 'string' &&
+      event.note &&
+      progress.stages.at(-1) !== prefix + event.note
+    )
+      progress.stages.push(prefix + event.note);
   } else if (event.type === 'selection') {
-    progress.selection = {
-      edit: paths(event.edit),
-      read: paths(event.read),
-      create: paths(event.create),
-      missing: paths(event.missing),
-    };
+    for (const key of ['edit', 'read', 'create', 'missing'] as const) {
+      const previous = progress.selection[key].filter((path) => prefix && !path.startsWith(prefix));
+      progress.selection[key] = [...previous, ...paths(event[key]).map((path) => prefix + path)];
+    }
   } else if (event.type === 'reading' && typeof event.path === 'string') {
     const kind =
       event.status === 'missing'
@@ -66,7 +76,7 @@ export function recordProgress(progress: PlanProgress, event: Record<string, unk
       .filter(Boolean)
       .join(' · ');
     const file = {
-      path: event.path,
+      path: prefix + event.path,
       detail,
       chars: typeof event.chars === 'number' ? event.chars : 0,
     };

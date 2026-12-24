@@ -1,5 +1,5 @@
 import { relative } from 'node:path';
-import { execute, type ExecuteReport, type Instructions } from '@cognidoc/apply';
+import { workspaceRootId, execute, type ExecuteReport, type Instructions } from '@cognidoc/apply';
 import * as vscode from 'vscode';
 import { describeGit, reviewGit, type GitWarning } from './gitReview';
 import { PlanClient } from './planClient';
@@ -11,7 +11,7 @@ function assertEditable(projectDir: string, file: string): void {
     ({ uri }) => uri.scheme === 'file' && relative(projectDir, uri.fsPath) === '',
   );
   if (!vscode.workspace.isTrusted || !open) {
-    throw new Error('Для применения нужен открытый проект в доверенной рабочей области.');
+    throw new Error('Для применения откройте галактику в доверенной рабочей области.');
   }
   const dirty = vscode.workspace.textDocuments.some(
     ({ uri, isDirty }) => isDirty && uri.scheme === 'file' && relative(file, uri.fsPath) === '',
@@ -29,6 +29,8 @@ export type Review = {
 
 export class PlanProvider {
   private applying = false;
+  private refreshId = 0;
+  private refreshing = false;
   onReview?: (result: Review) => void;
   onGitReview?: (id: string, warning?: GitWarning) => void;
   isChecking?: () => boolean;
@@ -44,20 +46,56 @@ export class PlanProvider {
   ) {}
 
   async refresh(silent = false): Promise<void> {
-    const folders = vscode.workspace.workspaceFolders;
-    if (!vscode.workspace.isTrusted || !folders?.length) return;
-    const serverUrl = vscode.workspace
-      .getConfiguration('cognidocApply', folders.length === 1 ? folders[0]?.uri : null)
-      .get<string>('serverUrl', 'http://localhost:4455');
-
-    try {
-      this.tree.setPlans(await this.client.listPlans(serverUrl));
-    } catch (error) {
-      if (!silent) {
-        const message = error instanceof Error ? error.message : String(error);
-        void vscode.window.showErrorMessage(message);
-      }
+    if (silent && this.refreshing) return;
+    const id = ++this.refreshId;
+    const folders = vscode.workspace.workspaceFolders?.filter(({ uri }) => uri.scheme === 'file');
+    if (!vscode.workspace.isTrusted || !folders?.length) {
+      this.refreshing = false;
+      return this.tree.setPlans([]);
     }
+    this.refreshing = true;
+    const results = await Promise.allSettled(
+      folders.map(async ({ uri }) => {
+        const server = vscode.workspace
+          .getConfiguration('cognidocApply', uri)
+          .get<string>('serverUrl', 'http://localhost:4455');
+        const rootId = await workspaceRootId(uri.fsPath);
+        const plans = await this.client.listPlans(server, rootId);
+        return plans
+          .filter((plan) => !plan.target || plan.target.rootId === rootId)
+          .map((plan) => ({ ...plan, folder: { path: uri.fsPath, server, rootId } }));
+      }),
+    );
+    if (id !== this.refreshId) return;
+    this.refreshing = false;
+    const plans = new Map<string, PlanLink>();
+    const failures = new Set<string>();
+    for (const result of results) {
+      if (result.status === 'fulfilled') {
+        for (const plan of result.value) plans.set(plan.folder.rootId + ':' + plan.id, plan);
+      } else
+        failures.add(
+          result.reason instanceof Error ? result.reason.message : String(result.reason),
+        );
+    }
+    this.tree.setPlans(vscode.workspace.isTrusted ? [...plans.values()] : []);
+    if (!silent && failures.size) void vscode.window.showErrorMessage([...failures].join('\n'));
+  }
+
+  private static async validateFolder(plan: PlanLink) {
+    const folder = plan.folder;
+    if (!folder) return;
+    const current = vscode.workspace.workspaceFolders?.find(
+      ({ uri }) => uri.scheme === 'file' && !relative(folder.path, uri.fsPath),
+    );
+    if (
+      !current ||
+      vscode.workspace
+        .getConfiguration('cognidocApply', current.uri)
+        .get<string>('serverUrl', 'http://localhost:4455') !== folder.server ||
+      (await workspaceRootId(folder.path)) !== folder.rootId
+    )
+      throw new Error('Папка или сервер изменились. Обновите список планов.');
   }
 
   async showPlan(plan: PlanLink): Promise<void> {
@@ -66,6 +104,7 @@ export class PlanProvider {
       return;
     }
     try {
+      await PlanProvider.validateFolder(plan);
       const { instructions, dropped } = await this.client.loadPlan(plan);
       this.render(
         plan,
@@ -94,7 +133,8 @@ export class PlanProvider {
     }
     this.applying = true;
     try {
-      await this.review(plan, root);
+      await PlanProvider.validateFolder(plan);
+      await this.review(plan, root ?? plan.folder?.path);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       void vscode.window.showErrorMessage(`Не удалось применить план: ${message}`);
@@ -160,6 +200,8 @@ export class PlanProvider {
       detail: [
         warning && describeGit(warning),
         warning && question,
+        instructions.target &&
+          instructions.target.universe + ' · ' + instructions.target.galaxyName,
         projectDir,
         `${instructions.operations.length} операций. Изменения показаны в Cognidoc Apply. Будут созданы резервные копии.`,
         !instructions.baseFiles &&
@@ -191,6 +233,7 @@ export class PlanProvider {
       if (installConfirmed !== 'Разрешить установку') return;
     }
 
+    await PlanProvider.validateFolder(plan);
     const latest = await reviewGit(projectDir, paths);
     if (
       latest &&
@@ -255,7 +298,9 @@ export class PlanProvider {
     const folders =
       vscode.workspace.workspaceFolders?.filter(({ uri }) => uri.scheme === 'file') ?? [];
     if (folders.length === 0) {
-      void vscode.window.showErrorMessage('Откройте папку проекта на диске, чтобы применять план.');
+      void vscode.window.showErrorMessage(
+        'Откройте папку галактики на диске, чтобы применять план.',
+      );
       return undefined;
     }
     if (folders.length === 1) return folders[0]?.uri.fsPath;
@@ -266,7 +311,7 @@ export class PlanProvider {
         description: folder.uri.fsPath,
         path: folder.uri.fsPath,
       })),
-      { placeHolder: 'Выберите корень проекта Cognidoc' },
+      { placeHolder: 'Выберите корень галактики Cognidoc' },
     );
     return selected?.path;
   }
@@ -274,6 +319,8 @@ export class PlanProvider {
   private render(plan: PlanLink, instructions: Instructions, dropped: string[]): void {
     this.output.clear();
     this.output.appendLine(instructions.summary);
+    if (instructions.target)
+      this.output.appendLine(instructions.target.universe + ' · ' + instructions.target.galaxyName);
     this.output.appendLine(`Источник: ${plan.url}`);
     this.output.appendLine('');
 

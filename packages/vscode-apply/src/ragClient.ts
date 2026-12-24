@@ -1,13 +1,30 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative } from 'node:path';
-import { assertNoLinks, resolveInside } from '@cognidoc/apply';
+import {
+  assertNoLinks,
+  assertPlanTarget,
+  assertSameTarget,
+  planTargetSchema,
+  resolveInside,
+  workspaceRootId,
+  type PlanTarget,
+} from '@cognidoc/apply';
+import {
+  advance,
+  completePlans,
+  localProposal,
+  partialPlan,
+  stepText,
+  strings,
+  textOf,
+} from './chatPayload';
+import type { Binding, SharedTurn, World } from './chatSync';
 import { recordProgress, type PlanProgress } from './planProgress';
-import type { PlanLink } from './serverClient';
+import { ServerClient, type PlanLink } from './serverClient';
+export type { Proposal } from './chatPayload';
 
 export type Turn = { role: 'user' | 'assistant'; content: string };
-export type Diff = { path: string; before: string; after: string };
-export type Proposal = { link: PlanLink; diffs: Diff[]; operations: number };
 export type Publication = {
   etag: string | null;
   mode: 'fast' | 'full';
@@ -19,11 +36,6 @@ export type Publication = {
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): value is RecordValue {
   return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-function strings(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === 'string')
-    : [];
 }
 
 export function localOrigin(address: string): string {
@@ -69,10 +81,6 @@ async function* events(response: Response): AsyncGenerator<RecordValue> {
   throw new Error('Поток RAG оборвался до завершения. Повторите запрос.');
 }
 
-function stepText(step: unknown): string {
-  return record(step) ? [step.file, step.title, step.action].filter(Boolean).join(' · ') : '';
-}
-
 export class RagClient {
   readonly origin: string;
   constructor(
@@ -108,9 +116,9 @@ export class RagClient {
     return response;
   }
 
-  async verify(signal: AbortSignal, details = false) {
+  private async verify(signal: AbortSignal, details = false) {
     const response = await this.request(
-      '/api/documentation?published=1',
+      '/api/documentation?published=1&rootId=' + (await workspaceRootId(this.root)),
       signal,
       details ? 'GET' : 'HEAD',
     );
@@ -125,11 +133,47 @@ export class RagClient {
           '. Проверьте порт и публикацию.',
       );
     }
-    return response;
+    try {
+      const header = response.headers.get('x-cognidoc-target');
+      const target =
+        header === null
+          ? undefined
+          : planTargetSchema.parse(JSON.parse(decodeURIComponent(header)));
+      if (target) await assertPlanTarget(this.root, target);
+      const world = response.headers.get('x-cognidoc-world') === '1';
+      const chats = response.headers.get('x-cognidoc-chats') === '1';
+      if (world && !target) throw new Error('Сервер не подтвердил галактику открытой папки.');
+      return { response, target, world, chats };
+    } catch (error) {
+      await response.body?.cancel();
+      throw error;
+    }
+  }
+
+  async identify(signal: AbortSignal): Promise<Binding> {
+    const { target, world, chats } = await this.verify(signal);
+    return { target, world, chats };
+  }
+
+  async chatScope(signal: AbortSignal) {
+    const res = await this.request('/api/health', signal, 'GET');
+    const config: unknown = await res.json();
+    return record(config) && typeof config.chatScope === 'string' ? config.chatScope : undefined;
+  }
+
+  async verifyPlan(signal: AbortSignal, plan: PlanLink) {
+    const binding = await this.identify(signal);
+    assertSameTarget(plan.target, binding.target);
+    if (!binding.world) return plan;
+    const plans = await new ServerClient().listPlans(this.origin, binding.target!.rootId, signal);
+    const current = plans.find((p) => p.id === plan.id);
+    if (!current) throw new Error('План недоступен для этой галактики. Обновите список планов.');
+    assertSameTarget(plan.target, current.target);
+    return current;
   }
 
   async publication(signal: AbortSignal): Promise<Publication> {
-    const response = await this.verify(signal, true);
+    const { response } = await this.verify(signal, true);
     if (response.status === 404) return { etag: null, mode: 'fast', graph: false, complete: false };
     const doc = await response.json();
     const meta = record(doc) && record(doc.generation) ? doc.generation : {};
@@ -170,12 +214,17 @@ export class RagClient {
             '. Проверьте исключения и файлы на диске.',
         );
     }
-    const result = await this.request('/api/reload', signal, 'POST');
+    const { world } = await this.identify(signal);
+    const result = await this.request(
+      '/api/reload' + (world ? '?rootId=' + (await workspaceRootId(this.root)) : ''),
+      signal,
+      'POST',
+    );
     const data = await result.json();
     if (
       !record(data) ||
       typeof data.pages !== 'number' ||
-      (await this.verify(signal)).headers.get('etag') !== current.etag
+      (await this.verify(signal)).response.headers.get('etag') !== current.etag
     )
       throw new Error('Не удалось подтвердить загрузку нового поколения RAG.');
     return data.pages;
@@ -188,12 +237,30 @@ export class RagClient {
       history: Turn[];
       context?: string;
       progress?: PlanProgress;
+      binding?: Binding;
+      world?: World;
+      targets?: PlanTarget[];
+      chatMode?: 'chat' | 'short' | 'reasoning';
+      shared?: SharedTurn;
     },
     update: (text: string, status: string) => void,
     signal: AbortSignal,
   ) {
     const { mode, text, context, history } = input;
-    const server = await this.verify(signal);
+    const binding = await this.verify(signal);
+    const { response: server, target } = binding;
+    if (input.binding) {
+      assertSameTarget(input.binding.target, target);
+      if (input.binding.world !== binding.world || input.binding.chats !== binding.chats)
+        throw new Error('Настройки RAG изменились. Обновите список чатов.');
+    }
+    const turn: SharedTurn = input.shared ?? { role: 'assistant', content: '' };
+    const scope = binding.world ? (input.world?.scope ?? 'all') : undefined;
+    const targetGalaxy =
+      input.world?.targetGalaxy ?? (scope && scope !== 'all' ? scope.galaxyName : undefined);
+    const lastTarget = targetGalaxy
+      ? input.targets?.find((t) => t.galaxyName === targetGalaxy)
+      : undefined;
     if (mode === 'plan' && context && server.headers.get('x-cognidoc-plan-context') !== '1')
       throw new Error(
         'Для повторной правки с диагностикой пересоберите и перезапустите Cognidoc RAG с поддержкой context.',
@@ -202,23 +269,39 @@ export class RagClient {
       mode === 'wiki'
         ? await this.request('/api/chat', signal, 'POST', {
             question: text,
-            mode: 'chat',
+            mode: input.chatMode ?? 'chat',
+            scope,
             history: history
               .slice(-10)
               .map(({ role, content }) => ({ role, content: content.slice(0, 12000) })),
           })
-        : await this.request('/api/plan', signal, 'POST', { task: text, context });
+        : await this.request('/api/plan', signal, 'POST', {
+            task: text,
+            context,
+            ...(binding.world
+              ? {
+                  scope,
+                  targetGalaxy,
+                  target: lastTarget,
+                  targets: !targetGalaxy ? input.targets : undefined,
+                }
+              : { target }),
+          });
     let answer = '';
     let status = '';
     let summary = '';
-    let proposal: Proposal | undefined;
+
     const draftSteps: string[] = [];
     for await (const event of events(response)) {
       signal.throwIfAborted();
       if (input.progress) recordProgress(input.progress, event);
-      if (event.type === 'stage') status = String(event.note || '');
+      if (event.type === 'galaxy-plan' && binding.world) {
+        partialPlan(turn, event, binding, this.origin);
+        answer = textOf(turn);
+      }
+      const phase = advance(turn, event);
+      if (phase) status = phase;
       else if (event.type === 'selection') status = 'Файлы отобраны. Читаю исходники…';
-      else if (event.type === 'reading') status = 'Читаю ' + event.path;
       else if (event.type === 'delta' && typeof event.text === 'string') answer += event.text;
       else if (event.type === 'answer-done') answer = String(event.text || '');
       else if (event.type === 'answer-summary') summary = String(event.summary || '');
@@ -229,56 +312,20 @@ export class RagClient {
         status = 'Составляю план · шагов ' + draftSteps.length;
       } else if (event.type === 'done') {
         if (mode === 'plan') {
-          const { plan, id } = event;
-          if (
-            !record(plan) ||
-            typeof id !== 'string' ||
-            !/^[\da-f-]{36}$/i.test(id) ||
-            !Array.isArray(plan.steps) ||
-            !Array.isArray(plan.operations)
-          )
-            throw new Error('RAG не вернул план правок.');
-          const link = {
-            id,
-            summary: String(plan.summary || 'План'),
-            url: this.origin + '/build/' + id,
-          };
-          const diffs = Array.isArray(plan.diffs)
-            ? plan.diffs.filter(
-                (diff): diff is Diff =>
-                  record(diff) &&
-                  typeof diff.path === 'string' &&
-                  typeof diff.before === 'string' &&
-                  typeof diff.after === 'string',
-              )
-            : [];
-          proposal = { link, diffs, operations: plan.operations.length };
-          if (input.progress) input.progress.steps = plan.steps.length;
-          const missing = strings(plan.missing);
-          answer = [
-            link.summary,
-            ...plan.steps.map((item, i) => i + 1 + '. ' + stepText(item)),
-            plan.report,
-            missing.length ? 'Не найдено · ' + missing.join(', ') : '',
-            !proposal.operations
-              ? 'Нет операций для применения.'
-              : 'Операций · ' + proposal.operations,
-          ]
-            .filter(Boolean)
-            .join('\n\n');
+          const steps = completePlans(turn, event, binding, this.origin);
+          if (input.progress) input.progress.steps = steps;
         } else {
-          if (!answer.trim() && !summary) throw new Error('Вики не вернула ответ.');
-          const sources = strings(event.sources);
-          answer = [
-            summary !== answer && summary,
-            answer,
-            sources.length && 'Источники\n' + sources.join('\n'),
-          ]
-            .filter(Boolean)
-            .join('\n\n');
+          if (!answer.trim() && !summary && !turn.sections?.length)
+            throw new Error('Вики не вернула ответ.');
+          turn.content = answer;
+          turn.summary = summary;
+          turn.sources = strings(event.sources);
+          turn.truncatedSources = strings(event.truncated);
         }
-        return { answer, proposal };
-      } else continue;
+        turn.streaming = false;
+        return { answer: textOf(turn), proposal: localProposal(turn, binding, this.origin) };
+      } else if (event.type !== 'world' && event.type !== 'section-done') continue;
+      turn.content = answer;
       update(answer, status);
     }
     throw new Error('Пустой поток событий RAG.');
