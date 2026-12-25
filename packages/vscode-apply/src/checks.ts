@@ -90,10 +90,12 @@ export function checksFor(root: string, extra: unknown): Check[] {
 }
 
 export function generator(root: string, override: string, publication: Publication): Check {
-  const path = override || join(root, 'node_modules/@cognidoc/cli/dist/index.js');
+  const cli = join(root, 'node_modules/@cognidoc/cli/dist/index.js');
+  const path =
+    override || (existsSync(cli) ? cli : join(root, 'node_modules/cognidoc/bin/gen.cjs'));
   if (!isAbsolute(path) || !existsSync(path))
     throw new Error(
-      'Укажите в cognidocApply.generatorPath абсолютный путь к @cognidoc/cli/dist/index.js.',
+      'Укажите в cognidocApply.generatorPath абсолютный путь к cognidoc/bin/gen.cjs или @cognidoc/cli/dist/index.js.',
     );
   return {
     label: 'Обновление документации',

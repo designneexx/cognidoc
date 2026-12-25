@@ -22,7 +22,7 @@
           "type": "string",
           "scope": "machine",
           "default": "",
-          "description": "Абсолютный путь к dist/index.js пакета @cognidoc/cli для обновления документации. По умолчанию используется локальный пакет галактики."
+          "description": "Абсолютный путь к генератору документации. По умолчанию расширение ищет в node_modules галактики сначала @cognidoc/cli/dist/index.js, затем cognidoc/bin/gen.cjs."
         },
         "cognidocApply.checks": {
           "type": "array",
