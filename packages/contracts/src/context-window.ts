@@ -1,10 +1,45 @@
 import { createHash } from 'node:crypto';
 import { getEncoding } from 'js-tiktoken';
+import type { TokenBudget } from './settings.js';
 
 const CACHE_ENTRIES = 128;
 const TOKEN_CHUNK_CHARS = 512;
 const cachedCounts = new Map<string, number>();
 let encoders: ReturnType<typeof getEncoding>[] | undefined;
+
+export type CallBudgetInput = {
+  contextTokens: number;
+  budget?: TokenBudget;
+};
+
+export type CallBudgetOptions = {
+  /** Exact model name. Model-specific window/caps can only tighten shared caps. */
+  model?: string;
+  /** Stage output ceiling, for example a planner or summary call limit. */
+  maxTokens?: number;
+  /** Estimated input tokens for this fully assembled call, when available. */
+  inputTokens?: number;
+  /** Stage-specific input room kept for a follow-up repair request. */
+  inputReserveTokens?: number;
+  /** Preparing input may ignore the request cap only when adaptive is disabled. */
+  forMaterial?: boolean;
+  /** Minimum viable response size required by this stage. */
+  minOutputTokens?: number;
+};
+
+export type CallBudgetDecision = {
+  /** Configured physical context window, or 0 when unknown. */
+  windowTokens: number;
+  /** Effective total input + output ceiling, or 0 when unlimited. */
+  requestTokens: number;
+  /** Available input after output allocation and safety reserve. Infinity when unlimited. */
+  inputTokens: number;
+  /** Output ceiling to send to the provider, or 0 when the provider decides. */
+  maxTokens: number;
+  safetyTokens: number;
+  adaptive: boolean;
+  feasible: boolean;
+};
 
 /**
  * Консервативная оценка по двум распространённым кодировкам OpenAI.
@@ -64,4 +99,58 @@ export function contextInputTokens(window: number, maxTokens?: number): number {
       ? Math.ceil(maxTokens)
       : contextReserveTokens(window);
   return Math.max(0, Math.floor(window - output - Math.ceil(window * 0.1)));
+}
+
+/**
+ * Resolve the request budget once for the model and stage that will receive the call.
+ * Legacy maxTokens remains a stage/output ceiling. requestTokens caps input plus output.
+ */
+export function resolveCallBudget(
+  input: CallBudgetInput,
+  options: CallBudgetOptions = {},
+): CallBudgetDecision {
+  const profile = options.model ? input.budget?.models?.[options.model] : undefined;
+  const window = minPositive(input.contextTokens, profile?.contextTokens) ?? 0;
+  const adaptive = input.budget?.adaptive ?? input.budget !== undefined;
+  const requestCap =
+    options.forMaterial && !adaptive
+      ? undefined
+      : minPositive(input.budget?.requestTokens, profile?.requestTokens);
+  const total = minPositive(window, requestCap) ?? 0;
+  const safetyRatio = profile?.safetyMargin ?? input.budget?.safetyMargin ?? 0.1;
+  const safetyTokens = total ? Math.ceil(total * clamp(safetyRatio, 0, 0.5)) : 0;
+  const hardOutputCap = minPositive(input.budget?.maxOutputTokens, profile?.maxOutputTokens);
+  // Верхняя граница сама по себе не должна занимать всё окно небольшой модели.
+  const requestedOutput = positive(options.maxTokens) ?? contextReserveTokens(total);
+  const outputCap = minPositive(requestedOutput, hardOutputCap) ?? 0;
+  const usable = total
+    ? Math.max(0, total - safetyTokens - (positive(options.inputReserveTokens) ?? 0))
+    : Number.POSITIVE_INFINITY;
+  const remaining = Math.max(0, usable - (positive(options.inputTokens) ?? 0));
+  const maxTokens = Math.min(outputCap, remaining);
+  const inputTokens = usable - maxTokens;
+  const minOutput = positive(options.minOutputTokens) ?? (total ? 1 : 0);
+
+  return {
+    windowTokens: window,
+    requestTokens: total,
+    inputTokens,
+    maxTokens,
+    safetyTokens,
+    adaptive,
+    feasible: maxTokens === 0 ? minOutput === 0 : maxTokens >= minOutput,
+  };
+}
+
+function positive(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? Math.ceil(value) : undefined;
+}
+
+function minPositive(...values: (number | undefined)[]): number | undefined {
+  const finite = values.map(positive).filter((value): value is number => value !== undefined);
+  return finite.length ? Math.min(...finite) : undefined;
+}
+
+function clamp(value: number, low: number, high: number): number {
+  return Number.isFinite(value) ? Math.max(low, Math.min(value, high)) : low;
 }

@@ -39,7 +39,7 @@ function config(): RagConfig {
 }
 
 /** Модель отбора: отвечает заданным JSON или падает. */
-function selector(reply: () => string): Llm {
+function selector(reply: () => string, stop: CompleteResult['stop'] = 'stop'): Llm {
   return {
     async complete(p: CompleteParams): Promise<string> {
       void p;
@@ -47,7 +47,7 @@ function selector(reply: () => string): Llm {
       return reply();
     },
     async completeFull(p: CompleteParams): Promise<CompleteResult> {
-      return { text: await this.complete(p), stop: 'stop' };
+      return { text: await this.complete(p), stop };
     },
     async stream(p: CompleteParams): Promise<CompleteResult> {
       return { text: await this.complete(p), stop: 'stop' };
@@ -224,6 +224,18 @@ describe('обычный запрос без явного пути', () => {
     });
 
     expect(result.edit).toContain(STYLES);
+    expect(result.missing.join(' ')).toContain('по словам задачи');
+  });
+
+  it('не принимает синтаксически корректный, но оборванный ответ отбора', async () => {
+    const result = await selectFiles({
+      task: 'styles',
+      source: sourceOf(PAGES),
+      llm: selector(() => JSON.stringify({ edit: [APP], read: [], missing: [] }), 'length'),
+      config: config(),
+    });
+
+    expect(result.edit).toEqual([STYLES]);
     expect(result.missing.join(' ')).toContain('по словам задачи');
   });
 

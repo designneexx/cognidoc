@@ -29,6 +29,9 @@ async function setup(t, reply, overrides = {}) {
   const env = {
     GATEWAY_UPSTREAM_URL: upstream + '/internal/chat',
     GATEWAY_MODEL: 'local',
+    ...(overrides.GATEWAY_EMBEDDING_MODEL && {
+      GATEWAY_EMBEDDING_URL: upstream + '/internal/embed',
+    }),
     ...overrides,
   };
   const logs = [];
@@ -216,6 +219,7 @@ test('Неверный ввод, чужая модель и браузерный
     403,
   );
   assert.equal((await post('/embeddings')).status, 404);
+  assert.equal((await post('/v1/embeddings')).status, 404);
   assert.equal(sent.length, 0);
 });
 
@@ -262,5 +266,153 @@ test('Отключение клиента закрывает запрос к м�
   const response = await post('/stream', undefined, { signal: signal.signal });
   await response.body.getReader().read();
   signal.abort();
+  await closed;
+});
+
+const vectors = {
+  GATEWAY_EMBEDDING_MODEL: 'local-embed',
+  GATEWAY_EMBEDDING_DIMENSIONS: '2',
+  GATEWAY_API_KEY: 'local-token',
+};
+const batch = { model: 'local-embed', dimensions: 2, input: ['первый', 'второй'] };
+const first = { index: 0, embedding: [-0.1, 0.2] };
+const second = { index: 1, embedding: [0, 0.7] };
+
+test('При настройке эмбеддингов проверяются URL, модель и размерность', () => {
+  const env = {
+    GATEWAY_UPSTREAM_URL: 'https://example.test/chat',
+    GATEWAY_EMBEDDING_URL: 'https://example.test/embed',
+    ...vectors,
+  };
+  for (const url of [
+    'ftp://example.test',
+    'https://user:pass@example.test',
+    'http://127.0.0.1:3031/embeddings',
+  ])
+    assert.throws(() => config({ ...env, GATEWAY_EMBEDDING_URL: url }), /GATEWAY_EMBEDDING_URL/);
+  assert.throws(() => config({ ...env, GATEWAY_EMBEDDING_MODEL: ' ' }), /GATEWAY_EMBEDDING_MODEL/);
+  for (const size of [undefined, '', '-1', '1.5', 'Infinity'])
+    assert.throws(
+      () => config({ ...env, GATEWAY_EMBEDDING_DIMENSIONS: size }),
+      /GATEWAY_EMBEDDING_DIMENSIONS/,
+    );
+  assert.equal(config({ ...env, GATEWAY_EMBEDDING_URL: '' }).embeddingUrl, undefined);
+});
+
+test('Оба маршрута эмбеддингов сохраняют порядок, скрывают лишние поля и не меняют чат', async (t) => {
+  const { sent, post, url, logs } = await setup(
+    t,
+    (res, req) => {
+      if (req.url === '/internal/chat') return res.end(frame('ok', 'stop') + done);
+      res.end(
+        JSON.stringify({
+          model: batch.model,
+          data: [{ ...second, extra: 'скрыто' }, first],
+          private: 'скрыто',
+        }),
+      );
+    },
+    vectors,
+  );
+  assert.deepEqual(await (await fetch(url + '/health')).json(), { ok: true });
+  for (const path of ['/embeddings', '/v1/embeddings']) {
+    const response = await post(path, {
+      ...batch,
+      url: 'http://127.0.0.1:1',
+      headers: { Authorization: 'wrong' },
+      stream: true,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { model: batch.model, data: [first, second] });
+    const request = sent.at(-1);
+    assert.equal(request.path, '/internal/embed');
+    assert.equal(request.headers.authorization, 'Bearer local-token');
+    assert.equal(request.headers.accept, 'application/json');
+    assert.deepEqual(request.body, batch);
+  }
+  assert.equal((await (await post('/complete')).json()).choices[0].message.content, 'ok');
+  assert.equal(sent.length, 3);
+  assert.doesNotMatch(logs.join(' '), /local-token|первый|второй|скрыто/);
+});
+
+test('Неверные параметры или Origin не приводят к запросу эмбеддингов', async (t) => {
+  const { sent, post } = await setup(t, (res) => res.end(), vectors);
+  for (const changes of [
+    { dimensions: 1 },
+    { dimensions: '2' },
+    { dimensions: undefined },
+    { model: 'local' },
+    { model: undefined },
+    { input: [] },
+    { input: 'один' },
+    { input: ['один', false] },
+    { input: [' '] },
+  ])
+    assert.equal((await post('/embeddings', { ...batch, ...changes })).status, 400);
+  assert.equal(
+    (await post('/embeddings', batch, { headers: { origin: 'http://localhost' } })).status,
+    403,
+  );
+  assert.equal(sent.length, 0);
+});
+
+test('Шлюз отклоняет неподходящую модель, неполную пачку, ошибки индексов и векторов', async (t) => {
+  const invalid = [
+    { model: 'wrong', data: [first, second] },
+    { data: [first] },
+    { data: [first, first] },
+    ...[-1, 0.5, 2, '1'].map((index) => ({ data: [first, { ...second, index }] })),
+    ...[[0], [0, '1'], [null, 1]].map((embedding) => ({ data: [first, { ...second, embedding }] })),
+  ];
+  const { sent, post } = await setup(
+    t,
+    (res) => res.end(JSON.stringify(invalid[sent.length - 1])),
+    vectors,
+  );
+  for (const _ of invalid) assert.equal((await post('/embeddings', batch)).status, 502);
+});
+
+test('Эмбеддинги не следуют редиректам и не раскрывают тело ошибок', async (t) => {
+  const { sent, post, logs } = await setup(
+    t,
+    (res) => {
+      if (sent.length === 1) res.writeHead(307, { Location: '/redirect' });
+      if (sent.length === 2) res.writeHead(403);
+      res.end('local-token');
+    },
+    vectors,
+  );
+  for (const status of [502, 403, 502]) {
+    const response = await post('/embeddings', batch);
+    assert.equal(response.status, status);
+    assert.doesNotMatch(await response.text(), /local-token/);
+  }
+  assert.equal(sent.length, 3);
+  assert.doesNotMatch(logs.join(' '), /local-token/);
+});
+
+test('Таймаут прерывает загрузку ответа с векторами', async (t) => {
+  const { post } = await setup(t, (res) => res.write('{"data":['), {
+    ...vectors,
+    GATEWAY_TIMEOUT_MS: '100',
+  });
+  assert.equal((await post('/embeddings', batch)).status, 504);
+});
+
+test('Отключение клиента отменяет вызов эмбеддингов', { timeout: 4000 }, async (t) => {
+  const controller = new AbortController();
+  let closed;
+  const { post } = await setup(
+    t,
+    (res) => {
+      closed = once(res, 'close');
+      res.write('{"data":[');
+      controller.abort();
+    },
+    vectors,
+  );
+  await assert.rejects(post('/embeddings', batch, { signal: controller.signal }), {
+    name: 'AbortError',
+  });
   await closed;
 });

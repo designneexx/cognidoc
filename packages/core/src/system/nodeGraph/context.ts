@@ -5,6 +5,7 @@ import type {
   NodeGraph,
   NodeHypothesis,
 } from '@cognidoc/contracts';
+import { inputTokensForAdaptation } from '../../llm/contextWindow';
 import { FileStore } from '../being/fileStore';
 import { createFingerprint } from '../io/snapshots';
 import type { SourceExcerpt } from '../orchestration/inquiry';
@@ -167,10 +168,16 @@ export function promptFor(
     .map((id) => ctx.byId.get(id)!)
     .filter((n) => n.id === node.id || n.kind !== 'файл');
   const raw = ctx.snippets.get(node.id) ?? '';
-  const limit = Math.max(
+  const configuredLimit = Math.max(
     1,
     run.config.mode === 'fast' ? Math.min(3000, run.config.chunkChars) : run.config.maxFileChars,
   );
+  const inputTokens = inputTokensForAdaptation(run.config, {
+    model: run.config.models?.heavy ?? run.config.models?.fast,
+  });
+  const limit = Number.isFinite(inputTokens)
+    ? Math.min(configuredLimit, Math.max(256, Math.floor(inputTokens * 2.5)))
+    : configuredLimit;
   const limitations: string[] = [];
   if (contextLimited)
     limitations.push('Контекст частичный. Показана выборка связей или есть неразрешённые цели.');

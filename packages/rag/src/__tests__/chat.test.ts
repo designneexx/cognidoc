@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent } from '../chat/events';
 import { runChat } from '../chat/session';
+import { checkSufficiency } from '../chat/stages/gate';
 import { writeSingle } from '../chat/stages/write';
 import { createState } from '../chat/state';
 import type { CorpusSource } from '../corpus/load';
 import type { CorpusPage } from '../corpus/types';
-import type { Llm } from '../llm';
+import { INCOMPLETE_RESPONSE_WARNING, IncompleteResponseError, type Llm } from '../llm';
 import { buildCorpusMap } from '../retrieve/map';
 
 /**
@@ -153,6 +154,30 @@ const pages = [
 ];
 
 describe('разговор', () => {
+  it('не принимает оборванную проверку достаточности за подтверждение полноты', async () => {
+    const question = 'Как работает проект?';
+    const state = createState({ question, ask: question, normalised: false, maxSectionPages: 2 });
+    const llm: Llm = {
+      complete: async () => {
+        throw new IncompleteResponseError('{"enough":true,');
+      },
+      completeFull: async () => ({ text: '', stop: 'stop' }),
+      stream: async () => ({ text: '', stop: 'stop' }),
+    };
+
+    await expect(
+      checkSufficiency({
+        state,
+        source: source(pages),
+        inventory: '- src/index.ts',
+        llm,
+        config: config(),
+        round: 1,
+        emit: () => undefined,
+      }),
+    ).rejects.toBeInstanceOf(IncompleteResponseError);
+  });
+
   it('идёт потоком: чтобы читатель видел процесс, а не пустой экран', async () => {
     const llm = stubLlm({ answer: (onDelta) => (onDelta('кусок'), 'кусок') });
     const { events, emit } = collect();
@@ -662,6 +687,73 @@ describe('режим «Спроси Вики»: сводка и разделы',
     expect(done.at(-1)).toBe('done');
     expect(events.find((event) => event.type === 'answer-summary')).toMatchObject({
       summary: 'сводка',
+    });
+  });
+
+  it('сохраняет частичный ответ даже при обрыве внутри служебного блока', async () => {
+    const llm = stubLlm();
+    llm.stream = async (_params, emit) => {
+      const text = 'Полученный ответ\n<<НЕ ХВАТАЕТ>>\n';
+      emit(text);
+      return { text, stop: 'length' };
+    };
+    const { events, emit } = collect();
+    await runChat({
+      question: 'как запустить проект',
+      source: source(pages),
+      map: buildCorpusMap(pages),
+      llm,
+      config: config(),
+      mode: 'chat',
+      emit,
+    });
+    expect(events.find((event) => event.type === 'answer-done')).toMatchObject({
+      text: 'Полученный ответ\n\n' + INCOMPLETE_RESPONSE_WARNING,
+    });
+    expect(events.some((event) => event.type === 'answer-summary')).toBe(false);
+    expect(events.at(-1)).toMatchObject({ type: 'done', partial: true });
+  });
+
+  it('помечает оборванный reasoning-раздел и не суммирует его как полный', async () => {
+    const base = stubLlm({ sections: () => planOf(['Установка']) });
+    const partial = 'Частичный раздел без завершения';
+    const llm: Llm = {
+      complete: (params) => base.complete(params),
+      completeFull: (params) => base.completeFull(params),
+      async stream(params, emit) {
+        if (params.messages[0]?.content.includes('один раздел ответа')) {
+          emit(partial);
+          return { text: partial, stop: 'length' };
+        }
+
+        return base.stream(params, emit);
+      },
+    };
+    const { events, emit } = collect();
+
+    await runChat({
+      question: 'как запустить проект',
+      source: source(pages),
+      map: buildCorpusMap(pages),
+      llm,
+      config: config(),
+      mode: 'reasoning',
+      emit,
+    });
+
+    expect(events.find((event) => event.type === 'section-done')).toMatchObject({
+      body: expect.stringContaining(INCOMPLETE_RESPONSE_WARNING),
+    });
+    expect(events.some((event) => event.type === 'answer-summary')).toBe(false);
+    expect(events.at(-1)).toMatchObject({
+      type: 'done',
+      truncated: [],
+      partial: true,
+    });
+    expect(events).toContainEqual({
+      type: 'delta',
+      text: `\n\n${INCOMPLETE_RESPONSE_WARNING}`,
+      section: 0,
     });
   });
 

@@ -9,7 +9,9 @@ export {
   contextReserveTokens,
   estimateContextMessagesTokens,
   estimateContextTokens,
+  resolveCallBudget,
 } from './context-window.js';
+export type { CallBudgetDecision, CallBudgetInput, CallBudgetOptions } from './context-window.js';
 export type {
   ChatMessage,
   ChatProvider,
@@ -29,8 +31,10 @@ export type { EmbeddingProvider } from './embedding.js';
 export type {
   CoreSettings,
   LoadedConfig,
+  ModelTokenBudget,
   ProjectSettings,
   RagSettings,
+  TokenBudget,
   WorldMember,
   WorldSettings,
 } from './settings.js';

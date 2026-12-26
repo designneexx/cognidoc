@@ -157,7 +157,12 @@ export async function analyseComponent(
     }
   }
 
-  pieces = fitSourcePieces(pieces, ctx.config.contextTokens);
+  pieces = fitSourcePieces(
+    pieces,
+    ctx.config.contextTokens,
+    ctx.config.budget,
+    ctx.config.models?.heavy ?? ctx.config.models?.fast,
+  );
   if (pieces.length === 0) {
     throw new Error(`Компонента ${relPaths.join(', ')} не содержит читаемого текста`);
   }

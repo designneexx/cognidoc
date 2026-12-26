@@ -2,14 +2,19 @@ import { createHash } from 'node:crypto';
 import { relative } from 'node:path';
 import { assertPlanTarget, workspaceRootId, type PlanTarget } from '@cognidoc/apply';
 import { loadProjectConfig } from '@cognidoc/config';
-import type { CoreSettings, RagSettings } from '@cognidoc/contracts';
+import {
+  estimateContextMessagesTokens,
+  resolveCallBudget,
+  type CoreSettings,
+  type RagSettings,
+} from '@cognidoc/contracts';
 import { abortable, controlledLlm, createResearchControl, type RunControl } from './chat/control';
 import type { ChatEvent } from './chat/events';
 import { runChat } from './chat/session';
 import type { SemanticSearch } from './chat/stages/search';
 import { reduceQuestion } from './chat/stages/understand';
 import { createState } from './chat/state';
-import { loadRagConfig, type RagConfig } from './config';
+import { contextCharsOf, loadRagConfig, type RagConfig } from './config';
 import {
   corpusOf,
   parseDocumentation,
@@ -241,21 +246,34 @@ async function suggestionsFor(
   if (source.pages.length === 0) return [];
 
   try {
-    const catalog = renderCatalog(source.pages).slice(0, 20_000);
+    const catalog = renderCatalog(source.pages).slice(
+      0,
+      Math.min(20_000, contextCharsOf(config, config.routerModel)),
+    );
+    const messages = [
+      {
+        role: 'system' as const,
+        content: [
+          'Составь ровно три коротких вопроса-подсказки для раздела «Спроси Вики».',
+          'Вопросы должны быть разными, конкретными и отвечаться по предоставленному каталогу документации.',
+          'Не придумывай названия компонентов и факты. Верни JSON вида {"questions":["...","...","..."]}.',
+        ].join('\n'),
+      },
+      { role: 'user' as const, content: catalog },
+    ];
+    const decision = resolveCallBudget(
+      { contextTokens: config.contextTokens, budget: config.budget },
+      { model: config.routerModel },
+    );
+    if (
+      Number.isFinite(decision.inputTokens) &&
+      estimateContextMessagesTokens(messages) > decision.inputTokens
+    )
+      return fallback;
     const text = await llm.complete({
       model: config.routerModel,
       json: true,
-      messages: [
-        {
-          role: 'system',
-          content: [
-            'Составь ровно три коротких вопроса-подсказки для раздела «Спроси Вики».',
-            'Вопросы должны быть разными, конкретными и отвечаться по предоставленному каталогу документации.',
-            'Не придумывай названия компонентов и факты. Верни JSON вида {"questions":["...","...","..."]}.',
-          ].join('\n'),
-        },
-        { role: 'user', content: catalog },
-      ],
+      messages,
     });
     const parsed = JSON.parse(text) as { questions?: unknown };
     const questions = Array.isArray(parsed.questions)

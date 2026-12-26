@@ -56,7 +56,7 @@ const SYSTEM = [
 
 /** Бюджет материала: каждому разделу достаётся доля, пустых долей нет. */
 function materialBudget(config: RagConfig, count: number): number {
-  const physical = contextCharsOf(config);
+  const physical = contextCharsOf(config, config.heavyModel);
   const wanted = Math.max(MIN_SECTION_SHARE * count, Math.min(MAX_MATERIAL_CHARS, physical));
 
   // Минимум на раздел не должен обходить окно: иначе на маленькой модели
@@ -122,6 +122,7 @@ function summaryMessages(params: {
     system: SYSTEM,
     question: `ВОПРОС ЧИТАТЕЛЯ: ${questionFor(params.question, params.ask, params.config)}`,
     config: params.config,
+    model: params.config.heavyModel,
     blocks: [
       { heading: 'ЧТО УСТАНАВЛИВАЕТ РАЗБОР:', text: params.thesis },
       {

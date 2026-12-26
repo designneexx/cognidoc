@@ -1,6 +1,6 @@
-import { contextInputTokens, estimateContextTokens } from '@cognidoc/contracts';
+import { estimateContextTokens } from '@cognidoc/contracts';
 import type { RagConfig } from '../../config';
-import { contextCharsOf } from '../../config';
+import { resolveContextBudget, contextCharsOf } from '../../config';
 import type { Llm } from '../../llm';
 import { account, type ChatState } from '../state';
 import { contextMessages } from './budget';
@@ -53,7 +53,7 @@ export async function reduceQuestion(params: {
 }): Promise<{ ask: string; normalised: boolean }> {
   const limit = Math.min(
     params.config.deepQuestionChars,
-    Math.floor(contextCharsOf(params.config) / 5),
+    Math.floor(contextCharsOf(params.config, params.config.heavyModel) / 5),
   );
 
   if (params.question.length <= limit) {
@@ -63,23 +63,23 @@ export async function reduceQuestion(params: {
   // Порция — не больше половины безопасного бюджета и никогда больше самого
   // бюджета: на маленьком окне прежний нижний порог в `deepQuestionChars`
   // сам выводил запрос за предел.
-  const budget = contextCharsOf(params.config);
+  const budget = contextCharsOf(params.config, params.config.heavyModel);
   const size = Number.isFinite(budget)
     ? Math.max(1, Math.floor((budget - SYSTEM.length) / 2))
     : Math.max(limit, Math.floor(budget / 2));
+  const tokenLimit = resolveContextBudget(params.config, {
+    model: params.config.heavyModel,
+  }).inputTokens;
   let text = params.question;
   for (let pass = 0; pass < 4; pass++) {
     const parts: string[] = [];
-    for (const chunk of chunksOf(
-      text,
-      Math.min(size, 20_000),
-      contextInputTokens(params.config.contextTokens) / 2,
-    )) {
+    for (const chunk of chunksOf(text, Math.min(size, 20_000), tokenLimit / 2)) {
       const messages = contextMessages({
         system: SYSTEM,
         question: chunk,
         blocks: [],
         config: params.config,
+        model: params.config.heavyModel,
       });
       account(params.state, messages);
       parts.push((await params.llm.complete({ model: params.config.heavyModel, messages })).trim());

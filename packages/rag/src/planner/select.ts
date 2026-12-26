@@ -7,6 +7,7 @@ import type { CorpusPage } from '../corpus/types';
 import type { Llm } from '../llm';
 import { truncate } from '../retrieve/budget';
 import { lexicalScores } from '../retrieve/lexical';
+import { planningReserve } from './budget';
 import { parseLenientJson } from './lenient';
 
 /**
@@ -343,12 +344,15 @@ export async function selectFiles(params: {
   // До модели: отказ вызова не должен стирать выбор, сделанный в задаче.
   const explicit = explicitPaths(params.task, params.source.pages);
   const hint = scopeHint(explicit.edit, explicit.create);
+  const maxTokens = planningReserve(params.config, params.config.routerModel);
 
   const messages = contextMessages({
     system: SYSTEM,
     question: [`ЗАДАЧА: ${params.task}`, hint, params.context].filter(Boolean).join('\n\n'),
     blocks: [{ heading: 'ОГЛАВЛЕНИЕ (может быть сокращено):', text: renderCatalog(params.source) }],
     config: params.config,
+    model: params.config.routerModel,
+    maxTokens,
   });
 
   const byPath = new Map(params.source.pages.map((page) => [page.path, page]));
@@ -356,11 +360,17 @@ export async function selectFiles(params: {
   let chosen: FileSelection;
 
   try {
-    const raw = await params.llm.complete({
+    const response = await params.llm.completeFull({
       model: params.config.routerModel,
+      maxTokens,
       json: true,
       messages,
     });
+
+    // Оборванный отбор не принимаем. Явные пути и лексический запасной поиск
+    // надёжнее, чем синтаксически восстановленный префикс JSON.
+    if (response.stop !== 'stop') throw new Error(`отбор оборван: ${response.stop}`);
+    const raw = response.text;
 
     /**
      * Разбор тот же, что у плана: ответ отбора тоже приходит от слабой модели

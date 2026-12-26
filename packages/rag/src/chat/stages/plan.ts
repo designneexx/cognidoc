@@ -61,6 +61,7 @@ export async function decompose(params: {
       { heading: 'Оглавление (сокращение не означает отсутствие файлов):', text: params.catalog },
     ],
     config: params.config,
+    model: params.config.routerModel,
   });
 
   account(params.state, messages);

@@ -2,8 +2,7 @@ import { buildCallFlow } from '../calls/fromDocs';
 import { resolveCallRoots } from '../calls/roots';
 import type { RagConfig } from '../config';
 import { renderCatalog, renderInventory, type CorpusSource } from '../corpus/load';
-import type { ChatMessage, Llm } from '../llm';
-import { describeFailure } from '../llm';
+import { describeFailure, type ChatMessage, type Llm } from '../llm';
 import type { CorpusMap } from '../retrieve/map';
 import type { ChatEvent, Emit } from './events';
 import { buildPipeline, wantsCallFlow, wantsPipeline } from './pipeline';
@@ -324,7 +323,12 @@ export async function runChat(params: ChatParams): Promise<void> {
 
         let explanation = '';
         if (reasoning && functionalNodes.length > 0) {
-          const messages = callFlowMessages(callTree, promptQuestion(questionState), params.config);
+          const messages = callFlowMessages(
+            callTree,
+            promptQuestion(questionState),
+            params.config,
+            params.config.answerModel,
+          );
           try {
             if (messages.length)
               explanation = await params.llm.complete({
@@ -364,24 +368,27 @@ export async function runChat(params: ChatParams): Promise<void> {
 
       send({ type: 'answer-done', text: result.text });
       if (!alive()) return;
-      try {
-        await writeAnswerSummary({
-          question: questionState.ask,
-          answer: result.text,
-          llm: params.llm,
-          config: params.config,
-          state: questionState,
-          emit: send,
-        });
-      } catch (error) {
-        if (isCancellation(error)) throw error;
-        send({ type: 'stage', stage: 'write', note: 'Краткое резюме недоступно; ответ готов' });
+      if (!result.incomplete) {
+        try {
+          await writeAnswerSummary({
+            question: questionState.ask,
+            answer: result.text,
+            llm: params.llm,
+            config: params.config,
+            state: questionState,
+            emit: send,
+          });
+        } catch (error) {
+          if (isCancellation(error)) throw error;
+          send({ type: 'stage', stage: 'write', note: 'Краткое резюме недоступно; ответ готов' });
+        }
       }
       if (!alive()) return;
       send({
         type: 'done',
         sources: pages.map((page) => page.path),
         truncated: result.truncated,
+        ...(result.incomplete ? { partial: true } : {}),
         usage: usageOf(questionState, pages.length),
       });
 
@@ -424,20 +431,28 @@ export async function runChat(params: ChatParams): Promise<void> {
      * разделов, как только приходит. Если сводка не получилась, ответ всё
      * равно полный — разделы уже написаны и отданы.
      */
-    try {
-      await writeOverview({
-        question: questionState.question,
-        ask: questionState.ask,
-        thesis: plan.thesis,
-        sections: written.sections,
-        llm: params.llm,
-        config: params.config,
-        state: questionState,
-        emit: send,
+    if (written.incomplete) {
+      send({
+        type: 'stage',
+        stage: 'write',
+        note: 'Сводку пропускаю: один или несколько разделов оборвались на лимите токенов',
       });
-    } catch (error) {
-      if (isCancellation(error)) throw error;
-      send({ type: 'stage', stage: 'write', note: 'Сводку собрать не удалось' });
+    } else {
+      try {
+        await writeOverview({
+          question: questionState.question,
+          ask: questionState.ask,
+          thesis: plan.thesis,
+          sections: written.sections,
+          llm: params.llm,
+          config: params.config,
+          state: questionState,
+          emit: send,
+        });
+      } catch (error) {
+        if (isCancellation(error)) throw error;
+        send({ type: 'stage', stage: 'write', note: 'Сводку собрать не удалось' });
+      }
     }
 
     if (!alive()) return;
@@ -446,6 +461,7 @@ export async function runChat(params: ChatParams): Promise<void> {
       type: 'done',
       sources: written.sources,
       truncated: [],
+      ...(written.incomplete ? { partial: true } : {}),
       usage: usageOf(questionState, pages.length),
     });
   } catch (error) {

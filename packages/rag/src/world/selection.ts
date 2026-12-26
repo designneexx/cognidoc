@@ -184,7 +184,10 @@ export async function selectGalaxies(options: {
   let selected: Division | undefined;
   if (settings.provider || settings.customLlm) {
     try {
-      const budget = Math.floor(Math.min(24000, contextCharsOf(config)) / 3);
+      const maxTokens = Math.min(4096, 500 + members.length * 120);
+      const budget = Math.floor(
+        Math.min(24000, contextCharsOf(config, config.routerModel, maxTokens)) / 3,
+      );
       const task =
         request.task.length <= budget
           ? request.task
@@ -192,6 +195,8 @@ export async function selectGalaxies(options: {
       const messages = contextMessages({
         system,
         config,
+        model: config.routerModel,
+        maxTokens,
         cap: 24000,
         question:
           'Задача\n' +
@@ -217,7 +222,7 @@ export async function selectGalaxies(options: {
         messages,
         json: true,
         signal,
-        maxTokens: Math.min(4096, 500 + members.length * 120),
+        maxTokens,
       });
       if (response.stop !== 'length') {
         const data = division.parse(extractJson(response.text));

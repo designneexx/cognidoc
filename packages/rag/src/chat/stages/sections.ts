@@ -3,7 +3,13 @@ import { isTestPath, type CorpusSource } from '../../corpus/load';
 import { readingSource, sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
 import { extractJson } from '../../json';
-import type { ChatMessage, Llm } from '../../llm';
+import {
+  INCOMPLETE_RESPONSE_WARNING,
+  IncompleteResponseError,
+  withIncompleteResponseWarning,
+  type ChatMessage,
+  type Llm,
+} from '../../llm';
 import { renderSourceExcerpt } from '../../research/excerpts';
 import { allocateByNeed, truncate } from '../../retrieve/budget';
 import { lexicalScores } from '../../retrieve/lexical';
@@ -179,6 +185,7 @@ export async function planSections(params: {
     question: `ВОПРОС ИЛИ ЗАДАЧА:\n${promptQuestion(params.state)}`,
     blocks: [{ heading: 'МАТЕРИАЛ:', text: renderMaterialIndex(params.pages) }],
     config: params.config,
+    model: params.config.heavyModel,
   });
 
   account(params.state, messages);
@@ -520,7 +527,7 @@ async function streamSection(params: {
   model: string;
   emit: Emit;
   index: number;
-}): Promise<string> {
+}): Promise<{ text: string; incomplete: boolean }> {
   let accumulated = '';
   let shown = 0;
   let summarySent = false;
@@ -555,7 +562,12 @@ async function streamSection(params: {
     params.emit({ type: 'delta', text: tail.slice(shown), section: params.index });
   }
 
-  return answer.text;
+  if (answer.stop === 'length') {
+    const warning = `${answer.text.trimEnd() ? '\n\n' : ''}${INCOMPLETE_RESPONSE_WARNING}`;
+    params.emit({ type: 'delta', text: warning, section: params.index });
+  }
+
+  return { text: answer.text, incomplete: answer.stop === 'length' };
 }
 
 /**
@@ -576,7 +588,8 @@ async function writeSectionText(params: {
   index: number;
   present: string[];
   alive: () => boolean;
-}): Promise<string> {
+}): Promise<{ text: string; incomplete: boolean }> {
+  let incomplete = false;
   let text = '';
   let supplement = '';
   let draft = '';
@@ -587,20 +600,36 @@ async function writeSectionText(params: {
 
     const messages = withSupplement(params.messages, supplement, draft, {
       config: params.config,
+      model: params.config.heavyModel,
       question: promptQuestion(params.state),
     });
     account(params.state, messages);
 
-    text =
-      attempt === 0
-        ? await streamSection({
-            messages,
-            llm: params.llm,
-            model: params.config.heavyModel,
-            emit: params.emit,
-            index: params.index,
-          })
-        : await params.llm.complete({ model: params.config.heavyModel, messages });
+    try {
+      if (attempt === 0) {
+        ({ text, incomplete } = await streamSection({
+          messages,
+          llm: params.llm,
+          model: params.config.heavyModel,
+          emit: params.emit,
+          index: params.index,
+        }));
+      } else {
+        text = await params.llm.complete({ model: params.config.heavyModel, messages });
+        incomplete = false;
+      }
+    } catch (error) {
+      if (!(error instanceof IncompleteResponseError)) throw error;
+      if (!incomplete) {
+        params.emit({
+          type: 'delta',
+          text: `${text.trimEnd() ? '\n\n' : ''}${INCOMPLETE_RESPONSE_WARNING}`,
+          section: params.index,
+        });
+      }
+      incomplete = true;
+      break;
+    }
 
     const { body, gaps } = splitGaps(text);
     text = body;
@@ -628,7 +657,7 @@ async function writeSectionText(params: {
     draft = body;
   }
 
-  return text;
+  return { text, incomplete };
 }
 
 export async function writeSections(params: {
@@ -640,9 +669,10 @@ export async function writeSections(params: {
   config: RagConfig;
   emit: Emit;
   alive: () => boolean;
-}): Promise<{ sources: string[]; sections: WrittenSection[] }> {
+}): Promise<{ sources: string[]; sections: WrittenSection[]; incomplete: boolean }> {
   const written: WrittenSection[] = [];
   const sources = new Set<string>();
+  let incomplete = false;
   // Половина безопасного бюджета на раздел: остальное уходит в предыдущие
   // разделы и в системную установку. Нижнего порога в 4 000 нет: на маленьком
   // окне он сам выводил раздел за предел, и запрос отвергался целиком.
@@ -675,6 +705,7 @@ export async function writeSections(params: {
       system: WRITE_SYSTEM,
       question: `ВОПРОС РАЗБОРА: ${question}\nРАЗДЕЛ: ${section.title}\nВОПРОС РАЗДЕЛА: ${section.question}`,
       config: params.config,
+      model: params.config.heavyModel,
       blocks: [
         { heading: 'ЧТО УСТАНАВЛИВАЕТ РАЗБОР:', text: params.plan.thesis },
         { heading: 'ЗАЧЕМ:', text: section.why ?? '' },
@@ -719,20 +750,26 @@ export async function writeSections(params: {
       alive: params.alive,
     });
 
-    const split = splitSummary(answer);
+    const split = splitSummary(answer.text);
+    const sectionIncomplete = answer.incomplete;
+    const summary = sectionIncomplete
+      ? withIncompleteResponseWarning(split.summary)
+      : split.summary;
+    incomplete ||= sectionIncomplete;
+    const body = split.body || split.summary;
 
     // Суть уточняется по итоговому тексту: первая попытка могла не содержать
     // дочитанных строк, а карточка обязана показывать последнюю версию.
-    if (split.summary) {
-      params.emit({ type: 'section-summary', index, summary: split.summary });
+    if (summary) {
+      params.emit({ type: 'section-summary', index, summary });
     }
 
     params.emit({
       type: 'section-done',
       index,
       title: section.title,
-      summary: split.summary,
-      body: split.body || split.summary,
+      summary,
+      body: sectionIncomplete ? withIncompleteResponseWarning(body) : body,
     });
     params.emit({ type: 'section', index, title: section.title, phase: 'end' });
 
@@ -747,5 +784,5 @@ export async function writeSections(params: {
     });
   }
 
-  return { sources: [...sources], sections: written };
+  return { sources: [...sources], sections: written, incomplete };
 }

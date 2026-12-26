@@ -1,12 +1,21 @@
-import { contextInputTokens } from '@cognidoc/contracts';
+import type { TokenBudget } from '@cognidoc/contracts';
+import { inputTokensForAdaptation } from '../../llm/contextWindow';
 import type { DeepSource } from '../nodeGraph/deepSources';
 
 export type DeepBatch = { first: string; last: string; ids: string[]; text: string };
 
 /** Не теряем хвост длинного объявления и не передаём автору весь файл.
  * Резерв оставлен под инструкции, сигнатуру и адрес центрального узла. */
-export function deepBatches(sources: DeepSource[], window: number): DeepBatch[] {
-  const size = Math.min(12000, Math.max(1200, contextInputTokens(window) - 4500));
+export function deepBatches(
+  sources: DeepSource[],
+  window: number,
+  budget?: TokenBudget,
+  model?: string,
+): DeepBatch[] {
+  const inputTokens = inputTokensForAdaptation({ contextTokens: window, budget }, { model });
+  const size = Number.isFinite(inputTokens)
+    ? Math.min(12000, Math.max(1200, Math.floor(inputTokens * 2.5) - 4500))
+    : 12000;
   const batches: DeepBatch[] = [];
   let batch: DeepBatch = { first: '', last: '', ids: [], text: '' };
   function flush() {

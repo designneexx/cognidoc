@@ -25,6 +25,102 @@ function page(path: string): CorpusPage {
 }
 
 describe('планировщик с окном 32K', () => {
+  it('сокращает фрагменты при выходе 512 и сохраняет хвост при окнах 8K–32K', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cognidoc-plan-budget-'));
+    const path = 'src/data.ts';
+    const target = 'export const ENABLED = false;';
+    const body = [
+      ...Array.from({ length: 900 }, (_, i) => `export const value${i} = ${i};`),
+      target,
+    ].join('\n');
+    const run = async (requestTokens: number, maxOutputTokens: number, planMaxFragments = 28) => {
+      const calls: CompleteParams[] = [];
+      const llm: Llm = {
+        async complete() {
+          return JSON.stringify({ edit: [path] });
+        },
+        async completeFull(params) {
+          calls.push(params);
+          return { text: await this.complete(params), stop: 'stop' };
+        },
+        async stream(params, emit) {
+          calls.push(params);
+          const text = params.json
+            ? JSON.stringify({
+                summary: 'Изменение флага',
+                steps: [{ order: 1, file: path, title: 'Флаг', action: 'Включить флаг' }],
+                operations: params.messages.at(-1)!.content.includes(target)
+                  ? [{ op: 'patch', path, find: target, replace: 'export const ENABLED = true;' }]
+                  : [],
+              })
+            : 'План предложен.';
+          emit(text);
+          return { text, stop: 'stop' };
+        },
+      };
+      const result = await buildPlan({
+        task: `В ${path} включи флаг.`,
+        projectDir: root,
+        source: { pages: [{ ...page(path), summary: 'Флаги' }], lines: () => [], slice: () => '' },
+        inventory: path,
+        llm,
+        config: {
+          ...loadRagConfig({
+            contextTokens: 32_768,
+            budget: { requestTokens, maxOutputTokens },
+          }),
+          planChunkChars: 22_000,
+          planOverlapLines: 1,
+          planMaxFragments,
+        },
+      });
+      for (const call of calls) {
+        expect(call.maxTokens).toBeGreaterThanOrEqual(256);
+        expect(call.maxTokens).toBeLessThanOrEqual(maxOutputTokens);
+        expect(estimateContextMessagesTokens(call.messages)).toBeLessThanOrEqual(
+          contextInputTokens(requestTokens, call.maxTokens),
+        );
+      }
+      const fragments = calls
+        .map((call) => call.messages.at(-1)!.content)
+        .filter((text) => text.includes('ИСХОДНИК (только этот участок)'))
+        .map((text) => text.split('```')[1]!);
+      return { fragments, result };
+    };
+    try {
+      await mkdir(join(root, 'src'));
+      await writeFile(join(root, path), body);
+      const small = await run(32_768, 512);
+      const large = await run(32_768, 16_384);
+      expect(large.fragments.length).toBeGreaterThan(1);
+      expect(small.fragments.length).toBeGreaterThan(large.fragments.length);
+      expect(Math.max(...small.fragments.map((part) => part.length))).toBeLessThan(
+        Math.max(...large.fragments.map((part) => part.length)),
+      );
+      for (const { fragments, result } of [
+        small,
+        large,
+        await run(8_192, 16_384),
+        await run(16_384, 16_384),
+      ]) {
+        expect(fragments.at(-1)).toContain(target);
+        expect(result.truncated).toEqual([]);
+        expect(result.instructions.operations).toHaveLength(1);
+      }
+      const limited = await run(32_768, 512, 2);
+      expect(limited.fragments).toHaveLength(2);
+      expect(limited.result.truncated).toEqual([path]);
+      expect(limited.result.missing.join(' ')).toContain('Показано 2 из');
+
+      // При том же входе средний файл целиком помещается только при большом выходе.
+      await writeFile(join(root, path), body.slice(-6_000));
+      expect((await run(32_768, 16_384)).fragments).toEqual([]);
+      expect((await run(32_768, 512)).fragments.at(-1)).toContain(target);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('делит даже длинную строку без потерь и при лимите отдаёт приоритет найденному узлу', () => {
     const path = 'src/data.ts';
     const longLine = 'x'.repeat(1999) + '🌿' + 'x'.repeat(5999);

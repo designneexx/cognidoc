@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { applyToText, assertNoLinks, resolveInside } from '@cognidoc/apply';
 import type { Dropped, Instructions, Operation, PlanStep } from '@cognidoc/apply';
-import { estimateContextMessagesTokens } from '@cognidoc/contracts';
+import { estimateContextMessagesTokens, resolveCallBudget } from '@cognidoc/contracts';
 import { controlledLlm } from '../chat/control';
 import type { RagConfig } from '../config';
 import { contextCharsOf } from '../config';
@@ -12,7 +12,8 @@ import { readSource } from '../corpus/source';
 import type { SourceStatus } from '../corpus/types';
 import type { Llm } from '../llm';
 import { truncate } from '../retrieve/budget';
-import { attempt, stepKey, type Attempt } from './attempt';
+import { attempt, MIN_PLAN_OUTPUT_TOKENS, stepKey, type Attempt } from './attempt';
+import { planningReserve } from './budget';
 import { diffsOf, type FileDiff } from './diff';
 import type { PlanEmitter } from './events';
 import { withFallbackSteps } from './fallback';
@@ -115,19 +116,48 @@ export type PlanParams = {
   emit?: PlanEmitter;
 };
 
+/** Оценка размера кода и полей JSON в ответе Планировщика. */
+const OUTPUT_CHARS_PER_TOKEN = 2.2;
+
+function stageLimit(config: RagConfig): number {
+  return Math.min(
+    Math.floor(config.outputCharBudget / OUTPUT_CHARS_PER_TOKEN),
+    config.planMaxOutputTokens ?? 16_384,
+  );
+}
+
+function materialWindow(config: RagConfig): number {
+  const reserve = planningReserve(config, config.answerModel, stageLimit(config));
+  return contextCharsOf(config, config.answerModel, reserve);
+}
+
 function budgetOf(params: PlanParams): number {
   // Через предел окна модели: настроенный бюджет может быть больше окна,
   // и планировщик отправлял материал, который провайдер отвергал целиком.
   // Нижнего порога в 8 000 нет: на маленьком окне он сам нарушал предел.
+  // Сначала резервируем место под ответ планировщика. Иначе окно 32K
+  // полностью занимал бы исходник, и JSON-плану не оставалось бы места.
   const available =
-    contextCharsOf(params.config) -
+    materialWindow(params.config) -
     params.inventory.length -
-    PLAN_SYSTEM.length -
+    (params.mode === 'outline' ? OUTLINE_SYSTEM : PLAN_SYSTEM).length -
     params.task.length -
     (params.context?.length ?? 0);
   // Половина остаётся фрагменту и пояснениям повторного запроса: общий материал
   // сопровождает каждый фрагмент крупного файла и не должен занимать окно целиком.
   return Math.max(0, Math.floor((available - 4000) / 2));
+}
+
+/**
+ * Одна часть может потребовать замены всего показанного кода. При небольшом
+ * выходе отправляем меньшие части, даже если исходник помещается на входе.
+ * Оценка дополняет ограничения по входу и числу частей в renderMaterial.
+ */
+function editSourceLimit(config: RagConfig): number {
+  const output = planningReserve(config, config.answerModel, stageLimit(config));
+  return output === undefined
+    ? Number.POSITIVE_INFINITY
+    : Math.floor(Math.max(output, MIN_PLAN_OUTPUT_TOKENS) * OUTPUT_CHARS_PER_TOKEN);
 }
 
 /**
@@ -144,15 +174,15 @@ function budgetOf(params: PlanParams): number {
  * честный отказ до отправки, а не обрезку на середине JSON.
  */
 export function maxTokensOf(config: RagConfig, content: string, system = PLAN_SYSTEM): number {
-  const wanted = Math.floor(config.outputCharBudget / 2.2);
-  const inputTokens = estimateContextMessagesTokens([{ content: system }, { content }]);
-  // Размер окна и максимальная длина одного ответа у сервера могут различаться.
-  const room =
-    config.contextTokens > 0
-      ? config.contextTokens - Math.ceil(config.contextTokens * 0.1) - inputTokens
-      : Number.POSITIVE_INFINITY;
-
-  return Math.max(0, Math.min(wanted, room, config.planMaxOutputTokens ?? 16_384));
+  const maxTokens = stageLimit(config);
+  if (maxTokens < MIN_PLAN_OUTPUT_TOKENS) return 0;
+  const decision = resolveCallBudget(config, {
+    model: config.answerModel,
+    maxTokens,
+    inputTokens: estimateContextMessagesTokens([{ content: system }, { content }]),
+    minOutputTokens: MIN_PLAN_OUTPUT_TOKENS,
+  });
+  return decision.feasible ? decision.maxTokens : 0;
 }
 
 async function chooseFiles(params: PlanParams): Promise<FileSelection> {
@@ -589,6 +619,10 @@ type Draft = {
   summary: string;
   steps: PlanStep[];
   operations: Operation[];
+  /** Файлы, у которых оборванный ответ не восстановил отброшенную операцию. */
+  incompleteFiles: Set<string>;
+  /** Фрагменты, по которым не получен полный разбираемый ответ. */
+  incompleteFragments: Set<string>;
   dropped: Dropped[];
   notes: string[];
   /** Ответы модели, которые не разобрались: их сохраняем при отказе. */
@@ -601,6 +635,8 @@ function createDraft(): Draft {
     summary: '',
     steps: [],
     operations: [],
+    incompleteFiles: new Set(),
+    incompleteFragments: new Set(),
     dropped: [],
     notes: [],
     raws: [],
@@ -707,6 +743,10 @@ function absorb(draft: Draft, result: Attempt, scope: PlanScope, notes: string[]
    */
   const cut = isTruncated(result);
   const rawOps = result.instructions.operations;
+  if (cut && rawOps.length > 0) {
+    const tail = rawOps[rawOps.length - 1]!;
+    if (tail.op !== 'install') draft.incompleteFiles.add(normalisePath(tail.path));
+  }
   const { operations, notes: cutNotes } =
     cut && !scope.outline
       ? dropCutTail(rawOps)
@@ -770,6 +810,11 @@ function absorb(draft: Draft, result: Attempt, scope: PlanScope, notes: string[]
       draft.notes.push(
         `${operation.path}: конфликт версий правки. Проверьте вручную, оставлено первое предложение.`,
       );
+    }
+    // Предыдущая операция по тому же файлу не подтверждает обрезанный хвост.
+    // Снимаем отметку только когда полный ответ добавил новую операцию.
+    if (!cut && !duplicate && operation.op !== 'install') {
+      draft.incompleteFiles.delete(normalisePath(operation.path));
     }
   }
 
@@ -1009,8 +1054,82 @@ async function callPlan(
      * ответ с операциями проигрывал по счёту оборванному ответу с шагами,
      * и операции терялись снова.
      */
-    const prefer = result.parseIssue ? !again.parseIssue : scoreOf(again) >= scoreOf(result);
-    if (prefer) result = again;
+    /**
+     * Компактный повтор намеренно содержит только операции. Нельзя сравнивать
+     * его с исходным ответом по счёту: длинный ответ часто имеет больше шагов,
+     * но последняя операция в нём как раз оборвана. Сохраняем проверенные шаги
+     * и предыдущие операции, заменяем затронутый файл полной операцией и
+     * снимаем признак обрыва.
+     */
+    if (isTruncated(result) && !again.parseIssue && !isTruncated(again)) {
+      const tail = result.instructions.operations.at(-1);
+      const recoveredTail =
+        (!tail &&
+          (again.instructions.operations.length > 0 || again.instructions.steps.length > 0)) ||
+        (tail?.op === 'install'
+          ? again.instructions.operations.some((operation) => operation.op === 'install')
+          : tail
+            ? again.instructions.operations.some(
+                (operation) =>
+                  operation.op !== 'install' &&
+                  normalisePath(operation.path) === normalisePath(tail.path),
+              )
+            : false);
+
+      if (recoveredTail) {
+        const prefix = tail
+          ? result.instructions.operations.slice(0, -1)
+          : result.instructions.operations;
+        const compact = again.instructions.operations;
+        const operations = [
+          // Отбрасываем только оборванный хвост. Предшествующие правки по
+          // этому же файлу остаются, если новая операция опирается на их итог.
+          ...prefix.filter(
+            (previous) =>
+              !compact.some((next) => {
+                if (previous.op === 'install' || next.op === 'install') {
+                  return (
+                    previous.op === 'install' &&
+                    next.op === 'install' &&
+                    previous.packages.join(',') === next.packages.join(',')
+                  );
+                }
+                if (normalisePath(previous.path) !== normalisePath(next.path)) return false;
+                if (previous.op === 'patch' && next.op === 'patch') {
+                  // Совпадающий якорь повторяет предыдущую правку.
+                  return previous.find === next.find;
+                }
+                return true;
+              }),
+          ),
+          ...compact,
+        ];
+        const seenSteps = new Set<string>();
+        const steps = [...result.instructions.steps, ...again.instructions.steps].filter((step) => {
+          const key = stepKey(step);
+          if (seenSteps.has(key)) return false;
+          seenSteps.add(key);
+          return true;
+        });
+        result = {
+          ...result,
+          instructions: {
+            ...result.instructions,
+            summary: result.instructions.summary || again.instructions.summary,
+            steps,
+            operations,
+          },
+          stop: again.stop,
+          truncated: false,
+          parseIssue: undefined,
+          parseProblem: undefined,
+          raw: again.raw,
+        };
+      }
+    } else {
+      const prefer = result.parseIssue ? !again.parseIssue : scoreOf(again) >= scoreOf(result);
+      if (prefer) result = again;
+    }
   }
 
   if (result.raw) draft.raws.push(result.raw);
@@ -1038,7 +1157,9 @@ function filesUncovered(draft: Draft, files: { path: string; text: string }[]): 
     if (operation.op !== 'install') mentioned.add(operation.path);
   }
 
-  return files.filter((file) => !mentioned.has(file.path));
+  return files.filter(
+    (file) => !mentioned.has(file.path) || draft.incompleteFiles.has(normalisePath(file.path)),
+  );
 }
 
 async function retryPerFile(
@@ -1049,9 +1170,15 @@ async function retryPerFile(
   cut: boolean,
   scope: PlanScope,
 ): Promise<void> {
-  if (!cut || files.length === 0) return;
+  if (files.length === 0) return;
 
-  const left = filesUncovered(draft, files);
+  const pending = new Set(files.map((file) => normalisePath(file.path)));
+  if (!cut && ![...draft.incompleteFiles].some((path) => pending.has(path))) return;
+
+  const uncovered = filesUncovered(draft, files);
+  const left = cut
+    ? uncovered
+    : uncovered.filter((file) => draft.incompleteFiles.has(normalisePath(file.path)));
   if (left.length === 0) return;
 
   params.emit?.({
@@ -1139,6 +1266,8 @@ async function planChunked(
   base: string,
 ): Promise<void> {
   for (const fragment of chunk.fragments) {
+    const coverage = `${normalisePath(chunk.path)}#${fragment.index}`;
+    draft.incompleteFragments.add(coverage);
     params.emit?.({
       type: 'stage',
       stage: 'write',
@@ -1171,6 +1300,14 @@ async function planChunked(
         ? [`${chunk.path}: ответ по части ${fragment.index + 1} оборван по пределу вывода`]
         : []),
     ]);
+    if (
+      !result.parseIssue &&
+      result.stop === 'stop' &&
+      !result.truncated &&
+      result.dropped.length === 0
+    ) {
+      draft.incompleteFragments.delete(coverage);
+    }
   }
 }
 
@@ -1429,11 +1566,17 @@ async function buildReport(
     .join('\n');
 
   try {
+    const maxTokens = maxTokensOf(params.config, content, REPORT_SYSTEM);
+    if (maxTokens < MIN_PLAN_OUTPUT_TOKENS) {
+      throw new Error(
+        `для отчёта доступно ${maxTokens} токенов ответа, нужно не меньше ${MIN_PLAN_OUTPUT_TOKENS}`,
+      );
+    }
     const result = await params.llm.stream(
       {
         model: params.config.answerModel,
         json: false,
-        maxTokens: maxTokensOf(params.config, content, REPORT_SYSTEM),
+        maxTokens,
         messages: [
           { role: 'system', content: REPORT_SYSTEM },
           { role: 'user', content },
@@ -1442,7 +1585,23 @@ async function buildReport(
       () => undefined,
     );
     const report = result.text.trim();
-    if (report) return report;
+    if (report && result.stop === 'stop') return report;
+    if (report) {
+      return [
+        '## Статус отчёта',
+        'Отчёт оборван по пределу ответа модели. Ниже приведён только черновик.',
+        '',
+        '## Черновик отчёта',
+        report,
+        '',
+        '## Подтверждённые сведения',
+        facts.instructions.summary,
+        ...facts.instructions.steps.map((step) => `- ${step.file}: ${step.action}`),
+        '',
+        '## Ограничения',
+        '- Полный отчёт не получен. Не делайте выводов по отсутствующим разделам.',
+      ].join('\n');
+    }
   } catch (error) {
     params.signal?.throwIfAborted();
     const reason = error instanceof Error ? error.message : String(error);
@@ -1492,7 +1651,7 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
   // чтобы размер репозитория не вытеснил задачу и фактические цели правки.
   params = {
     ...params,
-    inventory: truncate(params.inventory, Math.floor(contextCharsOf(params.config) * 0.1)),
+    inventory: truncate(params.inventory, Math.floor(materialWindow(params.config) * 0.1)),
   };
   const selection = await chooseFiles(params);
   const originals = new Map<string, string | null>();
@@ -1503,6 +1662,7 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
     budgetOf(params),
     params.config,
     params.mode === 'outline',
+    editSourceLimit(params.config),
   );
 
   /**
@@ -1643,6 +1803,7 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
       Math.max(0, budgetOf(params) - materialText(material).length),
       params.config,
       scope.outline,
+      editSourceLimit(params.config),
     );
 
     /**
@@ -1906,13 +2067,25 @@ export async function buildPlan(params: PlanParams): Promise<PlanBuildResult> {
     );
   }
   signal?.throwIfAborted();
+  const incompleteChunkPaths = [...draft.incompleteFragments].map((item) =>
+    item.slice(0, item.lastIndexOf('#')),
+  );
+  const omittedChunkPaths = currentMaterial.chunked
+    .filter(
+      (chunk) =>
+        chunk.totalFragments !== undefined && chunk.fragments.length < chunk.totalFragments,
+    )
+    .map((chunk) => chunk.path);
+  const truncated = [
+    ...new Set([...draft.incompleteFiles, ...incompleteChunkPaths, ...omittedChunkPaths]),
+  ];
   return {
     instructions: finalInstructions,
     sources,
     diffs,
     report,
     missing: finalMissing,
-    truncated: currentMaterial.chunked.map((item) => item.path),
+    truncated,
     files: [...reports.values()],
   };
 }

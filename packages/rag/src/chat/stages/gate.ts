@@ -1,7 +1,7 @@
 import type { RagConfig } from '../../config';
 import type { CorpusSource } from '../../corpus/load';
 import { extractJson } from '../../json';
-import type { Llm } from '../../llm';
+import { IncompleteResponseError, type Llm } from '../../llm';
 import { gateSchema, type Gate } from '../../schemas/chat';
 import type { Emit, MissingItem } from '../events';
 import { account, materialPages, type ChatState } from '../state';
@@ -96,6 +96,7 @@ export async function checkSufficiency(params: {
       { heading: 'УЖЕ ОТОБРАНО:', text: renderBriefs(params.state, params.config.gateBriefs) },
     ],
     config: params.config,
+    model: params.config.routerModel,
   });
 
   account(params.state, messages);
@@ -113,7 +114,8 @@ export async function checkSufficiency(params: {
     // Не разобралось — считаем, что хватило: добор без плана хуже, чем ответ
     // по тому, что есть. Отказ проверки не должен превращаться в отказ ответа.
     gate = parsed.success ? parsed.data : { enough: true, missing: [] };
-  } catch {
+  } catch (error) {
+    if (error instanceof IncompleteResponseError) throw error;
     gate = { enough: true, missing: [] };
   }
 

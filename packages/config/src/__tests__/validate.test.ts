@@ -29,6 +29,29 @@ afterEach(() => {
 });
 
 describe('валидация', () => {
+  it('принимает общий бюджет и точные профили моделей, отклоняет неверный запас', async () => {
+    const budget = {
+      requestTokens: 64_000,
+      maxOutputTokens: 16_000,
+      safetyMargin: 0.1,
+      adaptive: true,
+      models: { 'small-model': { contextTokens: 32_000, requestTokens: 28_000 } },
+    };
+    const dir = withConfig(
+      'cognidoc.config.mjs',
+      'export default ' + JSON.stringify({ core: { budget }, rag: { budget } }),
+    );
+    const { settings } = await loadProjectConfig({ start: dir });
+    expect(settings.core?.budget).toEqual(budget);
+    expect(settings.rag?.budget).toEqual(budget);
+
+    const invalid = withConfig(
+      'cognidoc.config.mjs',
+      'export default ' + JSON.stringify({ core: { budget: { safetyMargin: 0.75 } } }),
+    );
+    await expect(loadProjectConfig({ start: invalid })).rejects.toThrow('core.budget.safetyMargin');
+  });
+
   it('принимает явное включение узлового режима и проверяет его параметры', async () => {
     const nodeGraph = {
       enabled: true,

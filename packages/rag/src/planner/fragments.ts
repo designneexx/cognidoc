@@ -50,7 +50,8 @@ function linesOf(source: string): Line[] {
  */
 export function splitSource(source: string, limit: number, overlapLines: number): Fragment[] {
   const lines = linesOf(source);
-  const cap = Math.max(2_000, Math.floor(limit));
+  // Двух кодовых единиц достаточно, чтобы не разрезать суррогатную пару.
+  const cap = Math.max(2, Math.floor(limit));
   const overlap = Math.max(0, Math.min(overlapLines, 50));
 
   const fragments: Fragment[] = [];

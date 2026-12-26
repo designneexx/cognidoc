@@ -6,7 +6,7 @@ import { writeSingle } from '../chat/stages/write';
 import { createState } from '../chat/state';
 import { loadRagConfig } from '../config';
 import type { CorpusPage } from '../corpus/types';
-import type { CompleteParams, Llm } from '../llm';
+import { INCOMPLETE_RESPONSE_WARNING, type CompleteParams, type Llm } from '../llm';
 import { buildCorpusMap } from '../retrieve/map';
 
 describe('исправленный одиночный ответ', () => {
@@ -114,6 +114,55 @@ describe('исправленный одиночный ответ', () => {
     expect(result.text).toBe(draft);
     expect(complete).not.toHaveBeenCalled();
     expect(lines).not.toHaveBeenCalled();
+  });
+
+  it('показывает обрыв одиночного потока и не объявляет ответ полным', async () => {
+    const page: CorpusPage = {
+      path: 'handler.ts',
+      title: 'Обработчик',
+      summary: 'Проверяет запрос',
+      text: 'Обработчик запроса',
+      brief: 'Проверка',
+      raw: 'export const limit = 3;',
+      rawState: 'ok',
+      nodes: [],
+      capabilities: [],
+      kind: 'page',
+    };
+    const draft = 'Частичный ответ';
+    const events: ChatEvent[] = [];
+    const llm: Llm = {
+      complete: vi.fn(),
+      completeFull: vi.fn(),
+      stream: vi.fn(async (_params, emit) => {
+        emit(draft);
+        return { text: draft, stop: 'length' as const };
+      }),
+    };
+
+    const result = await writeSingle({
+      state: createState({
+        question: 'Вопрос',
+        ask: 'Вопрос',
+        normalised: false,
+        maxSectionPages: 1,
+      }),
+      pages: [page],
+      source: { pages: [page], lines: () => [page.raw!], slice: () => page.raw! },
+      inventory: '- handler.ts',
+      history: [],
+      llm,
+      config: loadRagConfig(),
+      mode: 'chat',
+      allSelected: true,
+      emit: (event) => events.push(event),
+    });
+
+    expect(result.incomplete).toBe(true);
+    expect(result.text).toContain(draft);
+    expect(result.text).toContain(INCOMPLETE_RESPONSE_WARNING);
+    expect(result.truncated).not.toContain(INCOMPLETE_RESPONSE_WARNING);
+    expect(events).toContainEqual({ type: 'delta', text: `\n\n${INCOMPLETE_RESPONSE_WARNING}` });
   });
 
   it('передаёт финальный текст после дочитывания, заменяющий предварительные delta', async () => {

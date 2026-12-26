@@ -16,6 +16,29 @@ const responseSchema = z.object({
   usage: z.object({ prompt_tokens: z.number(), completion_tokens: z.number() }).nullish(),
 });
 const errorSchema = z.object({ error: z.union([z.string(), z.object({ message: z.string() })]) });
+const embeddingSchema = z.object({
+  model: z.string(),
+  data: z.array(
+    z.object({ index: z.number().int(), embedding: z.custom<number[]>(Array.isArray) }),
+  ),
+});
+
+/** Шлюз уже упорядочил пакет. До записи в индекс проверяем соответствие каждому тексту. */
+export function embeddingResponse(
+  value: unknown,
+  model: string,
+  dimensions: number,
+  count: number,
+): number[][] {
+  const result = embeddingSchema.safeParse(value);
+  if (!result.success || result.data.model !== model || result.data.data.length !== count)
+    throw new Error('Шлюз вернул неверную модель или количество эмбеддингов.');
+  return result.data.data.map(({ index, embedding }, position) => {
+    if (index !== position || embedding.length !== dimensions || !embedding.every(Number.isFinite))
+      throw new Error(`Некорректный вектор эмбеддинга под номером ${position}.`);
+    return embedding;
+  });
+}
 
 function parsedResponse(value: unknown) {
   const error = errorSchema.safeParse(value);

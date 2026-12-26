@@ -1,5 +1,5 @@
-import { contextInputTokens, estimateContextMessagesTokens } from '@cognidoc/contracts';
-import { contextCharsOf, type RagConfig } from '../../config';
+import { estimateContextMessagesTokens } from '@cognidoc/contracts';
+import { contextCharsOf, resolveContextBudget, type RagConfig } from '../../config';
 import type { ChatMessage } from '../../llm';
 import { allocateByNeed, truncate } from '../../retrieve/budget';
 import type { ChatState } from '../state';
@@ -38,9 +38,20 @@ export function contextMessages(params: {
   config: RagConfig;
   history?: ChatMessage[];
   cap?: number;
+  /** Имя фактической модели. Профиль может иметь собственное окно и потолок. */
+  model?: string;
+  /** Потолок ответа этого этапа, если он отличается от резерва по умолчанию. */
+  maxTokens?: number;
 }): ChatMessage[] {
-  let budget = Math.min(contextCharsOf(params.config), params.cap ?? Infinity);
-  const input = contextInputTokens(params.config.contextTokens);
+  const decision = resolveContextBudget(params.config, {
+    model: params.model,
+    maxTokens: params.maxTokens,
+  });
+  let budget = Math.min(
+    contextCharsOf(params.config, params.model, params.maxTokens),
+    params.cap ?? Infinity,
+  );
+  const input = decision.inputTokens;
   for (let attempt = 0; attempt < 12; attempt++) {
     const messages = sizedMessages(params, budget);
     if (!Number.isFinite(input)) return messages;

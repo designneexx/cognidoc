@@ -1,4 +1,4 @@
-import type { AtomicNode, CoreSettings } from '@cognidoc/contracts';
+import { resolveCallBudget, type AtomicNode, type CoreSettings } from '@cognidoc/contracts';
 import { fitAuthorInput } from '../../authors/inputBudget';
 import {
   answers,
@@ -11,7 +11,7 @@ import {
   type ResearchReview,
 } from '../../authors/nodeResearch';
 import { consult, consultProse, type AuthorContext, type ProseSpec } from '../../authors/types';
-import { loadConfig } from '../../config';
+import { AuthorRole, loadConfig, modelFor } from '../../config';
 import { createProvider } from '../../llm/provider';
 import { throwIfAborted } from '../io/abort';
 import { Budget } from '../io/budget';
@@ -146,11 +146,16 @@ export async function researchNode(options: NodeResearchOptions): Promise<string
   throwIfAborted(signal);
   const author = createNodeAuthors(options);
   // Резерв для выводов остальных авторов. Все шесть шагов видят один набор исходников.
+  const model = modelFor(author.config, AuthorRole.Writer);
+  const { requestTokens } = resolveCallBudget(author.config, { model, forMaterial: true });
   const fitted = fitAuthorInput(
     options.context,
     (text) => text,
     '',
-    Math.floor(author.config.contextTokens * 0.7),
+    requestTokens ? Math.max(1, Math.floor(requestTokens * 0.7)) : 0,
+    [],
+    author.config.budget,
+    model,
   );
   const lines = fitted.user.split('\n').flatMap((line) => {
     const match = /^\s*\d+\|\s*(.+)$/u.exec(line);

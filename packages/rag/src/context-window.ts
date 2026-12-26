@@ -1,8 +1,9 @@
 import {
-  contextInputTokens,
   contextReserveTokens,
   estimateContextMessagesTokens,
+  resolveCallBudget,
 } from '@cognidoc/contracts';
+import type { RagConfig } from './config';
 
 /**
  * Бюджет одного запроса к модели.
@@ -42,33 +43,34 @@ export function estimateMessagesTokens(messages: WindowMessage[]): number {
 /** Окно не задано — ограничения нет: прежнее поведение сохраняется. */
 export function assertFitsWindow(params: {
   contextTokens: number;
+  budget?: RagConfig['budget'];
   messages: WindowMessage[];
   maxTokens?: number;
+  model?: string;
   label?: string;
-}): void {
-  const { contextTokens } = params;
-  if (!Number.isFinite(contextTokens) || contextTokens <= 0) return;
-
+}) {
   const input = estimateMessagesTokens(params.messages);
-  const reserve =
-    params.maxTokens && params.maxTokens > 0 ? params.maxTokens : reserveFor(contextTokens);
+  const decision = resolveCallBudget(
+    { contextTokens: params.contextTokens, budget: params.budget },
+    { model: params.model, maxTokens: params.maxTokens, inputTokens: input },
+  );
+  if (decision.feasible && input <= decision.inputTokens) return decision;
 
-  if (input <= contextInputTokens(contextTokens, reserve)) return;
-
-  throw new ContextWindowExceededError(explainOverflow(params, input, reserve));
+  throw new ContextWindowExceededError(explainOverflow(params, input, decision));
 }
 
 function explainOverflow(
-  params: { contextTokens: number; label?: string; maxTokens?: number },
+  params: { contextTokens: number; label?: string },
   input: number,
-  reserve: number,
+  decision: ReturnType<typeof resolveCallBudget>,
 ): string {
   const where = params.label ? `${params.label}: ` : '';
 
   return (
     `${where}запрос не влезает в окно модели: ~${input} токенов входа, ` +
-    `резерв на ответ ${reserve}, дополнительный запас 10%, окно ${params.contextTokens}. Запрос не отправлен. ` +
+    `резерв на ответ ${decision.maxTokens}, дополнительный запас ${decision.safetyTokens} токенов, ` +
+    `предел запроса ${decision.requestTokens}. Бюджет не оставляет минимального места для ответа. Запрос не отправлен. ` +
     `Уменьшите RAG_CONTEXT_CHARS или RAG_PLAN_CHUNK_CHARS либо поднимите ` +
-    `RAG_CONTEXT_TOKENS, если модель поддерживает больше.`
+    `RAG_CONTEXT_TOKENS / COGNIDOC_MAX_TOKENS, если модель поддерживает больше.`
   );
 }

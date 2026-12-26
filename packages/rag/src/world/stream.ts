@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { ChatEvent } from '../chat/events';
 import { contextMessages } from '../chat/stages/budget';
 import type { RagConfig } from '../config';
-import { createLlm } from '../llm';
+import { createLlm, INCOMPLETE_RESPONSE_WARNING } from '../llm';
 import type { AskRequest, PlanRequest } from '../schemas/routing';
 import type { WorldClient } from './client';
 import { buildUrl } from './member';
@@ -25,7 +25,7 @@ export async function answer(
   );
   const sources = [...new Set(hits.map(reference))];
   const usage = { calls: 0, chars: 0, pages: sources.length, rounds: 1 };
-  const truncated: string[] = [];
+  let partial = result.partial;
   const missing = result.failures.map((item) => item.galaxyName).join(', ');
   const warning = result.partial ? 'Неполный поиск. Недоступны галактики ' + missing + '.\n\n' : '';
   let text = warning;
@@ -40,6 +40,7 @@ export async function answer(
     send({ type: 'stage', stage: 'write', note: 'Сопоставляю источники из выбранных галактик' });
     const messages = contextMessages({
       config,
+      model: config.answerModel,
       question: request.question,
       history: request.history,
       system:
@@ -58,16 +59,20 @@ export async function answer(
       send({ type: 'delta', text: delta }),
     );
     if (!answer.text.trim()) throw new Error('Модель не вернула ответ');
-    if (answer.stop === 'length') truncated.push('Ответ ограничен окном модели');
-    text += answer.text;
+    if (answer.stop === 'length') {
+      const suffix = `${answer.text.trimEnd() ? '\n\n' : ''}${INCOMPLETE_RESPONSE_WARNING}`;
+      send({ type: 'delta', text: suffix });
+      partial = true;
+      text += answer.text + suffix;
+    } else text += answer.text;
   }
   send({ type: 'answer-done', text });
   send({
     type: 'done',
     sources,
-    truncated,
+    truncated: [],
     usage,
-    partial: result.partial,
+    partial,
     failures: result.failures,
   });
 }

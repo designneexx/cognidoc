@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { contextCharsOf, loadRagConfig, type RagConfig } from '../config';
+import { estimateContextMessagesTokens, resolveCallBudget } from '@cognidoc/contracts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { contextMessages } from '../chat/stages/budget';
+import { contextCharsOf, loadRagConfig, resolveContextBudget, type RagConfig } from '../config';
 import { describeFailure, isContextOverflow } from '../llm';
+
+afterEach(() => vi.unstubAllEnvs());
 
 /**
  * Переполнение окна контекста проверяется по причине, а не по симптому.
@@ -88,6 +92,80 @@ describe('бюджет контекста', () => {
 
   it('окно в один токен не превращается в NaN и не обещает места', () => {
     expect(contextCharsOf(config({ contextTokens: 1, contextCharBudget: 1_000_000 }))).toBe(0);
+  });
+
+  it('адаптивный общий потолок пересчитывается для модели и лимита ответа этапа', () => {
+    const loaded = loadRagConfig({
+      contextTokens: 72_000,
+      models: { router: 'router', answer: 'small', heavy: 'heavy' },
+      budget: {
+        requestTokens: 64_000,
+        maxOutputTokens: 16_000,
+        models: { small: { contextTokens: 32_000, requestTokens: 30_000 } },
+      },
+    });
+
+    expect(contextCharsOf(loaded, 'small', 4_000)).toBe(73_600);
+    expect(contextCharsOf(loaded, 'heavy', 4_000)).toBe(171_520);
+  });
+
+  it('фиксированный бюджет всё равно учитывает окно модели и потолок этапа', () => {
+    const loaded = loadRagConfig({
+      contextTokens: 72_000,
+      models: { router: 'router', answer: 'small', heavy: 'heavy' },
+      budget: {
+        adaptive: false,
+        requestTokens: 64_000,
+        maxOutputTokens: 16_000,
+        models: { small: { contextTokens: 32_000, requestTokens: 30_000 } },
+      },
+    });
+
+    expect(contextCharsOf(loaded, 'small', 4_000)).toBe(79_360);
+    expect(contextCharsOf(loaded, 'heavy', 4_000)).toBe(194_560);
+
+    const messages = contextMessages({
+      system: 'Системные инструкции.',
+      question: 'Найди важные детали.',
+      blocks: [{ heading: 'Материал:', text: 'пример '.repeat(30_000) }],
+      config: loaded,
+      model: 'small',
+      maxTokens: 4_000,
+    });
+    const physicalBudget = resolveContextBudget(loaded, { model: 'small', maxTokens: 4_000 });
+    expect(estimateContextMessagesTokens(messages)).toBeLessThanOrEqual(physicalBudget.inputTokens);
+  });
+
+  it('env-only output cap does not leave the static window budget stale', () => {
+    vi.stubEnv('RAG_CONTEXT_TOKENS', '32000');
+    vi.stubEnv('COGNIDOC_MAX_OUTPUT_TOKENS', '4000');
+    const loaded = loadRagConfig({});
+
+    expect(contextCharsOf(loaded, undefined, 4000)).toBe(79_360);
+  });
+
+  it('сжимает сообщения по фактическому адаптивному бюджету, а не только проверяет итог', () => {
+    const loaded = loadRagConfig({
+      contextTokens: 32_000,
+      models: { router: 'router', answer: 'small', heavy: 'heavy' },
+      budget: { requestTokens: 10_000, maxOutputTokens: 2_000 },
+    });
+    const messages = contextMessages({
+      system: 'Ты отвечаешь по исходникам.',
+      question: 'Найди важные детали.',
+      blocks: [{ heading: 'Материал:', text: 'пример '.repeat(30_000) }],
+      config: loaded,
+      model: 'small',
+      maxTokens: 1_000,
+    });
+    const decision = resolveCallBudget(
+      { contextTokens: loaded.contextTokens, budget: loaded.budget },
+      { model: 'small', maxTokens: 1_000 },
+    );
+
+    expect(decision).toMatchObject({ requestTokens: 10_000, maxTokens: 1_000, inputTokens: 8_000 });
+    expect(estimateContextMessagesTokens(messages)).toBeLessThanOrEqual(decision.inputTokens);
+    expect(messages[1]?.content.length).toBeLessThan(30_000);
   });
 });
 

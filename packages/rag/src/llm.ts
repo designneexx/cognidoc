@@ -9,7 +9,7 @@ import type {
 } from '@cognidoc/contracts';
 import { abortable } from './chat/control';
 import type { RagConfig } from './config';
-import { assertFitsWindow, reserveFor } from './context-window';
+import { assertFitsWindow } from './context-window';
 
 export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
 
@@ -40,6 +40,30 @@ export type StopReason = 'stop' | 'length' | 'unknown';
 
 export type CompleteResult = { text: string; stop: StopReason };
 
+/** A plain-text completion must not hide an answer cut off by the output limit. */
+export class IncompleteResponseError extends Error {
+  readonly partialText: string;
+
+  constructor(partialText: string) {
+    super('Ответ модели оборван лимитом токенов вывода. Неполный текст не принят как завершённый.');
+    this.name = 'IncompleteResponseError';
+    this.partialText = partialText;
+  }
+}
+
+export const INCOMPLETE_RESPONSE_WARNING =
+  '⚠️ Ответ может быть неполным: модель остановилась на лимите токенов вывода.';
+
+export function withIncompleteResponseWarning(text: string): string {
+  if (text.includes(INCOMPLETE_RESPONSE_WARNING)) return text;
+  return `${text.trimEnd()}${text.trimEnd() ? '\n\n' : ''}${INCOMPLETE_RESPONSE_WARNING}`;
+}
+
+function completeText(result: CompleteResult): string {
+  if (result.stop === 'length') throw new IncompleteResponseError(result.text);
+  return result.text;
+}
+
 export interface Llm {
   complete(params: CompleteParams): Promise<string>;
   /** Полный ответ вместе с тем, чем он закончился: текст и причина остановки. */
@@ -62,15 +86,8 @@ export interface Llm {
  * сообщения и `stop`. Провайдер, не умеющий поток, не отказ: текст придёт
  * одним куском, и разговор останется работоспособным.
  */
-function adapterOf(provider: ChatProvider, config: RagConfig): Llm {
+function adapterOf(provider: ChatProvider): Llm {
   const requestOf = (params: CompleteParams): ChatRequest => {
-    assertFitsWindow({
-      contextTokens: config.contextTokens,
-      messages: params.messages,
-      maxTokens: params.maxTokens,
-      label: params.model,
-    });
-
     return {
       model: params.model,
       messages: params.messages.map((message): PortMessage => ({
@@ -78,7 +95,7 @@ function adapterOf(provider: ChatProvider, config: RagConfig): Llm {
         content: message.content,
       })),
       ...(params.json === undefined ? {} : { json: params.json }),
-      ...(params.maxTokens === undefined ? {} : { maxTokens: params.maxTokens }),
+      ...(params.maxTokens && params.maxTokens > 0 ? { maxTokens: params.maxTokens } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     };
   };
@@ -87,7 +104,8 @@ function adapterOf(provider: ChatProvider, config: RagConfig): Llm {
 
   return {
     async complete(params): Promise<string> {
-      return (await provider.complete(requestOf(params))).text;
+      const response = await provider.complete(requestOf(params));
+      return completeText({ text: response.text, stop: stopOf(response.stop) });
     },
 
     async completeFull(params): Promise<CompleteResult> {
@@ -117,18 +135,10 @@ function adapterOf(provider: ChatProvider, config: RagConfig): Llm {
  *
  * Потока в контракте нет: ответ приходит одним куском. Это не отказ —
  * разговор остаётся работоспособным, а раздел просто появляется целиком.
- * Проверка окна стоит здесь же: провайдер может быть чужим, но окно у модели
- * то же, и запрос сверх него не должен уходить никуда.
+ * Оба адаптера получают проверенный запрос с лимитом из createLlm.
  */
-function adapterOfCustom(config: RagConfig, provider: CustomLlmProvider): Llm {
+function adapterOfCustom(provider: CustomLlmProvider): Llm {
   const requestOf = (params: CompleteParams): CustomLlmRequest => {
-    assertFitsWindow({
-      contextTokens: config.contextTokens,
-      messages: params.messages,
-      maxTokens: params.maxTokens,
-      label: params.model,
-    });
-
     return {
       text: params.messages.map((message) => message.content).join('\n\n'),
       messages: params.messages,
@@ -147,7 +157,7 @@ function adapterOfCustom(config: RagConfig, provider: CustomLlmProvider): Llm {
 
   return {
     async complete(params): Promise<string> {
-      return (await provider.complete(requestOf(params))).text;
+      return completeText(resultOf(await provider.complete(requestOf(params))));
     },
 
     async completeFull(params): Promise<CompleteResult> {
@@ -170,13 +180,9 @@ function customStop(reason: string | undefined): StopReason {
   return 'unknown';
 }
 
-function createRawLlm(
-  config: RagConfig,
-  custom?: ChatProvider,
-  customLlm?: CustomLlmProvider,
-): Llm {
-  if (custom) return adapterOf(custom, config);
-  if (customLlm) return adapterOfCustom(config, customLlm);
+function createRawLlm(custom?: ChatProvider, customLlm?: CustomLlmProvider): Llm {
+  if (custom) return adapterOf(custom);
+  if (customLlm) return adapterOfCustom(customLlm);
   throw new Error(
     'Модель Вики не подключена. Укажите rag.provider или rag.customLlm и rag.models в cognidoc.config.*.',
   );
@@ -188,15 +194,20 @@ export function createLlm(
   custom?: ChatProvider,
   customLlm?: CustomLlmProvider,
 ): Llm {
-  const llm = createRawLlm(config, custom, customLlm);
+  const llm = createRawLlm(custom, customLlm);
   const models = new Set([config.routerModel, config.answerModel, config.heavyModel]);
   const bounded = (params: CompleteParams): CompleteParams => {
     if (!params.model?.trim() || !models.has(params.model))
       throw new Error('Запрошенная модель не задана в rag.models файла cognidoc.config.*.');
-    const reserve = reserveFor(config.contextTokens);
-    return reserve > 0 && !(params.maxTokens && params.maxTokens > 0)
-      ? { ...params, maxTokens: reserve }
-      : params;
+    const decision = assertFitsWindow({
+      contextTokens: config.contextTokens,
+      budget: config.budget,
+      messages: params.messages,
+      maxTokens: params.maxTokens,
+      model: params.model,
+      label: params.model,
+    });
+    return decision.maxTokens > 0 ? { ...params, maxTokens: decision.maxTokens } : params;
   };
   return {
     async complete(params) {

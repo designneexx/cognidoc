@@ -1,11 +1,15 @@
-import type { CustomLlmProvider, CustomLlmResponse, LlmProvider } from '@cognidoc/contracts';
+import {
+  type CustomLlmProvider,
+  type CustomLlmResponse,
+  type LlmProvider,
+} from '@cognidoc/contracts';
 import { AuthorRole, modelFor, tierFor, type Config } from '../config';
 import { abortable, throwIfAborted } from '../system/io/abort';
 import type { Budget } from '../system/io/budget';
 import { stubFromShape, type Shape } from '../system/io/json';
 import { step } from '../system/io/logger';
 import { serializeXtxt } from '../system/io/xtxt';
-import { assertFitsWindow, reserveFor } from './contextWindow';
+import { assertFitsWindow } from './contextWindow';
 
 /**
  * Единственная точка выхода наружу. Ни один SystemModel сюда не обращается —
@@ -65,13 +69,7 @@ export function createProvider(
         request = prepareRequest(request, config);
         throwIfAborted(request.signal);
         budget.assertAvailable();
-        assertFitsWindow({
-          contextTokens: config.contextTokens,
-          system: request.system,
-          user: request.user,
-          label: describe(request),
-          model: modelFor(config, request.role),
-        });
+
         budget.observer?.sent(request.role, request.label, authorRetry ? 'author' : undefined);
         const result = await abortable(provider.complete(request), request.signal);
         throwIfAborted(request.signal);
@@ -93,13 +91,7 @@ export function createProvider(
         request = prepareRequest(request, config);
         throwIfAborted(request.signal);
         budget.assertAvailable();
-        assertFitsWindow({
-          contextTokens: config.contextTokens,
-          system: request.system,
-          user: request.user,
-          label: describe(request),
-          model: modelFor(config, request.role),
-        });
+
         const wantsJson = wantsJsonResponse(request);
 
         budget.observer?.sent(request.role, request.label, authorRetry ? 'author' : undefined);
@@ -164,14 +156,6 @@ function createCustomProvider(
       budget.assertAvailable();
       const model = modelFor(config, request.role);
 
-      assertFitsWindow({
-        contextTokens: config.contextTokens,
-        system: request.system,
-        user: request.user,
-        label: describe(request),
-        model,
-      });
-
       budget.observer?.sent(request.role, request.label, authorRetry ? 'author' : undefined);
       const response = await abortable(
         custom.complete({
@@ -199,11 +183,20 @@ function createCustomProvider(
 }
 
 function prepareRequest(request: CompletionRequest, config: Config): CompletionRequest {
-  const reserved = reserveFor(config.contextTokens);
+  const model = modelFor(config, request.role);
+  const decision = assertFitsWindow({
+    contextTokens: config.contextTokens,
+    budget: config.budget,
+    system: request.system,
+    user: request.user,
+    maxTokens: request.maxTokens,
+    label: describe(request),
+    model,
+  });
   return {
     ...request,
     responseFormat: request.responseFormat ?? config.responseFormat ?? 'json',
-    ...(reserved ? { maxTokens: Math.min(request.maxTokens ?? reserved, reserved) } : {}),
+    ...(decision.maxTokens > 0 ? { maxTokens: decision.maxTokens } : {}),
   };
 }
 

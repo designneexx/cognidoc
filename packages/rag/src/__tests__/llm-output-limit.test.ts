@@ -77,4 +77,63 @@ describe('потолок вывода и выбор провайдера Вик�
     await run(createLlm(config(72_000), { complete }), 'stream');
     expect(complete.mock.calls[0]?.[0]).toMatchObject({ model: 'test', maxTokens: 18000 });
   });
+
+  it.each(methods)(
+    '%s применяет общий и модельный бюджет к фактическому выходу',
+    async (method) => {
+      const complete = vi.fn(async (params: ChatRequest) => ({ text: String(params.maxTokens) }));
+      const bounded = loadRagConfig({
+        contextTokens: 72_000,
+        models: { router: 'test', answer: 'test', heavy: 'test' },
+        budget: {
+          requestTokens: 16_000,
+          maxOutputTokens: 8_000,
+          models: {
+            test: { contextTokens: 12_000, requestTokens: 10_000, maxOutputTokens: 1_500 },
+          },
+        },
+      });
+      await run(createLlm(bounded, { complete }), method);
+
+      expect(complete.mock.calls[0]?.[0].maxTokens).toBe(1_500);
+    },
+  );
+
+  it('не отправляет запрос, если общий потолок не оставляет минимальный ответ', async () => {
+    const complete = vi.fn(async () => ({ text: 'ответ' }));
+    const bounded = loadRagConfig({
+      contextTokens: 32_768,
+      models: { router: 'test', answer: 'test', heavy: 'test' },
+      budget: { requestTokens: 1, safetyMargin: 0.5 },
+    });
+
+    await expect(run(createLlm(bounded, { complete }), 'complete')).rejects.toThrow(
+      'минимального места для ответа',
+    );
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('complete отклоняет текст с finish reason length, сохраняя его только как диагностику', async () => {
+    const complete = vi.fn(async () => ({ text: '{"partial":', stop: 'length' as const }));
+    const llm = createLlm(config(0), { complete });
+
+    await expect(llm.complete({ ...request, json: true })).rejects.toMatchObject({
+      name: 'IncompleteResponseError',
+      partialText: '{"partial":',
+    });
+    await expect(llm.completeFull({ ...request, json: true })).resolves.toEqual({
+      text: '{"partial":',
+      stop: 'length',
+    });
+  });
+
+  it('complete того же транспорта отклоняет оборванный ответ единого провайдера', async () => {
+    const complete = vi.fn(async () => ({ text: 'Часть ответа', finishReason: 'length' }));
+    const llm = createLlm(config(0), undefined, { complete });
+
+    await expect(llm.complete(request)).rejects.toMatchObject({
+      name: 'IncompleteResponseError',
+      partialText: 'Часть ответа',
+    });
+  });
 });

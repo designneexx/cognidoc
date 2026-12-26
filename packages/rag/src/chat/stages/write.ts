@@ -2,7 +2,13 @@ import type { RagConfig } from '../../config';
 import type { CorpusSource } from '../../corpus/load';
 import { readingSource, sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
-import type { ChatMessage, Llm } from '../../llm';
+import {
+  INCOMPLETE_RESPONSE_WARNING,
+  IncompleteResponseError,
+  withIncompleteResponseWarning,
+  type ChatMessage,
+  type Llm,
+} from '../../llm';
 import { renderSourceExcerpt } from '../../research/excerpts';
 import { allocateByNeed, truncate } from '../../retrieve/budget';
 import type { Emit } from '../events';
@@ -294,7 +300,7 @@ async function streamAnswer(params: {
   model: string;
   messages: ChatMessage[];
   emit: Emit;
-}): Promise<string> {
+}): Promise<{ text: string; incomplete: boolean }> {
   let accumulated = '';
   let shown = 0;
 
@@ -318,7 +324,13 @@ async function streamAnswer(params: {
     params.emit({ type: 'delta', text: tail.slice(shown) });
   }
 
-  return answer.text;
+  if (answer.stop === 'length') {
+    const warning = `${answer.text.trimEnd() ? '\n\n' : ''}${INCOMPLETE_RESPONSE_WARNING}`;
+    params.emit({ type: 'delta', text: warning });
+    return { text: answer.text, incomplete: true };
+  }
+
+  return { text: answer.text, incomplete: false };
 }
 
 /** Сколько раз дочитывать по заявке: дальше это уже перебор материала. */
@@ -370,10 +382,12 @@ async function repairAnswer(params: {
   emit: Emit;
   body: string;
   gaps: CodeGap[];
-}): Promise<{ text: string; paths: string[] }> {
+  incomplete?: boolean;
+}): Promise<{ text: string; paths: string[]; incomplete: boolean }> {
   let body = params.body;
   let gaps = params.gaps;
   let supplement = '';
+  let incomplete = params.incomplete ?? false;
   const paths = new Set<string>();
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -385,23 +399,41 @@ async function repairAnswer(params: {
     for (const path of resolved.paths) paths.add(path);
     supplement = [resolved.text, supplement].filter(Boolean).join('\n\n');
 
-    const next = await repairOnce({
-      messages: params.messages,
-      state: params.state,
-      llm: params.llm,
-      model: params.config.answerModel,
-      emit: params.emit,
-      body,
-      supplement,
-      resolved,
-      config: params.config,
-    });
+    let next: { body: string; gaps: CodeGap[] };
+    try {
+      next = await repairOnce({
+        messages: params.messages,
+        state: params.state,
+        llm: params.llm,
+        model: params.config.answerModel,
+        emit: params.emit,
+        body,
+        supplement,
+        resolved,
+        config: params.config,
+      });
+    } catch (error) {
+      if (!(error instanceof IncompleteResponseError)) throw error;
+      if (!incomplete) {
+        params.emit({
+          type: 'delta',
+          text: `${body.trimEnd() ? '\n\n' : ''}${INCOMPLETE_RESPONSE_WARNING}`,
+        });
+      }
+      incomplete = true;
+      break;
+    }
 
     body = next.body;
     gaps = next.gaps;
+    incomplete = false;
   }
 
-  return { text: body, paths: [...paths] };
+  return {
+    text: incomplete ? withIncompleteResponseWarning(body) : body,
+    paths: [...paths],
+    incomplete,
+  };
 }
 
 export async function writeSingle(params: {
@@ -415,7 +447,7 @@ export async function writeSingle(params: {
   mode?: 'chat' | 'reasoning' | 'full' | 'short';
   allSelected?: boolean;
   emit: Emit;
-}): Promise<{ truncated: string[]; text: string }> {
+}): Promise<{ truncated: string[]; text: string; incomplete: boolean }> {
   params.emit({ type: 'stage', stage: 'write', note: 'Пишу ответ' });
 
   params.emit({ type: 'shape', kind: 'single', why: '' });
@@ -428,6 +460,7 @@ export async function writeSingle(params: {
     question: `Вопрос: ${question}`,
     history: params.history,
     config: params.config,
+    model: params.config.answerModel,
     // Короткий ответ не означает повторное урезание уже исследованного материала.
     cap: params.allSelected ? undefined : params.config.fastContextChars,
     blocks: [
@@ -482,7 +515,7 @@ export async function writeSingle(params: {
     emit: params.emit,
   });
 
-  const { body, gaps } = splitGaps(answer);
+  const { body, gaps } = splitGaps(answer.text);
   const repaired = await repairAnswer({
     messages,
     state: params.state,
@@ -493,10 +526,12 @@ export async function writeSingle(params: {
     emit: params.emit,
     body,
     gaps,
+    incomplete: answer.incomplete,
   });
 
   return {
     truncated: [...new Set([...truncated, ...repaired.paths])],
+    incomplete: repaired.incomplete,
     text: repaired.text,
   };
 }

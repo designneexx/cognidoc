@@ -8,6 +8,9 @@ import type { Llm, StopReason } from '../llm';
 import { parseLenientJson } from './lenient';
 import { readSummary, createStepScanner } from './stream';
 
+/** Минимальный выход, в который обычно помещаются JSON и одна операция. */
+export const MIN_PLAN_OUTPUT_TOKENS = 256;
+
 /**
  * Один запрос к модели и разбор его ответа.
  *
@@ -85,6 +88,16 @@ export type AttemptParams = {
  * готовый шаг — ждал бы конца вместе со всеми.
  */
 export async function attempt(params: AttemptParams): Promise<Attempt> {
+  if (!Number.isFinite(params.maxTokens) || params.maxTokens < MIN_PLAN_OUTPUT_TOKENS) {
+    const available = Number.isFinite(params.maxTokens)
+      ? Math.max(0, Math.floor(params.maxTokens))
+      : 0;
+    throw new Error(
+      `Планировщику доступно ${available} токенов ответа, ` +
+        `нужно не меньше ${MIN_PLAN_OUTPUT_TOKENS}. Сократите материал запроса или увеличьте бюджет.`,
+    );
+  }
+
   const scanner = createStepScanner();
   let text = '';
   let summarySent = false;

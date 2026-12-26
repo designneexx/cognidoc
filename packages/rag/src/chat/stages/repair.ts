@@ -96,7 +96,7 @@ export function withSupplement(
   messages: ChatMessage[],
   supplement: string,
   draft: string,
-  options?: { config: RagConfig; question: string },
+  options?: { config: RagConfig; question: string; model?: string },
 ): ChatMessage[] {
   if (!supplement && !draft) return messages;
 
@@ -111,6 +111,7 @@ export function withSupplement(
         .join('\n'),
       question: `ВОПРОС: ${options.question}`,
       config: options.config,
+      model: options.model ?? options.config.answerModel,
       history: messages.slice(1, -1),
       blocks: [
         {

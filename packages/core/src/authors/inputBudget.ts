@@ -1,5 +1,5 @@
-import { estimateContextTokens, contextInputTokens } from '@cognidoc/contracts';
-import { ContextWindowExceededError } from '../llm/contextWindow';
+import { estimateContextMessagesTokens, type TokenBudget } from '@cognidoc/contracts';
+import { ContextWindowExceededError, inputTokensForAdaptation } from '../llm/contextWindow';
 
 const OMITTED = '\n[… часть материала не показана из-за окна контекста …]\n';
 const NOTICE =
@@ -12,24 +12,30 @@ export function fitAuthorInput<In>(
   system: string,
   contextTokens: number,
   protectedFields: string[] = [],
+  budget?: TokenBudget,
+  model?: string,
+  maxTokens?: number,
 ): { user: string; limited: boolean } {
   const original = build(input);
-  if (!contextTokens || fits(system, original, contextTokens))
-    return { user: original, limited: false };
+  const config = { contextTokens, budget };
+  const available = inputTokensForAdaptation(config, { model, maxTokens });
+  if (!Number.isFinite(available)) return { user: original, limited: false };
+  // На малом окне оставляем для диагностики не больше четверти входа.
+  const inputTokens = inputTokensForAdaptation(config, {
+    model,
+    maxTokens,
+    inputReserveTokens: Math.min(1024, Math.floor(available / 4)),
+  });
+  const fits = (user: string) =>
+    estimateContextMessagesTokens([{ content: system }, { content: user }]) <= inputTokens;
+  if (fits(original)) return { user: original, limited: false };
   for (let size = 16_384; size >= 128; size = Math.floor(size / 2)) {
     const reduced = reduceInput(input, size, protectedFields) as In;
     const user = NOTICE + build(reduced);
-    if (fits(system, user, contextTokens)) return { user, limited: true };
+    if (fits(user)) return { user, limited: true };
   }
   throw new ContextWindowExceededError(
     'Системные инструкции и обязательные поля не помещаются в окно модели',
-  );
-}
-
-/** Оставляет резерв для починки формы, не вытесняя материалы повторным запросом. */
-function fits(system: string, user: string, window: number): boolean {
-  return (
-    estimateContextTokens(system) + estimateContextTokens(user) + 1024 <= contextInputTokens(window)
   );
 }
 

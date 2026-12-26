@@ -45,6 +45,7 @@ async function choose(params: DiscoveryParams, batch: CatalogEntry[]) {
     system: SYSTEM,
     question: params.question,
     config: params.config,
+    model: params.config.routerModel,
     cap: 24_000,
     blocks: [
       {
@@ -109,7 +110,13 @@ export async function discoverResearch(params: DiscoveryParams): Promise<Discove
   });
   const budget = Math.max(
     500,
-    Math.min(18_000, contextCharsOf(params.config) - SYSTEM.length - params.question.length - 1000),
+    Math.min(
+      18_000,
+      contextCharsOf(params.config, params.config.routerModel) -
+        SYSTEM.length -
+        params.question.length -
+        1000,
+    ),
   );
   const batches = catalogBatches(entries, budget);
   const lists: string[][] = [base];

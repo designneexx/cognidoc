@@ -14,6 +14,27 @@ import { z } from 'zod';
 
 const positiveInt = z.number().int().positive();
 const nonNegativeInt = z.number().int().nonnegative();
+const tokenBudgetSchema = z
+  .object({
+    requestTokens: positiveInt.optional(),
+    maxOutputTokens: positiveInt.optional(),
+    safetyMargin: z.number().min(0).max(0.5).optional(),
+    adaptive: z.boolean().optional(),
+    models: z
+      .record(
+        z.string().trim().min(1),
+        z
+          .object({
+            contextTokens: positiveInt.optional(),
+            requestTokens: positiveInt.optional(),
+            maxOutputTokens: positiveInt.optional(),
+            safetyMargin: z.number().min(0).max(0.5).optional(),
+          })
+          .strict(),
+      )
+      .optional(),
+  })
+  .strict();
 
 /** Миграция только на входе. Одновременное задание двух имён оставляет
  * лишнее поле, которое отклонит strict(). Ссылки на провайдеры сохраняем. */
@@ -57,6 +78,7 @@ const llmProviderSchema = z.custom<object>(hasMethods(['complete']), {
 
 export const coreSettingsSchema = z
   .object({
+    budget: tokenBudgetSchema.optional(),
     nodeGraph: z
       .preprocess(
         (value) => indexId(rename('galaxies', 'projects')(value)),
@@ -108,6 +130,7 @@ export const coreSettingsSchema = z
 
 export const ragSettingsSchema = z
   .object({
+    budget: tokenBudgetSchema.optional(),
     models: z
       .object({
         router: z.string().min(1).optional(),

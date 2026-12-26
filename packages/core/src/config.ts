@@ -1,4 +1,4 @@
-import type { CoreSettings } from '@cognidoc/contracts';
+import type { CoreSettings, TokenBudget } from '@cognidoc/contracts';
 import type { Provider } from './llm/provider';
 
 /**
@@ -105,6 +105,8 @@ export type Config = {
    * тоже занимают место.
    */
   contextTokens: number;
+  /** Единый бюджет одного запроса, включая вход и ответ. */
+  budget?: TokenBudget;
 
   /** Максимум одновременных запросов к LLM. */
   concurrency: number;
@@ -187,11 +189,23 @@ export function loadConfig(overrides: ConfigOverrides = {}, settings: CoreSettin
   const { enabled, ...nodeOptions } = settings.nodeGraph ?? {};
   const nodeGraph = overrides.nodeGraph ?? enabled ?? false;
 
+  const requestTokens = intEnv('COGNIDOC_MAX_TOKENS', 0);
+  const maxOutputTokens = intEnv('COGNIDOC_MAX_OUTPUT_TOKENS', 0);
+  const envBudget: TokenBudget = {
+    ...(requestTokens > 0 ? { requestTokens } : {}),
+    ...(maxOutputTokens > 0 ? { maxOutputTokens } : {}),
+  };
+  const budget: TokenBudget | undefined =
+    Object.keys(envBudget).length > 0 || settings.budget
+      ? { ...envBudget, ...(settings.budget ?? {}) }
+      : undefined;
+
   return {
     mode: 'full',
     models: { fast: fast || heavy || '', heavy: heavy || fast || '' },
 
     contextTokens: pick(settings.contextTokens, intEnv('COGNIDOC_CONTEXT_TOKENS', 0)),
+    budget,
     concurrency: pick(settings.concurrency, intEnv('COGNIDOC_CONCURRENCY', 4)),
     requestTimeoutMs: pick(settings.requestTimeoutMs, intEnv('COGNIDOC_TIMEOUT_MS', 120_000)),
     responseFormat: readResponseFormat(settings.responseFormat ?? env('COGNIDOC_RESPONSE_FORMAT')),

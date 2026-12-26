@@ -1,4 +1,9 @@
-import type { CustomLlmRequest, CustomLlmResponse } from '@cognidoc/contracts';
+import {
+  estimateContextMessagesTokens,
+  type ChatRequest,
+  type CustomLlmRequest,
+  type CustomLlmResponse,
+} from '@cognidoc/contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadRagConfig, type RagConfig } from '../config';
 import { ContextWindowExceededError } from '../context-window';
@@ -42,13 +47,16 @@ describe('окно явного провайдера Вики', () => {
     expect(complete).toHaveBeenCalledOnce();
   });
 
-  it('учитывает явный потолок ответа в резерве', async () => {
-    const llm = createLlm(config(), { complete });
+  it('уменьшает явный потолок ответа до остатка после входа и запаса', async () => {
+    const provider = vi.fn(async (req: ChatRequest) => ({ text: String(req.maxTokens) }));
+    const llm = createLlm(config(), { complete: provider });
+    const messages = message('м'.repeat(700));
+    const remaining = 1000 - 100 - estimateContextMessagesTokens(messages);
 
-    await expect(
-      llm.complete({ model: 'm', maxTokens: 800, messages: message('м'.repeat(700)) }),
-    ).rejects.toThrow(ContextWindowExceededError);
-    expect(complete).not.toHaveBeenCalled();
+    await llm.complete({ model: 'm', maxTokens: 800, messages });
+    expect(remaining).toBeGreaterThan(0);
+    expect(remaining).toBeLessThan(800);
+    expect(provider.mock.calls[0]?.[0].maxTokens).toBe(remaining);
   });
 });
 

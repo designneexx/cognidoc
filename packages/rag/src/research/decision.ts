@@ -1,7 +1,7 @@
-import { contextInputTokens, estimateContextMessagesTokens } from '@cognidoc/contracts';
+import { estimateContextMessagesTokens } from '@cognidoc/contracts';
 import { reduceQuestion } from '../chat/stages/understand';
 import { createState } from '../chat/state';
-import { contextCharsOf } from '../config';
+import { resolveContextBudget, contextCharsOf } from '../config';
 import { ContextWindowExceededError } from '../context-window';
 import { log } from '../logger';
 import type { ResearchDecision } from '../schemas/research';
@@ -78,7 +78,7 @@ function decisionMessages(
   routeEdges: Edge[],
   question: string,
 ): { role: 'system' | 'user'; content: string }[] {
-  const budget = Math.min(160_000, contextCharsOf(request.config));
+  const budget = Math.min(160_000, contextCharsOf(request.config, request.config.routerModel));
   const focusedQuestion = request.guidance?.question(request.question) ?? request.question;
   const system = state.nodeAnalyses
     ? SYSTEM +
@@ -103,7 +103,9 @@ function decisionMessages(
       },
     ];
   };
-  const tokenLimit = contextInputTokens(request.config.contextTokens);
+  const tokenLimit = resolveContextBudget(request.config, {
+    model: request.config.routerModel,
+  }).inputTokens;
   let limit = Math.max(0, available);
   for (let attempt = 0; attempt < 12; attempt++) {
     const messages = build(limit);
@@ -128,7 +130,10 @@ async function compactQuestion(
     : '';
   // Выбор и note уже есть в guidance.prompt(); не повторяем их в вопросе.
   const question = `${correction}ВОПРОС: ${request.question}\n\nВОПРОСЫ И ТЕКУЩИЙ ФОКУС: ${request.guidance?.prompt() ?? ''}\n\n`;
-  const cap = Math.min(12_000, Math.floor(contextCharsOf(request.config) / 4));
+  const cap = Math.min(
+    12_000,
+    Math.floor(contextCharsOf(request.config, request.config.routerModel) / 4),
+  );
   if (question.length <= cap) return question;
   request.emit({
     type: 'stage',

@@ -100,4 +100,49 @@ describe('ядро с окном 32K', () => {
     expect(pieces.map((piece) => piece.text.slice(6)).join('')).toBe(source);
     expect(pieces.every((piece) => piece.text.startsWith('   7| '))).toBe(true);
   });
+
+  it('не отдаёт всё маленькое окно резерву для диагностики', () => {
+    expect(fitAuthorInput('abc', String, 'system', 72_000, [], { requestTokens: 1024 })).toEqual({
+      user: 'abc',
+      limited: false,
+    });
+  });
+
+  it('адаптирует фрагменты исходника к общему лимиту запроса', () => {
+    const source = 'маркер '.repeat(1_000);
+    const pieces = fitSourcePieces([{ label: 'budget.ts', text: `   9| ${source}` }], 32_768, {
+      requestTokens: 3_000,
+    });
+
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces.map((piece) => piece.text.slice(6)).join('')).toBe(source);
+
+    const unadapted = fitSourcePieces([{ label: 'budget.ts', text: `   9| ${source}` }], 32_768, {
+      requestTokens: 3_000,
+      adaptive: false,
+    });
+    expect(unadapted).toHaveLength(1);
+  });
+
+  it('не сокращает материал по requestTokens при adaptive=false, но сохраняет физическое окно', () => {
+    const requestCapOnly = fitAuthorInput(
+      'материал '.repeat(2_000),
+      (text) => text,
+      'Разбери материал',
+      32_768,
+      [],
+      { requestTokens: 3_000, adaptive: false },
+    );
+    expect(requestCapOnly.limited).toBe(false);
+
+    const physicalWindow = fitAuthorInput(
+      'материал '.repeat(20_000),
+      (text) => text,
+      'Разбери материал',
+      3_000,
+      [],
+      { requestTokens: 1_000, adaptive: false },
+    );
+    expect(physicalWindow.limited).toBe(true);
+  });
 });

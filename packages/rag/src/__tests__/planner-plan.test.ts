@@ -65,6 +65,7 @@ type Counter = {
 function stubLlm(params: {
   select?: (call: number) => string;
   plan: (call: number) => Reply;
+  report?: Reply;
 }): Llm & { counter: Counter } {
   // Счётчик живёт отдельным объектом: геттер через Object.assign копирует
   // значение один раз, и `planCalls` навсегда остался бы нулём.
@@ -96,7 +97,10 @@ function stubLlm(params: {
     async stream(p: CompleteParams, onDelta: (text: string) => void): Promise<CompleteResult> {
       if (!p.json) {
         counter.reportCalls++;
-        return answer('Предложение подготовлено. Тесты не запускались.');
+        return answer(
+          params.report?.text ?? 'Предложение подготовлено. Тесты не запускались.',
+          params.report?.stop,
+        );
       }
       counter.planCalls += 1;
       counter.planPrompts.push(p.messages.map((message) => message.content).join('\n'));
@@ -406,6 +410,60 @@ describe('пустой и повреждённый ответ', () => {
     expect(result.instructions.steps).toHaveLength(1);
   });
 
+  it('сохраняет шаги и принимает полную patch из компактного повтора', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: (call) =>
+        call === 1
+          ? {
+              text: JSON.stringify({
+                summary: 'правлю',
+                steps: [
+                  {
+                    order: 1,
+                    title: 'два последовательных изменения',
+                    file: 'a.ts',
+                    action: 'обновить две связанные строки',
+                  },
+                ],
+                operations: [
+                  { op: 'patch', path: 'a.ts', find: 'x', replace: 'y' },
+                  { op: 'patch', path: 'a.ts', find: 'y', replace: 'обрезанный хвост' },
+                ],
+              }),
+              stop: 'length',
+            }
+          : {
+              text: JSON.stringify({
+                operations: [{ op: 'patch', path: 'a.ts', find: 'y', replace: 'полная правка' }],
+              }),
+            },
+    });
+    const dir = mkdtempSync(join(tmpdir(), 'cognidoc-compact-'));
+    writeFileSync(join(dir, 'a.ts'), 'x\n', 'utf8');
+
+    try {
+      const result = await buildPlan({
+        task: 'правка',
+        source: sourceOf([page('a.ts')]),
+        inventory: '- a.ts',
+        projectDir: dir,
+        llm,
+        config: config(),
+      });
+
+      expect(llm.counter.planCalls).toBe(2);
+      expect(result.instructions.steps).toHaveLength(1);
+      expect(result.instructions.operations).toEqual([
+        { op: 'patch', path: 'a.ts', find: 'x', replace: 'y' },
+        { op: 'patch', path: 'a.ts', find: 'y', replace: 'полная правка' },
+      ]);
+      expect(result.truncated).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('шаги без операций допустимы', async () => {
     const llm = stubLlm({
       select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
@@ -464,6 +522,39 @@ describe('крупный файл по фрагментам', () => {
     // Первый фрагмент остался, второй не стёр его.
     expect(result.instructions.steps[0]?.title).toBe('первый фрагмент');
     expect(result.truncated).toContain(path);
+  });
+
+  it('полный проход по всем фрагментам не помечает файл оборванным', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cognidoc-plan-complete-'));
+    const path = 'src/big.ts';
+    const body = Array.from(
+      { length: 500 },
+      (_, index) => `export const v${index} = ${index};`,
+    ).join('\n');
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), body, 'utf8');
+
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: [path], read: [], missing: [] }),
+      plan: () => ({ text: planJson({ file: path, operations: false }) }),
+    });
+
+    const result = await buildPlan({
+      task: 'описать и проверить крупный файл',
+      source: sourceOf([page(path, 'крупный модуль')]),
+      inventory: `- ${path} — крупный модуль`,
+      projectDir: dir,
+      llm,
+      config: config({
+        contextTokens: 0,
+        contextCharBudget: 6_000,
+        planChunkChars: 2_000,
+        planMaxFragments: 10,
+      }),
+    });
+
+    expect(llm.counter.planCalls).toBeGreaterThan(1);
+    expect(result.truncated).toEqual([]);
   });
 });
 
@@ -543,6 +634,27 @@ describe('повтор после непригодного ответа', () => 
 
     expect(llm.counter.planCalls).toBe(1);
     expect(llm.counter.reportCalls).toBe(1);
+  });
+
+  it('помечает оборванный технический отчёт как черновик', async () => {
+    const llm = stubLlm({
+      select: () => JSON.stringify({ edit: ['a.ts'], read: [], missing: [] }),
+      plan: () => ({ text: planJson({ file: 'a.ts', operations: false }) }),
+      report: { text: '## Как работает\nТекст оборван', stop: 'length' },
+    });
+
+    const result = await buildPlan({
+      task: 'правка',
+      source: sourceOf([page('a.ts')]),
+      inventory: '- a.ts',
+      projectDir: ROOT,
+      llm,
+      config: config(),
+    });
+
+    expect(result.report).toContain('Отчёт оборван');
+    expect(result.report).toContain('Текст оборван');
+    expect(result.report).toContain('Подтверждённые сведения');
   });
 });
 

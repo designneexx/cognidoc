@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "description": "Генератор технической документации: команда авторских моделей над детерминированным разбором проекта",
   "scripts": {
+    "gateway": "node --import tsx integrations/cognidoc-gateway.mjs",
+    "docs:local": "npm run pregenerate:jsdoc && concurrently -k -n gateway,docs \"npm:gateway\" \"npm:docs:serve:ready\"",
     "pack:standalone": "npm run build --workspace @cognidoc/contracts && npm run docs:build && node scripts/pack-standalone.mjs",
     "lint:check": "eslint packages \"packages/**/*.{ts,tsx}\"",
     "lint:write": "eslint packages \"packages/**/*.{ts,tsx}\" --fix",
@@ -37,7 +39,8 @@
     "vitest": "vitest",
     "tsc": "lerna run tsc --stream --parallel",
     "db:up": "node scripts/db-up.mjs",
-    "db:import": "node scripts/db-import.mjs"
+    "db:import": "node scripts/db-import.mjs",
+    "cognidoc:serve": "cognidoc-serve"
   },
   "workspaces": [
     "packages/config",
@@ -64,6 +67,7 @@
     "eslint-plugin-unused-imports": "^4.4.1",
     "lerna": "^10.1.1",
     "prettier": "^3.9.6",
+    "tsx": "^4.19.2",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.24.0",
     "vite": "^6.4.3",

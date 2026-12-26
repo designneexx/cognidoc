@@ -1,6 +1,6 @@
 import { contextInputTokens, estimateContextMessagesTokens } from '@cognidoc/contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { consult, type AuthorSpec } from '../authors/types';
+import { consult, consultProse, type AuthorSpec, type ProseSpec } from '../authors/types';
 import { AuthorRole, loadConfig } from '../config';
 import type { CompletionRequest } from '../llm/provider';
 import { Budget } from '../system/io/budget';
@@ -100,11 +100,60 @@ describe('формат ответа и три попытки автора', () =
     expect(f.port.entries.size).toBe(2);
   });
 
+  it('разделяет кеш по бюджету вызова', async () => {
+    const f = fixture('json', [JSON.stringify({ title }), JSON.stringify({ title })]);
+    await consult(f.context, spec, 'Задача');
+    f.context.config.budget = { maxOutputTokens: 100 };
+    await consult(f.context, spec, 'Задача');
+
+    expect(f.complete).toHaveBeenCalledTimes(2);
+    expect(f.port.entries.size).toBe(2);
+  });
+
   it('не принимает оборванный XTXT с уже закрытым полем', async () => {
     const f = fixture('xtxt', [xtxt.replace('\n@complete', ''), xtxt]);
     await expect(consult(f.context, spec, 'Задача')).resolves.toEqual({ title });
     expect(f.complete).toHaveBeenCalledTimes(2);
     expect(f.sink.failures).toHaveLength(1);
+  });
+
+  it('не принимает формально валидный JSON, оборванный по finish_reason=length', async () => {
+    const f = fixture('json', [JSON.stringify({ title })]);
+    f.complete.mockImplementationOnce(async () => ({
+      text: JSON.stringify({ title: 'часть' }),
+      finishReason: 'length',
+      model: 'fixture',
+    }));
+
+    await expect(consult(f.context, spec, 'Задача')).resolves.toEqual({ title });
+
+    expect(f.complete).toHaveBeenCalledTimes(2);
+    expect(f.complete.mock.calls[1]?.[0].user).toContain('Сократи значения полей');
+  });
+
+  it('повторяет текстовый документ после обрыва и возвращает только завершённый ответ', async () => {
+    const prose: ProseSpec<string> = {
+      role: AuthorRole.Writer,
+      promptVersion: 'prose-length.test',
+      system: 'Подготовь документ.',
+      buildPrompt: (input) => input,
+    };
+    const f = fixture('json', ['черновик']);
+    f.complete
+      .mockImplementationOnce(async () => ({
+        text: 'Оборванный документ',
+        finishReason: 'length',
+        model: 'fixture',
+      }))
+      .mockImplementationOnce(async () => ({
+        text: '# Завершённый документ',
+        finishReason: 'stop',
+        model: 'fixture',
+      }));
+
+    await expect(consultProse(f.context, prose, 'Задача')).resolves.toBe('# Завершённый документ');
+    expect(f.complete).toHaveBeenCalledTimes(2);
+    expect(f.complete.mock.calls[1]?.[0].user).toContain('более короткий, но завершённый документ');
   });
 
   it('вмещает инструкции XTXT и повтор с диагностикой в окно 32K', async () => {

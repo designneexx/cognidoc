@@ -1,4 +1,8 @@
-import type { CustomLlmRequest, CustomLlmResponse } from '@cognidoc/contracts';
+import {
+  estimateContextMessagesTokens,
+  type CustomLlmRequest,
+  type CustomLlmResponse,
+} from '@cognidoc/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthorRole, loadConfig } from '../config';
 import { createProvider } from '../llm/provider';
@@ -65,6 +69,7 @@ describe('выход к модели', () => {
       shape: S.object({ a: S.string() }),
     });
     await provider.complete({ ...prompt, maxTokens: 123 });
+    await provider.complete({ ...prompt, maxTokens: 12_000 });
     expect(complete.mock.calls[0]?.[0]).toMatchObject({
       tier: 'fast',
       json: true,
@@ -75,6 +80,47 @@ describe('выход к модели', () => {
       json: false,
       maxTokens: 123,
     });
+    expect(complete.mock.calls[2]?.[0].maxTokens).toBe(12_000);
+  });
+
+  it('ограничивает явный выход оставшимся местом после собранного входа', async () => {
+    const complete = vi.fn().mockResolvedValue(reply);
+    const provider = createProvider(
+      {
+        ...config,
+        contextTokens: 32_768,
+        budget: { requestTokens: 16_000, maxOutputTokens: 6_000 },
+      },
+      new Budget(0),
+      { complete },
+    );
+
+    const system = Array.from({ length: 3_000 }, (_, index) => `слово${index} `).join('');
+    const input = estimateContextMessagesTokens([{ content: system }, { content: 'u' }]);
+    await provider.complete({ ...prompt, system, user: 'u', maxTokens: 6_000 });
+
+    expect(complete.mock.calls[0]?.[0].maxTokens).toBe(Math.min(6_000, 16_000 - 1_600 - input));
+  });
+
+  it('ограничивает ответ потолком output и оставляет вход в общем бюджете', async () => {
+    const complete = vi.fn().mockResolvedValue(reply);
+    const provider = createProvider(
+      {
+        ...config,
+        contextTokens: 32_768,
+        budget: { requestTokens: 4_000, maxOutputTokens: 700 },
+      },
+      new Budget(0),
+      { complete },
+    );
+
+    await provider.complete(prompt);
+
+    expect(complete.mock.calls[0]?.[0].maxTokens).toBe(700);
+    await expect(provider.complete({ ...prompt, user: 'м'.repeat(12_000) })).rejects.toThrow(
+      'COGNIDOC_MAX_TOKENS',
+    );
+    expect(complete).toHaveBeenCalledOnce();
   });
 
   it('учитывает расход ровно один раз', async () => {

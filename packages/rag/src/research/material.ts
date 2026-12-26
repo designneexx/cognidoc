@@ -1,4 +1,5 @@
-import { contextInputTokens, estimateContextTokens } from '@cognidoc/contracts';
+import { estimateContextTokens } from '@cognidoc/contracts';
+import { resolveContextBudget } from '../config';
 import { renderPage } from '../corpus/render';
 import type { CorpusPage, CorpusSource, ResearchEvidence } from '../corpus/types';
 import type { ResearchDecision } from '../schemas/research';
@@ -9,8 +10,12 @@ import type { Exploration, ExploreRequest } from './types';
 
 /** Неявные соседи не должны вытеснять сам исходник и инструкции автора.
  * Явный contexts из решения модели имеет приоритет и проверяется целиком. */
-function nearbyContext(path: string, state: Exploration, window: number): string[] {
-  let left = contextInputTokens(window) / 4;
+function nearbyContext(
+  path: string,
+  state: Exploration,
+  config: ExploreRequest['config'],
+): string[] {
+  let left = resolveContextBudget(config, { model: config.heavyModel }).inputTokens / 4;
   const selected: string[] = [];
   for (const file of [...state.files.values()].slice(-8).reverse()) {
     if (file.path === path) continue;
@@ -41,12 +46,7 @@ export async function readOne(
     if ((previous?.level === 'analysis' || attempted) && (!reason?.trim() || !contextPaths))
       return false;
     const context = analyse
-      ? [
-          ...new Set(
-            contextPaths?.map(researchPath) ??
-              nearbyContext(path, state, request.config.contextTokens),
-          ),
-        ]
+      ? [...new Set(contextPaths?.map(researchPath) ?? nearbyContext(path, state, request.config))]
           .filter((file) => file !== path)
           .sort()
       : [];

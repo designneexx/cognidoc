@@ -1,3 +1,4 @@
+import { resolveCallBudget } from '@cognidoc/contracts';
 import { architectFinalSpec, architectSketchSpec } from '../../../authors/architect';
 import { synthesizeGroup, type SynthesisPart } from '../../../authors/synthesist';
 import { consult } from '../../../authors/types';
@@ -50,13 +51,20 @@ export async function synthesizeCapabilities(
 ): Promise<SynthesisNode[]> {
   const { config } = run;
   phase(9, 'Аналитик-синтетик: свёртка возможностей', enrichment.vocabulary.length);
+  const synthesisBudget = resolveCallBudget(config, {
+    model: config.models?.heavy ?? config.models?.fast,
+  });
+  const synthesisChars =
+    synthesisBudget.maxTokens > 0
+      ? Math.min(config.synthesisCharBudget, Math.max(400, synthesisBudget.maxTokens * 3))
+      : config.synthesisCharBudget;
 
   const results = await runPool(enrichment.vocabulary, config.concurrency, (capability) =>
     synthesizeGroup(
       run.author,
       capability.name,
       leavesOf(capability.name, representations, enrichment.verdicts),
-      config.synthesisCharBudget,
+      synthesisChars,
       config.synthesisTolerance,
     ),
   );

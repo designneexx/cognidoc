@@ -156,6 +156,20 @@ it('does not fill the 32K analysis window with large unrelated implicit neighbou
   expect(run.result.source.lines('config.ts')).toHaveLength(2501);
 });
 
+it('ограничивает неявный контекст профилем модели анализа', async () => {
+  const f = await fixture();
+  await writeFile(join(f.rootDir, 'config.ts'), 'export const t = "long source";\n'.repeat(500));
+  await f.run([{ read: ['config.ts', 'helper.ts'], analyse: ['cli.ts'] }, { enough: true }], {
+    ...config,
+    contextTokens: 72_000,
+    heavyModel: 'small',
+    budget: { models: { small: { requestTokens: 8_192 } } },
+  });
+  expect(core.analyse).toHaveBeenCalledWith(
+    expect.objectContaining({ contextPaths: ['helper.ts'] }),
+  );
+});
+
 it('permits a justified expansion but blocks a return to already analysed evidence', async () => {
   const f = await fixture();
   const run = await f.run([

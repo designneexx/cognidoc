@@ -1,5 +1,6 @@
-import { contextInputTokens, estimateContextTokens, type DeepNodePlan } from '@cognidoc/contracts';
+import { estimateContextTokens, type DeepNodePlan, type TokenBudget } from '@cognidoc/contracts';
 import type { DeepLink } from '@cognidoc/contracts/deep-node';
+import { inputTokensForAdaptation } from '../../llm/contextWindow';
 import type { DeepPath, DeepPaths } from '../nodeGraph/deepPaths';
 import type { DeepSource } from '../nodeGraph/deepSources';
 import type { DeepBatch } from './deepMaterial';
@@ -157,6 +158,8 @@ export function evidenceFor(
   paths: DeepPaths,
   notes: Observation[],
   window: number,
+  budget?: TokenBudget,
+  model?: string,
 ): (topic: Topic) => Packet {
   const root = sources[0]!.node.id;
   const items = new Map([plan.root, ...plan.nodes].map((n) => [n.id, n]));
@@ -170,10 +173,8 @@ export function evidenceFor(
   const context = sources
     .filter((s) => items.get(s.node.id)?.role === 'context')
     .map((s) => s.node.id);
-  const block = Math.min(
-    29500,
-    Math.max(3000, Math.floor((contextInputTokens(window) - 5100) * 1.65)),
-  );
+  const inputTokens = inputTokensForAdaptation({ contextTokens: window, budget }, { model });
+  const block = Math.min(29500, Math.max(3000, Math.floor((inputTokens - 5100) * 1.65)));
   return (topic) => {
     const reverse = topic === 'obligations' || topic === 'consumers';
     const direct = reverse
@@ -307,7 +308,7 @@ export function evidenceFor(
       frames +
       '\n\nПроверяемые строки исходников (между ними возможны пропуски)\n' +
       excerpts.join('\n');
-    const available = contextInputTokens(window) - 6000 - estimateContextTokens(evidence);
+    const available = inputTokens - 6000 - estimateContextTokens(evidence);
     const ordered = sources
       .map((s, i) => ({ index: i, focus: focus.has(s.node.id) }))
       .sort((a, b) => Number(b.focus) - Number(a.focus))

@@ -1,3 +1,4 @@
+import { resolveCallBudget } from '@cognidoc/contracts';
 import { FAST_AUTHORS, modelFor, type AuthorRole, type Config } from '../config';
 import type { AuthorProvider, CompletionResult } from '../llm/provider';
 import { isAbortError, throwIfAborted } from '../system/io/abort';
@@ -105,12 +106,15 @@ async function consultWithRetry<In, Out>(
 ): Promise<Out> {
   const format = ctx.config.responseFormat ?? 'json';
   const system = systemPrompt(spec as AuthorSpec<unknown, unknown>, format);
+  const model = modelFor(ctx.config, spec.role);
   const fitted = fitAuthorInput(
     input,
     spec.buildPrompt,
     system,
     ctx.config.contextTokens,
     spec.role === 'engineer' ? ['source'] : [],
+    ctx.config.budget,
+    model,
   );
   const user = fitted.user;
   const label = spec.describe?.(input);
@@ -133,11 +137,12 @@ async function consultWithRetry<In, Out>(
    * продолжал бы опираться на прежнее качество. Смена модели — смена ответа,
    * а не только способа его получить.
    */
-  const model = modelFor(ctx.config, spec.role);
   const cacheKey = Cache.key(spec.role, spec.promptVersion, {
     model,
     contextTokens: ctx.config.contextTokens,
     contextPolicy: 'token-budget.v1',
+    budget: ctx.config.budget ?? null,
+    resolvedBudget: resolveCallBudget(ctx.config, { model }),
     dryRun: ctx.config.dryRun,
     system,
     user,
@@ -171,6 +176,20 @@ async function consultWithRetry<In, Out>(
 
     const attemptsLeft = ctx.config.maxRetries - attempt;
 
+    if (completion.finishReason === 'length') {
+      lastErrors = ['ответ оборван по пределу вывода (finish_reason=length)'];
+      request = [
+        repairPrompt(user, lastErrors, format),
+        '',
+        'Сократи значения полей и верни целую структуру. Не обрывай ответ. Сохрани все обязательные поля.',
+      ].join('\n');
+      warn(
+        `${who}: ответ упёрся в предел вывода. ` +
+          nextStep(attemptsLeft, attempt, ctx.config.maxRetries),
+      );
+      continue;
+    }
+
     let parsed: unknown;
     try {
       parsed =
@@ -198,9 +217,7 @@ async function consultWithRetry<In, Out>(
     }
 
     const value = (spec.finalize?.(result.value, input) ?? result.value) as Out;
-    if (completion.finishReason === 'length') {
-      ctx.onFailure?.(spec.role, new Error(`${who}: ответ оборван по пределу вывода`));
-    } else if (!fitted.limited) await ctx.cache.set(cacheKey, spec.role, value);
+    if (!fitted.limited) await ctx.cache.set(cacheKey, spec.role, value);
     return value;
   }
 
@@ -246,13 +263,6 @@ async function explainExtractionFailure<In, Out>(
 
   const parts: string[] = [`${error.message}.`];
 
-  // Обрыв по длине — это не «модель не умеет JSON», и лечится он другим.
-  if (completion.finishReason === 'length') {
-    parts.push(
-      'Провайдер сообщает finish_reason=length: ответ упёрся в предел длины, ' +
-        'а не был испорчен. Помогает уменьшение объёма запроса, а не уговоры.',
-    );
-  }
   if (completion.jsonModeRefused) {
     parts.push('Режим JSON этим эндпоинтом не поддерживается, форму держит только промпт.');
   }
@@ -314,7 +324,16 @@ export async function consultProse<In>(
 ): Promise<string> {
   throwIfAborted(ctx.signal);
   ensureAuthorEnabled(ctx, spec.role);
-  const fitted = fitAuthorInput(input, spec.buildPrompt, spec.system, ctx.config.contextTokens);
+  const model = modelFor(ctx.config, spec.role);
+  const fitted = fitAuthorInput(
+    input,
+    spec.buildPrompt,
+    spec.system,
+    ctx.config.contextTokens,
+    [],
+    ctx.config.budget,
+    model,
+  );
   const user = fitted.user;
   if (fitted.limited) {
     const error = new Error(
@@ -323,11 +342,12 @@ export async function consultProse<In>(
     ctx.onFailure?.(spec.role, error);
     warn(error.message);
   }
-  const model = modelFor(ctx.config, spec.role);
   const cacheKey = Cache.key(spec.role, spec.promptVersion, {
     model,
     contextTokens: ctx.config.contextTokens,
     contextPolicy: 'token-budget.v1',
+    budget: ctx.config.budget ?? null,
+    resolvedBudget: resolveCallBudget(ctx.config, { model }),
     dryRun: ctx.config.dryRun,
     system: spec.system,
     user,
@@ -340,29 +360,44 @@ export async function consultProse<In>(
     return cached;
   }
 
-  const completion = await ctx.provider.complete({
-    signal: ctx.signal,
-    role: spec.role,
-    system: spec.system,
-    user,
-    shape: { kind: 'string', hint: 'markdown-документ' },
-  });
-  throwIfAborted(ctx.signal);
+  let completion: CompletionResult | undefined;
+  let request = user;
+  for (let attempt = 1; attempt <= ctx.config.maxRetries; attempt++) {
+    completion = await ctx.provider.complete({
+      signal: ctx.signal,
+      role: spec.role,
+      system: spec.system,
+      user: request,
+      shape: { kind: 'string', hint: 'markdown-документ' },
+    });
+    throwIfAborted(ctx.signal);
+    if (completion.finishReason !== 'length') break;
 
-  if (completion.finishReason === 'length') {
-    ctx.onFailure?.(spec.role, new Error('Документ обрезан по пределу ответа модели'));
+    const attemptsLeft = ctx.config.maxRetries - attempt;
     warn(
-      `${spec.role}: документ обрезан по пределу длины ответа модели (finish_reason=length) — ` +
-        `конец текста потерян. Уменьшите объём материала или возьмите модель с большим ответом.`,
+      `${spec.role}: документ оборван на пределе ответа. ` +
+        nextStep(attemptsLeft, attempt, ctx.config.maxRetries),
     );
+    request = [
+      user,
+      '',
+      'Предыдущий документ оборвался из-за лимита длины ответа. Подготовь более короткий, но завершённый документ. ' +
+        'Сохрани ключевые выводы и закончи текст полностью.',
+    ].join('\n');
+  }
+  if (!completion || completion.finishReason === 'length') {
+    const error = new Error(
+      `${spec.role}: документ не завершён за ${ctx.config.maxRetries} попыток из-за лимита длины ответа`,
+    );
+    ctx.onFailure?.(spec.role, error);
+    throw error;
   }
 
   // Снимаем лишь общую обёртку статьи. Ограда последнего примера принадлежит коду.
   const raw = completion.text.trim();
   const wrapped = /^```(?:markdown|md)?[ \t]*\r?\n([\s\S]*)\r?\n```$/i.exec(raw);
   const text = wrapped ? wrapped[1].trim() : raw;
-  if (!fitted.limited && completion.finishReason !== 'length')
-    await ctx.cache.set(cacheKey, spec.role, text);
+  if (!fitted.limited) await ctx.cache.set(cacheKey, spec.role, text);
   return text;
 }
 

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { CoreSettings, DeepNodeEvent, DeepNodePlan, NodeGraph } from '@cognidoc/contracts';
 import { DEEP_VERSION, readGroup } from '../../authors/deepNode';
 import { consultProse } from '../../authors/types';
+import { AuthorRole, modelFor } from '../../config';
 import { deepSources, selectDeepNodes } from '../nodeGraph/deepSources';
 import {
   applicable,
@@ -97,7 +98,12 @@ export async function prepareDeepNodeResearch(options: DeepNodeOptions): Promise
       const address = question + '\nЦентр N0 · ' + root.title;
       const heading = title + '\n\n' + question + '\n\n' + root.title;
       const window = author.config.contextTokens;
-      const batches = deepBatches(sources, window);
+      const batches = deepBatches(
+        sources,
+        window,
+        author.config.budget,
+        modelFor(author.config, AuthorRole.Resolver),
+      );
       const chapters = applicable(routes);
       total = 2 + batches.length + 2 + chapters.length * 3 + 1;
       partial = () => {
@@ -162,7 +168,16 @@ export async function prepareDeepNodeResearch(options: DeepNodeOptions): Promise
           batches.length +
           '. Для каждой главы отдельно отобраны пути, наблюдения и строки кода в пределах окна модели.',
       );
-      const packet = evidenceFor(sources, links, plan, routes, notes, window);
+      const packet = evidenceFor(
+        sources,
+        links,
+        plan,
+        routes,
+        notes,
+        window,
+        author.config.budget,
+        modelFor(author.config, AuthorRole.Writer),
+      );
       const used = new Set<string>();
       for (const topic of chapters) {
         const chapter = await writeChapter(

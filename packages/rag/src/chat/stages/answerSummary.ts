@@ -1,5 +1,5 @@
-import { contextInputTokens, estimateContextMessagesTokens } from '@cognidoc/contracts';
-import { contextCharsOf, type RagConfig } from '../../config';
+import { estimateContextMessagesTokens } from '@cognidoc/contracts';
+import { resolveContextBudget, contextCharsOf, type RagConfig } from '../../config';
 import type { ChatMessage, Llm } from '../../llm';
 import type { Emit } from '../events';
 import { account, type ChatState } from '../state';
@@ -31,7 +31,10 @@ export async function writeAnswerSummary(params: {
   }
   const question = params.question.slice(0, 4000);
   const header = `ВОПРОС: ${question}\n\nОКОНЧАТЕЛЬНЫЙ ОТВЕТ:\n`;
-  const budget = Math.max(0, contextCharsOf(params.config) - SYSTEM.length - header.length - 100);
+  const budget = Math.max(
+    0,
+    contextCharsOf(params.config, params.config.answerModel) - SYSTEM.length - header.length - 100,
+  );
   // Сводка по обрывку могла бы потерять оговорку в конце и исказить готовый ответ.
   // Тело уже отдано: отсутствие необязательного резюме лучше такого искажения.
   if (answer.length > budget) return '';
@@ -39,7 +42,9 @@ export async function writeAnswerSummary(params: {
     { role: 'system', content: SYSTEM },
     { role: 'user', content: header + answer },
   ];
-  const tokens = contextInputTokens(params.config.contextTokens);
+  const tokens = resolveContextBudget(params.config, {
+    model: params.config.answerModel,
+  }).inputTokens;
   if (Number.isFinite(tokens) && estimateContextMessagesTokens(messages) > tokens) return '';
   params.emit({ type: 'stage', stage: 'write', note: 'Собираю краткое резюме ответа' });
   account(params.state, messages);

@@ -1,4 +1,11 @@
-import { contextInputTokens, estimateContextMessagesTokens } from '@cognidoc/contracts';
+import {
+  contextReserveTokens,
+  estimateContextMessagesTokens,
+  resolveCallBudget,
+  type CallBudgetDecision,
+  type CallBudgetOptions,
+  type TokenBudget,
+} from '@cognidoc/contracts';
 
 /**
  * Бюджет одного запроса к модели.
@@ -10,8 +17,6 @@ import { contextInputTokens, estimateContextMessagesTokens } from '@cognidoc/con
  * Общий счётчик использует токенизаторы cl100k/o200k и запас для других
  * семейств моделей; статистическая оценка расхода прогона от этого отделена.
  */
-
-const MIN_RESERVE_TOKENS = 2_000;
 
 export class ContextWindowExceededError extends Error {
   constructor(message: string) {
@@ -27,21 +32,17 @@ export class ContextWindowExceededError extends Error {
  * в тысячу токенов резерв в две тысячи оставил бы входу отрицательное место,
  * и запрос ушёл бы заведомо сверх лимита.
  */
-export function reserveFor(contextTokens: number): number {
-  if (!Number.isFinite(contextTokens) || contextTokens <= 0) return 0;
-
-  const wanted = Math.max(MIN_RESERVE_TOKENS, Math.floor(contextTokens * 0.25));
-  const ceiling = Math.max(1, Math.floor(contextTokens / 2));
-
-  return Math.min(wanted, ceiling);
-}
+export const reserveFor: typeof contextReserveTokens = contextReserveTokens;
 
 export type WindowRequest = {
   contextTokens: number;
+  budget?: TokenBudget;
   system: string;
   user: string;
+  messages?: readonly { content: string }[];
   label?: string;
   model?: string;
+  maxTokens?: number;
 };
 
 /**
@@ -51,29 +52,46 @@ export type WindowRequest = {
  * пока предел не задан явно. Превышение — ошибка до вызова провайдера, а не
  * после: иначе причина приходит сырым текстом, и её ищут не там.
  */
-export function assertFitsWindow(request: WindowRequest): void {
-  const { contextTokens } = request;
-  if (!Number.isFinite(contextTokens) || contextTokens <= 0) return;
+export function assertFitsWindow(request: WindowRequest): CallBudgetDecision {
+  const input = estimateContextMessagesTokens(
+    request.messages ?? [{ content: request.system }, { content: request.user }],
+  );
+  const decision = resolveCallBudget(request, {
+    model: request.model,
+    maxTokens: request.maxTokens,
+    inputTokens: input,
+  });
+  if (decision.feasible && input <= decision.inputTokens) return decision;
 
-  const input = estimateContextMessagesTokens([
-    { content: request.system },
-    { content: request.user },
-  ]);
-  const reserve = reserveFor(contextTokens);
-
-  if (input <= contextInputTokens(contextTokens)) return;
-
-  throw new ContextWindowExceededError(explainOverflow(request, input, reserve));
+  throw new ContextWindowExceededError(explainOverflow(request, input, decision));
 }
 
-function explainOverflow(request: WindowRequest, input: number, reserve: number): string {
+/**
+ * Input allowance for proactive source reduction. With `adaptive: false`,
+ * retain physical-window checks while leaving request-cap enforcement to the
+ * final provider preflight.
+ */
+export function inputTokensForAdaptation(
+  request: Pick<WindowRequest, 'contextTokens' | 'budget'>,
+  options: CallBudgetOptions = {},
+): number {
+  return resolveCallBudget(request, { ...options, forMaterial: true }).inputTokens;
+}
+
+function explainOverflow(
+  request: WindowRequest,
+  input: number,
+  decision: CallBudgetDecision,
+): string {
   const where = request.label ? `${request.label}: ` : '';
   const model = request.model ? ` (${request.model})` : '';
+  const window = decision.requestTokens;
 
   return (
     `${where}запрос не влезает в окно модели${model}: ~${input} токенов входа, ` +
-    `резерв на ответ ${reserve}, запас токенизации ${Math.ceil(request.contextTokens * 0.1)}, окно ${request.contextTokens}. Запрос не отправлен. ` +
+    `входной предел ${decision.inputTokens}, ответ ${decision.maxTokens}, ` +
+    `страховочный запас ${decision.safetyTokens}, предел запроса ${window}. Запрос не отправлен. ` +
     `Уменьшите COGNIDOC_MAX_FILE_CHARS или COGNIDOC_CHUNK_CHARS либо поднимите ` +
-    `COGNIDOC_CONTEXT_TOKENS, если модель поддерживает больше.`
+    `COGNIDOC_CONTEXT_TOKENS / COGNIDOC_MAX_TOKENS, если модель поддерживает больше.`
   );
 }

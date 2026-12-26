@@ -4,6 +4,28 @@ import type { EmbeddingProvider } from './embedding.js';
 import type { LlmProvider } from './llm.js';
 import type { NodeGraphSettings } from './node-graph.js';
 
+/** Per-model overrides. Values are token counts except safetyMargin, a ratio in [0, 0.5]. */
+export type ModelTokenBudget = {
+  contextTokens?: number;
+  requestTokens?: number;
+  maxOutputTokens?: number;
+  safetyMargin?: number;
+};
+
+/** Shared request budget, resolved for the model that receives each call. */
+export type TokenBudget = {
+  /** Maximum input + output tokens in a call. */
+  requestTokens?: number;
+  /** Upper bound for output tokens across stages. */
+  maxOutputTokens?: number;
+  /** Fraction of the effective window reserved for estimator/provider differences. */
+  safetyMargin?: number;
+  /** Reduce input/task sizes to the resolved budget. Defaults true with requestTokens. */
+  adaptive?: boolean;
+  /** Optional limits keyed by exact model name. */
+  models?: Record<string, ModelTokenBudget>;
+};
+
 /**
  * Что проект может задать о себе в `cognidoc.config.*`.
  *
@@ -18,6 +40,7 @@ import type { NodeGraphSettings } from './node-graph.js';
  */
 
 export type CoreSettings = {
+  budget?: TokenBudget;
   nodeGraph?: NodeGraphSettings;
   /** Классы моделей: `fast` — извлечение по файлу, `heavy` — синтез и письмо. */
   models?: { fast?: string; heavy?: string };
@@ -51,6 +74,7 @@ export type CoreSettings = {
 };
 
 export type RagSettings = {
+  budget?: TokenBudget;
   /** Модели разговора: маршрутизатор, ответчик и углублённый разбор. */
   models?: { router?: string; answer?: string; heavy?: string };
   /** @deprecated Передайте транспорт через provider или customLlm. */

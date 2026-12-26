@@ -1,5 +1,5 @@
-import { contextInputTokens, estimateContextMessagesTokens } from '@cognidoc/contracts';
-import { contextCharsOf, type RagConfig } from '../../config';
+import { estimateContextMessagesTokens } from '@cognidoc/contracts';
+import { resolveContextBudget, contextCharsOf, type RagConfig } from '../../config';
 import type { ChatMessage } from '../../llm';
 
 /** Дерево сокращается целыми узлами и рёбрами: обрывок JSON не выдаётся за полный граф. */
@@ -11,9 +11,10 @@ export function callFlowMessages(
   },
   question: string,
   config: RagConfig,
+  model = config.answerModel,
 ): ChatMessage[] {
   const system = `Объясни порядок работы по дереву вызовов простым языком. label описывает назначение, name — имя в коде. Отвечай только по показанным связям. partial означает, что дерево сокращено и полнота не гарантируется. Вопрос: ${question}`;
-  const input = contextInputTokens(config.contextTokens);
+  const input = resolveContextBudget(config, { model }).inputTokens;
   let count = tree.nodes.length;
   while (count > 0) {
     const nodes = tree.nodes.slice(0, count);
@@ -30,7 +31,7 @@ export function callFlowMessages(
     ];
     if (
       messages.reduce((sum, message) => sum + message.content.length, 0) <=
-        contextCharsOf(config) &&
+        contextCharsOf(config, model) &&
       (!Number.isFinite(input) || estimateContextMessagesTokens(messages) <= input)
     )
       return messages;

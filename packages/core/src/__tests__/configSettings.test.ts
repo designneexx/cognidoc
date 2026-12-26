@@ -42,6 +42,8 @@ const CLEAN = {
   COGNIDOC_CONTEXT_TOKENS: undefined,
   COGNIDOC_RESPONSE_FORMAT: undefined,
   COGNIDOC_MAX_RETRIES: undefined,
+  COGNIDOC_MAX_TOKENS: undefined,
+  COGNIDOC_MAX_OUTPUT_TOKENS: undefined,
 };
 
 describe('значения по умолчанию', () => {
@@ -127,6 +129,20 @@ describe('настройки из конфига', () => {
 
     const fromEnv = withEnv({ ...CLEAN, COGNIDOC_CONTEXT_TOKENS: '16000' }, () => loadConfig());
     expect(fromEnv.contextTokens).toBe(16_000);
+  });
+
+  it('связывает лимит одного запроса с бюджетом и сохраняет поля явного конфига', () => {
+    const fromEnv = withEnv(
+      { ...CLEAN, COGNIDOC_MAX_TOKENS: '6000', COGNIDOC_MAX_OUTPUT_TOKENS: '700' },
+      () => loadConfig({}, { contextTokens: 32_768 }),
+    );
+    expect(fromEnv.budget).toEqual({ requestTokens: 6000, maxOutputTokens: 700 });
+
+    const explicit = withEnv(
+      { ...CLEAN, COGNIDOC_MAX_TOKENS: '6000', COGNIDOC_MAX_OUTPUT_TOKENS: '700' },
+      () => loadConfig({}, { contextTokens: 32_768, budget: { requestTokens: 4096 } }),
+    );
+    expect(explicit.budget).toEqual({ requestTokens: 4096, maxOutputTokens: 700 });
   });
 
   it('формат ответа включается явно, а конфиг важнее окружения', () => {

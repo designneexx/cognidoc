@@ -180,6 +180,7 @@ export function renderMaterial(
   budget: number,
   config: RagConfig,
   outline = false,
+  editSourceLimit = Number.POSITIVE_INFINITY,
 ): Material {
   const byPath = new Map(source.pages.map((page) => [page.path, page]));
   const edit = selection.edit.map((path) => byPath.get(path)).filter(isPage);
@@ -207,6 +208,7 @@ export function renderMaterial(
 
   /** Сколько знаков этого запроса реально занято. Считается по факту, не по резерву. */
   let used = creates.reduce((sum, text) => sum + text.length, 0);
+  let wholeFilesLeft = editSourceLimit;
 
   edit.forEach((page, index) => {
     const raw = page.raw ?? '';
@@ -214,16 +216,21 @@ export function renderMaterial(
     const share = shares[index] ?? 0;
 
     // Влезает целиком — идёт в общий вызов как есть.
-    if (raw.length + description.length <= share) {
+    if (raw.length + description.length <= share && raw.length <= wholeFilesLeft) {
       const text = renderWhole(page, description);
 
       files.push({ path: page.path, text });
       used += text.length;
+      wholeFilesLeft -= raw.length;
       sent.push({ path: page.path, content: 'full', chars: raw.length });
       return;
     }
 
-    const size = Math.max(2_000, Math.min(config.planChunkChars, Math.max(share, 2_000)));
+    // У старых конфигураций остаётся прежняя нижняя граница. При малом
+    // выходе она не должна раздувать фрагмент сверх доступного ответа.
+    const size = Number.isFinite(editSourceLimit)
+      ? Math.min(editSourceLimit, config.planChunkChars, Math.max(share, 2_000))
+      : Math.max(2_000, Math.min(config.planChunkChars, Math.max(share, 2_000)));
     const chunk = chunkOf(page, size, config.planOverlapLines);
     const ranges = source.research?.excerpts.filter((item) => item.path === page.path) ?? [];
     if (ranges.length) {

@@ -27,24 +27,45 @@ function number(value, field, max) {
   return n;
 }
 
-export function config(env = { ...localEnv(), ...process.env }) {
+function endpoint(value, field, port) {
   let url;
   try {
-    url = new URL(env.GATEWAY_UPSTREAM_URL);
+    url = new URL(value);
   } catch {
-    throw new Error('Укажите полный GATEWAY_UPSTREAM_URL в .env шлюза');
+    throw new Error('Укажите полный ' + field + ' в .env шлюза');
   }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash)
-    throw new Error('GATEWAY_UPSTREAM_URL должен быть HTTP(S) без логина, пароля и фрагмента');
-  const port = number(env.GATEWAY_PORT ?? 3031, 'GATEWAY_PORT', 65535);
+    throw new Error(field + ' должен быть HTTP(S) без логина, пароля и фрагмента');
   if (
     url.protocol === 'http:' &&
     Number(url.port || 80) === port &&
     ['127.0.0.1', 'localhost', '0.0.0.0'].includes(url.hostname)
   )
-    throw new Error('GATEWAY_UPSTREAM_URL указывает на сам шлюз. Укажите адрес модели');
+    throw new Error(field + ' указывает на сам шлюз. Укажите адрес модели');
+  return url.href;
+}
+
+function embeddings(env, port) {
+  if (!env.GATEWAY_EMBEDDING_URL?.trim()) return {};
+  const embeddingUrl = endpoint(env.GATEWAY_EMBEDDING_URL, 'GATEWAY_EMBEDDING_URL', port);
+  const embeddingModel = env.GATEWAY_EMBEDDING_MODEL?.trim();
+  if (!embeddingModel) throw new Error('Укажите GATEWAY_EMBEDDING_MODEL в .env шлюза');
   return {
-    url: url.href,
+    embeddingUrl,
+    embeddingModel,
+    embeddingDimensions: number(
+      env.GATEWAY_EMBEDDING_DIMENSIONS,
+      'GATEWAY_EMBEDDING_DIMENSIONS',
+      2147483647,
+    ),
+  };
+}
+
+export function config(env = { ...localEnv(), ...process.env }) {
+  const port = number(env.GATEWAY_PORT ?? 3031, 'GATEWAY_PORT', 65535);
+  return {
+    url: endpoint(env.GATEWAY_UPSTREAM_URL, 'GATEWAY_UPSTREAM_URL', port),
+    ...embeddings(env, port),
     apiKey: env.GATEWAY_API_KEY?.trim(),
     model: env.GATEWAY_MODEL?.trim(),
     port,

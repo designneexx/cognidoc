@@ -1,11 +1,20 @@
-import { contextInputTokens, estimateContextTokens } from '@cognidoc/contracts';
+import { estimateContextTokens, type TokenBudget } from '@cognidoc/contracts';
+import { inputTokensForAdaptation } from '../../llm/contextWindow';
 
 type Piece = { label: string; text: string };
 
 /** Источник целиком проходит по частям; даже одна длинная строка не обходит бюджет. */
-export function fitSourcePieces(pieces: Piece[], contextTokens: number): Piece[] {
-  if (!contextTokens) return pieces;
-  const limit = Math.max(128, Math.floor(contextInputTokens(contextTokens) / 3));
+export function fitSourcePieces(
+  pieces: Piece[],
+  contextTokens: number,
+  budget?: TokenBudget,
+  model?: string,
+): Piece[] {
+  const inputTokens = inputTokensForAdaptation({ contextTokens, budget }, { model });
+  if (!Number.isFinite(inputTokens)) return pieces;
+  // Leave room for role instructions, metadata and additional context. These
+  // are estimated tokens, so compare against the same unit as the request.
+  const limit = Math.max(128, Math.floor(inputTokens / 3));
   return pieces.flatMap((piece) => {
     if (estimateContextTokens(piece.text) <= limit) return [piece];
     const parts = splitLines(piece.text, limit);
@@ -26,6 +35,9 @@ function splitLines(text: string, limit: number): string[] {
     }
     if (estimateContextTokens(line) <= limit) current += `${current ? '\n' : ''}${line}`;
     else {
+      // Keep an oversized line in source order relative to prior buffered lines.
+      if (current) result.push(current);
+      current = '';
       // Номер исходной строки повторяется для каждого фрагмента длинной строки.
       const divider = line.indexOf('| ');
       const prefix = divider >= 0 && divider < 12 ? line.slice(0, divider + 2) : '';

@@ -1,3 +1,4 @@
+import { estimateContextMessagesTokens } from '@cognidoc/contracts';
 import { describe, expect, it } from 'vitest';
 import type { RagConfig } from '../config';
 import type { CompleteParams, CompleteResult, Llm } from '../llm';
@@ -59,6 +60,49 @@ describe('потолок ответа и окно модели', () => {
     expect(maxTokensOf(config(), 'мало')).toBe(Math.floor(26_000 / 2.2));
   });
 
+  it('при неограниченном окне сохраняет потолок ответа', () => {
+    const unlimited = config({ contextTokens: 0 });
+    expect(maxTokensOf(unlimited, 'мало')).toBe(Math.floor(26_000 / 2.2));
+  });
+
+  it('уважает общий и выходной лимит, когда они заданы в token budget', () => {
+    const bounded = config({
+      budget: { requestTokens: 4_096, maxOutputTokens: 1_000, adaptive: true },
+    });
+    expect(maxTokensOf(bounded, 'короткий запрос')).toBe(1_000);
+    expect(
+      maxTokensOf(
+        { ...bounded, budget: { requestTokens: 4_096, maxOutputTokens: 100, adaptive: true } },
+        'короткий запрос',
+      ),
+    ).toBe(0);
+  });
+
+  it('не разрешает запрос, в котором после входа остаётся меньше 256 токенов ответа', () => {
+    const bounded = config({
+      contextTokens: 32_768,
+      budget: { requestTokens: 4_096, adaptive: true },
+    });
+    const targetTokens = 3_500;
+    let low = 0;
+    let high = 50_000;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      const tokens = estimateContextMessagesTokens([
+        { content: SYSTEM },
+        { content: 'a'.repeat(middle) },
+      ]);
+      if (tokens >= targetTokens) high = middle;
+      else low = middle + 1;
+    }
+    const content = 'a'.repeat(low);
+    const inputTokens = estimateContextMessagesTokens([{ content: SYSTEM }, { content }]);
+
+    expect(inputTokens).toBeGreaterThanOrEqual(targetTokens);
+    expect(inputTokens).toBeLessThan(3_586);
+    expect(maxTokensOf(bounded, content, SYSTEM)).toBe(0);
+  });
+
   it('на крошечном окне не просит потолок, которого нет', () => {
     // Материал заведомо больше окна: места ответу не осталось. Честный ноль
     // означает отказ до отправки, а не `max_tokens` сверх лимита.
@@ -67,6 +111,21 @@ describe('потолок ответа и окно модели', () => {
 });
 
 describe('разбор ответа при сбое', () => {
+  it('отказывает до транспорта, если потолок ответа ниже минимума Планировщика', async () => {
+    let streamCalls = 0;
+    const base = llmOf('{}');
+    const llm: Llm = {
+      ...base,
+      async stream() {
+        streamCalls += 1;
+        return { text: '{}', stop: 'stop' };
+      },
+    };
+
+    await expect(attempt({ ...params, llm, maxTokens: 0 })).rejects.toThrow(/нужно не меньше 256/);
+    expect(streamCalls).toBe(0);
+  });
+
   it('сохраняет разные шаги с одним номером и не дублирует их из потока', async () => {
     const step = { order: 1, title: 'Виджет', file: 'src/ui.ts', action: 'Смена цвета' };
     const text = JSON.stringify({

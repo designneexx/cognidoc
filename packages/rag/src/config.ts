@@ -1,4 +1,9 @@
-import { contextInputTokens, type RagSettings } from '@cognidoc/contracts';
+import {
+  contextInputTokens,
+  resolveCallBudget,
+  type CallBudgetOptions,
+  type RagSettings,
+} from '@cognidoc/contracts';
 import { CHARS_PER_TOKEN } from './retrieve/budget';
 
 export type RagConfig = {
@@ -25,6 +30,8 @@ export type RagConfig = {
    * чем у любой модели; на слабой модели каждый разбор упирался в отказ.
    */
   contextTokens: number;
+  /** Общий и модельный бюджет запросов. Окно остаётся максимальным пределом. */
+  budget?: RagSettings['budget'];
   /** Потолок контекста ответчика в символах: страницы крупные, а окно конечно. */
   contextCharBudget: number;
   /** Сколько прошлых реплик диалога учитывать. */
@@ -112,9 +119,16 @@ function pick<T>(value: T | undefined, fallback: T): T {
  * что и в `retrieve/budget`: промах внутрь только сокращает материал,
  * промах наружу ломает ответ целиком.
  */
-function budgetFor(contextTokens: number): number {
+function budgetFor(
+  config: Pick<RagConfig, 'contextTokens' | 'budget'>,
+  model?: string,
+  maxTokens?: number,
+): number {
+  const call = resolveCallBudget(config, { model, maxTokens });
   // Стартовая оценка объёма; готовый запрос дополнительно проверяет токенизатор.
-  return Math.floor(contextInputTokens(contextTokens) * CHARS_PER_TOKEN);
+  return Number.isFinite(call.inputTokens)
+    ? Math.floor(call.inputTokens * CHARS_PER_TOKEN)
+    : Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -130,14 +144,21 @@ function budgetFor(contextTokens: number): number {
  * нарушал предел. Маленькое окно даёт маленький бюджет, а запрос, который
  * не влезает даже в него, отвергается до отправки — см. `context-window.ts`.
  */
-export function contextCharsOf(config: RagConfig): number {
-  const tokens = Number.isFinite(config.contextTokens) ? config.contextTokens : 0;
+export function contextCharsOf(config: RagConfig, model?: string, maxTokens?: number): number {
   /**
    * Ноль (значение по умолчанию) — бюджета нет: материал ограничивает только
-   * нарезка на фрагменты. Ограничение включается явно — окном модели или
-   * `RAG_CONTEXT_CHARS`, — потому что промах наружу провайдер отвергает.
+   * нарезка на фрагменты. Адаптивный общий бюджет пересчитывается для каждой
+   * модели и этапа. Старые конфиги без adaptive сохраняют прежний статический
+   * расчёт, чтобы изменение окна не меняло размер материалов неожиданно.
    */
-  const physical = tokens > 0 ? budgetFor(tokens) : Number.POSITIVE_INFINITY;
+  const decision = resolveContextBudget(config, { model, maxTokens });
+  const physical = config.budget
+    ? Number.isFinite(decision.inputTokens)
+      ? Math.floor(decision.inputTokens * CHARS_PER_TOKEN)
+      : Number.POSITIVE_INFINITY
+    : config.contextTokens > 0
+      ? Math.floor(contextInputTokens(config.contextTokens) * CHARS_PER_TOKEN)
+      : Number.POSITIVE_INFINITY;
   const budget =
     Number.isFinite(config.contextCharBudget) && config.contextCharBudget > 0
       ? config.contextCharBudget
@@ -145,6 +166,15 @@ export function contextCharsOf(config: RagConfig): number {
   const limit = Math.min(budget, physical);
 
   return Number.isFinite(limit) ? Math.max(0, limit) : Number.POSITIVE_INFINITY;
+}
+
+/** Material planning honors a model's physical window even when adaptive request-cap
+ * shrinking is disabled. The hard request cap remains enforced at final preflight. */
+export function resolveContextBudget(
+  config: Pick<RagConfig, 'contextTokens' | 'budget'>,
+  options: CallBudgetOptions,
+) {
+  return resolveCallBudget(config, { ...options, forMaterial: true });
 }
 
 export function loadRagConfig(settings: RagSettings = {}): RagConfig {
@@ -165,6 +195,16 @@ export function loadRagConfig(settings: RagSettings = {}): RagConfig {
    * `RAG_CONTEXT_TOKENS` или `rag.contextTokens` в конфиге проекта.
    */
   const contextTokens = pick(settings.contextTokens, intEnv('RAG_CONTEXT_TOKENS', 0));
+  const envRequestTokens = intEnv('COGNIDOC_MAX_TOKENS', 0);
+  const envMaxOutputTokens = intEnv('COGNIDOC_MAX_OUTPUT_TOKENS', 0);
+  const envBudget = {
+    ...(envRequestTokens > 0 ? { requestTokens: envRequestTokens } : {}),
+    ...(envMaxOutputTokens > 0 ? { maxOutputTokens: envMaxOutputTokens } : {}),
+  };
+  const budget =
+    Object.keys(envBudget).length > 0 || settings.budget
+      ? { ...envBudget, ...(settings.budget ?? {}), models: settings.budget?.models }
+      : undefined;
 
   return {
     routerModel,
@@ -181,9 +221,12 @@ export function loadRagConfig(settings: RagSettings = {}): RagConfig {
      * Ноль в `RAG_CONTEXT_CHARS` означает «не задано, посчитай сам»: раньше
      * здесь стоял литерал, и на слабой модели переполнение было неизбежным.
      */
+    budget,
     contextCharBudget:
       pick(settings.contextCharBudget, intEnv('RAG_CONTEXT_CHARS', 0)) ||
-      (contextTokens > 0 ? budgetFor(contextTokens) : Number.POSITIVE_INFINITY),
+      // С общим budget физический предел пересчитывается на каждый вызов/model.
+      // Без него сохраняем прежний статический бюджет окна для старых проектов.
+      (contextTokens > 0 && !budget ? budgetFor({ contextTokens }) : Number.POSITIVE_INFINITY),
     historyTurns: intEnv('RAG_HISTORY_TURNS', 4),
     maxUnitChars: intEnv('RAG_MAX_UNIT_CHARS', 48_000),
     fastContextChars: pick(settings.fastContextChars, intEnv('RAG_FAST_CONTEXT_CHARS', 28_000)),
