@@ -6,6 +6,7 @@ import type { CorpusSource, RawDocumentation } from '../corpus/types';
 import type { ResearchRun, ResearchStore } from '../index-store/research-store';
 import type { Llm } from '../llm';
 import type { ResearchFile } from './cache';
+import type { SourceCheck } from './freshness';
 import type { QuestionGuidance } from './questions';
 
 export type Edge = { from: string; to: string; reason: string };
@@ -35,9 +36,14 @@ export type Explored = {
   calls: number;
   chars: number;
   limitation?: string;
+  sourceChecks?: SourceCheck[];
+  recheck?: () => Promise<boolean>;
+  refresh?: () => Promise<Explored>;
 };
 export type Exploration = {
   files: Map<string, ResearchFile>;
+  unavailable?: Set<string>;
+  changedDuring?: Set<string>;
   known: Set<string>;
   directories: Map<string, string[]>;
   edges: Edge[];

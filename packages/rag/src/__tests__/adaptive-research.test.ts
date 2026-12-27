@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,8 @@ import type { RawPage } from '../corpus/types';
 import { createMemoryResearchStore } from '../index-store/research-store';
 import type { CompleteParams, Llm } from '../llm';
 import { createExplorer } from '../research/explore';
+import { readResearchFile } from '../research/files';
+import { sourceCheck } from '../research/freshness';
 import { createQuestionGuidance } from '../research/questions';
 
 const core = vi.hoisted(() => ({ analyse: vi.fn(), inspect: vi.fn() }));
@@ -102,6 +104,139 @@ afterEach(async () => {
 });
 
 describe('adaptive file research', () => {
+  it('сверяет с публикацией по содержимому, старые снимки без хэша не считает подтверждёнными', async () => {
+    const f = await fixture({ 'a.ts': 'новое' });
+    const file = await readResearchFile(f.rootDir, 'a.ts', f.control.signal);
+    const info = await stat(join(f.rootDir, 'a.ts'), { bigint: true });
+    const older = {
+      project: 'demo',
+      generatedAt: '2020-01-01T00:00:00.000Z',
+      pages: { 'a.ts': page('a.ts') },
+    };
+    const newer = { ...older, generatedAt: '2050-01-01T00:00:00.000Z' };
+    const generation = {
+      mode: 'full' as const,
+      complete: true,
+      dryRun: false,
+      sourceFingerprint: 's',
+      configFingerprint: 'c',
+      rulesVersion: 'v1',
+      fileFingerprints: { 'a.ts': file.fingerprint },
+    };
+    const check = sourceCheck(file.path, file, { ...older, generation });
+    expect(check).toMatchObject({
+      status: 'current',
+      modifiedAt: info.mtime.toISOString(),
+      publishedAt: older.generatedAt,
+    });
+    if (info.birthtimeMs > 0) expect(check.createdAt).toBe(info.birthtime.toISOString());
+    expect(Date.parse(check.readAt!)).toBeGreaterThan(0);
+    generation.fileFingerprints['a.ts'] = digest('другое');
+    expect(sourceCheck(file.path, file, { ...newer, generation })).toMatchObject({
+      status: 'stale',
+      reread: true,
+    });
+    expect(sourceCheck(file.path, file, older).status).toBe('stale');
+    expect(sourceCheck(file.path, file, newer).status).toBe('unknown');
+    expect(sourceCheck(file.path, file, { ...newer, pages: {} }).status).toBe('new');
+    expect(sourceCheck(file.path, undefined, newer).status).toBe('unavailable');
+  });
+
+  it('перед написанием ответа перечитывает изменённый файл и отбрасывает прежние заметки и диапазоны', async () => {
+    const f = await fixture({ 'a.ts': 'старое' });
+    const model = llm([
+      { inspect: [{ path: 'a.ts', fromLine: 1, toLine: 1 }] },
+      {
+        enough: true,
+        findings: [{ text: 'старый факт', sources: ['a.ts'] }],
+        fileDescriptions: [{ path: 'a.ts', description: 'старое описание' }],
+      },
+    ]);
+    const complete = model.complete;
+    model.complete = async (params) => {
+      const answer = await complete(params);
+      if (model.prompts.length === 2) await writeFile(join(f.rootDir, 'a.ts'), 'новое');
+      return answer;
+    };
+    const result = await f.run(model);
+    expect(result.source.pages[0]?.raw).toBe('новое');
+    expect(result.source.research).toEqual({ findings: [], fileDescriptions: [], excerpts: [] });
+    expect(result.sourceChecks?.[0]).toMatchObject({
+      path: 'a.ts',
+      changedDuring: true,
+      reread: true,
+    });
+    expect(await result.recheck?.()).toBe(false);
+    expect(model.prompts).toHaveLength(2);
+  });
+
+  it('находит изменения с тем же mtime после ответа, восстанавливает появившийся путь и исключает удалённый', async () => {
+    const f = await fixture({ 'a.ts': 'AAA', 'b.ts': 'BBB' });
+    const path = join(f.rootDir, 'a.ts');
+    const time = new Date('2025-03-01T00:00:00Z');
+    await utimes(path, time, time);
+    const model = llm([{ read: ['a.ts', 'b.ts', 'c.ts'] }, { enough: true }]);
+    const initial = await f.run(model);
+    expect(await initial.recheck!()).toBe(false);
+    await writeFile(path, 'CCC');
+    await utimes(path, time, time);
+    await rm(join(f.rootDir, 'b.ts'));
+    await writeFile(join(f.rootDir, 'c.ts'), 'DDD');
+    expect(await initial.recheck!()).toBe(true);
+    expect(initial.sourceChecks?.every((check) => check.changedDuring)).toBe(true);
+    const current = await initial.refresh!();
+    expect(initial.source.lines('a.ts')).toEqual(['AAA']);
+    expect(current.source.lines('a.ts')).toEqual(['CCC']);
+    expect(current.source.lines('b.ts')).toEqual([]);
+    expect(current.source.lines('c.ts')).toEqual(['DDD']);
+    expect(current.sourceChecks).toContainEqual(
+      expect.objectContaining({ path: 'b.ts', status: 'unavailable', changedDuring: true }),
+    );
+    expect(await current.recheck!()).toBe(false);
+    expect(model.prompts).toHaveLength(2);
+    f.control.stop();
+    await expect(current.recheck!()).rejects.toThrow('остановлено');
+  });
+
+  it('исключает анализ из кеша при изменении скрытого контекста после написания ответа', async () => {
+    const f = await fixture({ 'a.ts': 'AAA', 'b.ts': 'BBB' });
+    await f.run(llm([{ read: ['b.ts'], analyse: ['a.ts'] }, { enough: true }]));
+    const initial = await f.run(llm([{ read: ['a.ts'] }, { enough: true }]));
+    expect(initial.source.pages[0]?.text).toContain('Проверенный разбор');
+    await writeFile(join(f.rootDir, 'b.ts'), 'DDD');
+    expect(await initial.recheck!()).toBe(true);
+    const current = await initial.refresh!();
+    expect(current.source.pages[0]?.text).not.toContain('Проверенный разбор');
+    expect(current.sourceChecks).toContainEqual(
+      expect.objectContaining({ path: 'b.ts', changedDuring: true }),
+    );
+    expect(await current.recheck!()).toBe(false);
+    expect(core.analyse).toHaveBeenCalledTimes(1);
+    await rm(join(f.rootDir, 'a.ts'));
+    expect(await current.recheck!()).toBe(true);
+    const missing = await current.refresh!();
+    expect(missing.paths).toEqual([]);
+    expect(missing.source.pages).toEqual([]);
+    expect(missing.sourceChecks).toContainEqual(
+      expect.objectContaining({ path: 'a.ts', status: 'unavailable', changedDuring: true }),
+    );
+  });
+
+  it('отмечает изменение одной даты без повтора генерации', async () => {
+    const f = await fixture({ 'a.ts': 'const x = 1' });
+    const model = llm([{ read: ['a.ts'] }, { enough: true }]);
+    const initial = await f.run(model);
+    const earlier = new Date('2010-01-01T00:00:00.000Z');
+    await utimes(join(f.rootDir, 'a.ts'), earlier, earlier);
+    expect(await initial.recheck!()).toBe(false);
+    expect(initial.sourceChecks?.[0]).toMatchObject({
+      modifiedAt: earlier.toISOString(),
+      changedDuring: true,
+      reread: true,
+    });
+    expect(model.prompts).toHaveLength(2);
+  });
+
   it('передаёт собственный объём файла при чтении, обновлении описания и выдаче из кеша', async () => {
     const text = ['function add(n) {', '  // шаг', '  n++;', '', '  return n;', '}', ''].join(
       '\r\n',

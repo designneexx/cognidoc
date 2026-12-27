@@ -151,7 +151,7 @@ export async function createApp(
           rootId,
         }
       : undefined;
-  if (target) memberRoutes(app, wiki, target, tags ?? []);
+  if (target) memberRoutes(app, wiki, target, tags ?? [], projectDir);
   const { pool, config } = wiki.index();
   const scope = historyScope('galaxy', rootId, config.projectId, universe ?? '', galaxyName ?? '');
   app.locals.chatScope = scope;

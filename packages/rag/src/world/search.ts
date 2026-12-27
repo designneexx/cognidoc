@@ -40,7 +40,11 @@ const fragment = z.object({
   fromLine: z.number().int().positive().optional(),
   toLine: z.number().int().positive().optional(),
 });
-export const searchResults = snapshot.extend({ fragments: z.array(fragment).max(32) });
+export const searchResults = snapshot.extend({
+  fragments: z.array(fragment).max(32),
+  sourceTicket: z.string().uuid().optional(),
+  publishedAt: z.string().optional(),
+});
 export type WorldHit = z.infer<typeof fragment> & {
   galaxyName: string;
   generation: string;
@@ -105,6 +109,21 @@ export function evidence(hits: WorldHit[], limit: number): WorldHit[] {
   const selected = new Map<string, WorldHit>();
   for (const hit of hits) if (!selected.has(hit.galaxyName)) selected.set(hit.galaxyName, hit);
   return [...new Set([...selected.values(), ...hits])].slice(0, limit);
+}
+
+/** По одному попаданию каждой галактики, затем разных файлов, потом дополнительные диапазоны. */
+export function chatEvidence(hits: WorldHit[], maxPages: number): WorldHit[] {
+  const galaxies = new Map<string, WorldHit>();
+  const files = new Map<string, WorldHit>();
+  for (const hit of hits) {
+    const key = JSON.stringify([hit.galaxyName, hit.relPath || hit.path]);
+    if (!galaxies.has(hit.galaxyName)) galaxies.set(hit.galaxyName, hit);
+    if (!files.has(key)) files.set(key, hit);
+  }
+  return [...new Set([...galaxies.values(), ...files.values(), ...hits])].slice(
+    0,
+    Math.max(maxPages, galaxies.size),
+  );
 }
 
 export function plannerContext(result: WorldResult, target: PlanTarget, brief?: string): string {

@@ -10,6 +10,8 @@ import type {
   PublishedDocumentation,
   TraceEntry,
 } from '@cognidoc/contracts';
+import { DOCUMENTATION_FILE } from '../emit/documentation';
+import { REPRESENTATION_DIR } from '../emit/paths';
 
 const CHUNK_BYTES = 1024 * 1024;
 
@@ -45,15 +47,19 @@ function* fileChunks(content: string, total: number, progress?: PublicationProgr
  * Сбой записи документации — ошибка прогона. След и сбои — нет.
  */
 export function createFsOutputSink(rootDir: string): OutputSink {
-  const docDir = join(rootDir, 'philosophy-represenation');
+  const docDir = join(rootDir, REPRESENTATION_DIR);
+  const path = join(docDir, DOCUMENTATION_FILE);
   const runDir = join(rootDir, '.cognidoc', 'run');
 
   return {
+    async reuseDocumentation() {
+      return { location: path };
+    },
+
     async writeDocumentation(
       documentation: PublishedDocumentation,
       progress?: PublicationProgress,
     ): Promise<DocumentationReceipt> {
-      const path = join(docDir, 'documentation.json');
       const updated = existsSync(path);
       const total = Buffer.byteLength(documentation.content);
       if (total)

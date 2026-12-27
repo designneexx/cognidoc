@@ -1,4 +1,4 @@
-import type { CorePorts, RagSettings } from '@cognidoc/contracts';
+import type { CorePorts, PublicationProgress, RagSettings } from '@cognidoc/contracts';
 import { createDocIndex, loadIndexStoreConfig, type DocIndex } from '@cognidoc/rag';
 import { createRagOutputSink } from './ragOutputSink';
 import { createRagSearchProvider } from './ragSearchProvider';
@@ -40,15 +40,22 @@ export async function createRagPorts(
     const output = createRagOutputSink(projectDir, index);
     // Запись файла может завершиться успешно и при сбое публикации в БД.
     let publicationFailed = false;
+    const report =
+      (progress?: PublicationProgress): PublicationProgress =>
+      (event) => {
+        if (event.stage === 'failed') publicationFailed = true;
+        progress?.(event);
+      };
     const ports: CorePorts = {
       output: {
         ...output,
         writeDocumentation(doc, progress) {
-          return output.writeDocumentation(doc, (event) => {
-            if (event.stage === 'failed') publicationFailed = true;
-            progress?.(event);
-          });
+          return output.writeDocumentation(doc, report(progress));
         },
+        ...(output.reuseDocumentation && {
+          reuseDocumentation: (content, progress) =>
+            output.reuseDocumentation!(content, report(progress)),
+        }),
       },
       search: createRagSearchProvider(index),
     };

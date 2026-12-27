@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { open, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { RawPage } from '../corpus/types';
 
@@ -51,7 +51,21 @@ async function safePath(root: string, path: string): Promise<string> {
   return actual;
 }
 
-export type ReadFile = { path: string; text: string; fingerprint: string };
+export type ReadFile = {
+  path: string;
+  text: string;
+  fingerprint: string;
+  createdAt?: string;
+  modifiedAt?: string;
+  readAt?: string;
+  changedDuring?: boolean;
+};
+
+export class SnapshotChangedError extends Error {
+  constructor(path: string) {
+    super(`Исходник или контекст ${path} изменился во время исследования; повторите вопрос`);
+  }
+}
 
 /** Читает только выбранный файл; содержимое и хэш относятся к одному снимку. */
 export async function readResearchFile(
@@ -61,14 +75,46 @@ export async function readResearchFile(
 ): Promise<ReadFile> {
   signal.throwIfAborted();
   path = researchPath(path);
-  const actual = await safePath(root, path);
-  const info = await stat(actual);
-  if (!info.isFile() || info.size > MAX_BYTES)
-    throw new Error(`Файл недоступен или слишком велик: ${path}`);
-  const text = await readFile(actual, { encoding: 'utf8', signal });
-  if (text.includes('\0') || Buffer.byteLength(text) > MAX_BYTES)
-    throw new Error(`Двоичный или слишком большой файл: ${path}`);
-  return { path, text, fingerprint: createHash('sha256').update(text).digest('hex') };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal.throwIfAborted();
+    const actual = await safePath(root, path);
+    const before = await stat(actual, { bigint: true });
+    if (!before.isFile() || before.size > MAX_BYTES)
+      throw new Error(`Файл недоступен или слишком велик: ${path}`);
+    const handle = await open(actual, 'r');
+    try {
+      const text = await handle.readFile({ encoding: 'utf8', signal });
+      const after = await handle.stat({ bigint: true });
+      const latest = await stat(await safePath(root, path), { bigint: true });
+      signal.throwIfAborted();
+      // Редактор может заменить файл переименованием. Сверяем открытый дескриптор и путь.
+      if (
+        [before, latest].some(
+          (item) =>
+            item.dev !== after.dev ||
+            item.ino !== after.ino ||
+            item.size !== after.size ||
+            item.mtimeNs !== after.mtimeNs ||
+            item.ctimeNs !== after.ctimeNs,
+        )
+      )
+        continue;
+      if (text.includes('\0') || Buffer.byteLength(text) > MAX_BYTES)
+        throw new Error(`Двоичный или слишком большой файл: ${path}`);
+      return {
+        path,
+        text,
+        fingerprint: createHash('sha256').update(text).digest('hex'),
+        ...(after.birthtimeMs > 0 ? { createdAt: after.birthtime.toISOString() } : {}),
+        modifiedAt: after.mtime.toISOString(),
+        readAt: new Date().toISOString(),
+        ...(attempt > 0 ? { changedDuring: true } : {}),
+      };
+    } finally {
+      await handle.close();
+    }
+  }
+  throw new SnapshotChangedError(path);
 }
 
 /** Один уровень каталога: дерево раскрывается по мере необходимости. */

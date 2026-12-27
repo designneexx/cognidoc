@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
@@ -10,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pagesOfHits } from '../index-store/retriever';
 import { createApp } from '../server';
 import type { Wiki } from '../wiki';
-import type { WorldResult } from '../world/search';
+import { chatEvidence, searchResults, type WorldResult } from '../world/search';
 
 const servers: Server[] = [];
 const roots: string[] = [];
@@ -103,7 +104,11 @@ async function member(galaxyName: string, standalone = false) {
   const url = await listen(app);
   return { root, entry: { galaxyName, url }, url, plan, search, docs, fragment, reload };
 }
-async function world(members: WorldMember[], timeout = 3000, route?: (prompt: string) => string) {
+async function world(
+  members: WorldMember[],
+  timeout = 3000,
+  route?: (prompt: string) => string | Promise<string>,
+) {
   const app = await createApp(
     '.',
     {
@@ -111,7 +116,7 @@ async function world(members: WorldMember[], timeout = 3000, route?: (prompt: st
       provider: {
         complete: async (request) => {
           const prompt = request.messages.at(-1)!.content;
-          return { text: route ? route(prompt) : prompt };
+          return { text: route ? await route(prompt) : prompt };
         },
       },
       requestTimeoutMs: timeout,
@@ -138,6 +143,157 @@ async function events(url: string, body: object) {
     .map((line) => JSON.parse(line.slice(6)));
 }
 describe('Мировая вселенная через HTTP', () => {
+  it('распределяет первые места между разными файлами, не теряя остальные диапазоны', () => {
+    const base = {
+      kind: 'page' as const,
+      title: 'cli',
+      projectId: 'id',
+      generation: '1',
+      score: 1,
+      localScore: 1,
+      galaxyName: 'a',
+      path: 'cli.ts',
+    };
+    const hits = [
+      ...Array.from({ length: 10 }, (_, i) => ({ ...base, text: String(i) })),
+      { ...base, path: 'README.md', text: 'readme' },
+      { ...base, galaxyName: 'b', text: 'other' },
+    ];
+    expect(chatEvidence(hits, 3).map((h) => h.text)).toEqual(['0', 'other', 'readme']);
+    expect(chatEvidence(hits, 20)).toHaveLength(12);
+  });
+  it('сверяет выбранные файлы, обновляет README и добирает новую инструкцию без второго поиска', async () => {
+    const a = await member('docs');
+    a.fragment.path = 'README.md';
+    a.docs.content = JSON.stringify({
+      project: 'docs',
+      rootDir: a.root,
+      generatedAt: '2020-01-01T00:00:00Z',
+      pages: { 'README.md': { relPath: 'README.md', nodes: [] } },
+    });
+    await writeFile(
+      join(a.root, 'README.md'),
+      'Новая [инструкция](INSTALL.md) и [ссылка](../other.md)',
+    );
+    await writeFile(join(a.root, 'INSTALL.md'), 'npm run pack:standalone');
+    const stream = await events((await world([a.entry])) + '/api/chat', {
+      question: 'Установка',
+      scope: 'all',
+    });
+    const answer = stream.at(-2).text;
+    expect(answer).toContain('npm run pack:standalone');
+    expect(answer).not.toContain('docs evidence');
+    const usage = stream.at(-1).usage;
+    expect(usage).toMatchObject({
+      calls: 1,
+      elapsedMs: expect.any(Number),
+      tokenCeiling: expect.any(Number),
+    });
+    expect(usage.tokenCeiling).toBeGreaterThan(8192);
+    expect(usage.sourceChecks).toHaveLength(2);
+    expect(usage.sourceChecks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          galaxyName: 'docs',
+          path: 'README.md',
+          status: 'stale',
+          reread: true,
+          modifiedAt: expect.any(String),
+          readAt: expect.any(String),
+        }),
+        expect.objectContaining({ galaxyName: 'docs', path: 'INSTALL.md', status: 'new' }),
+      ]),
+    );
+    expect(a.search).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])(
+    'подставляет исходник для актуальной структурной карточки fast (structuralOnly %s)',
+    async (structuralOnly) => {
+      const a = await member('docs');
+      const content = 'export function price() { return 734; }';
+      await writeFile(join(a.root, path), content);
+      a.docs.content = JSON.stringify({
+        ...JSON.parse(a.docs.content),
+        generation: {
+          nodeGraph: true,
+          mode: 'fast',
+          ...(structuralOnly && { structuralOnly }),
+          fileFingerprints: { [path]: createHash('sha256').update(content).digest('hex') },
+        },
+      });
+      const stream = await events((await world([a.entry])) + '/api/chat', {
+        question: 'Что возвращает price?',
+        scope: 'all',
+      });
+      const text = stream.at(-2).text;
+      expect(text.includes('return 734')).toBe(structuralOnly);
+      expect(text.includes('docs evidence')).toBe(!structuralOnly);
+      expect(stream.at(-1).usage.sourceChecks[0]).toMatchObject({ path, status: 'current' });
+      expect(a.search).toHaveBeenCalledOnce();
+    },
+  );
+  it.each([false, true])(
+    'перечитывает изменённый в процессе файл, ограничивает повтор (постоянные изменения %s)',
+    async (always) => {
+      const a = await member('train');
+      a.docs.content = JSON.stringify({
+        ...JSON.parse(a.docs.content),
+        generatedAt: '2022-07-11T00:00:00Z',
+      });
+      const prompts: string[] = [];
+      const url = await world([a.entry], 3000, async (prompt) => {
+        prompts.push(prompt);
+        if (always || prompts.length === 1)
+          await writeFile(join(a.root, path), 'CURRENT_VERSION_' + prompts.length);
+        return 'draft ' + prompts.length;
+      });
+      const stream = await events(url + '/api/chat', { scope: 'all', question: 'Текущий файл?' });
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toContain('CURRENT_VERSION_1');
+      expect(stream.filter((e) => e.type === 'answer-reset')).toHaveLength(always ? 2 : 1);
+      expect(stream.filter((e) => e.type === 'answer-done')).toHaveLength(1);
+      expect(stream.at(-1).usage.sourceChecks[0]).toMatchObject({
+        path,
+        galaxyName: 'train',
+        changedDuring: true,
+        reread: true,
+      });
+      expect(stream.at(-1).usage.calls).toBe(2);
+      expect(a.search).toHaveBeenCalledOnce();
+      if (always) {
+        expect(stream.at(-1)).toMatchObject({
+          partial: true,
+          sources: [],
+          usage: { unstable: true },
+        });
+        expect(stream.at(-2).text).not.toContain('draft');
+      } else expect(stream.at(-2).text).toBe('draft 2');
+    },
+  );
+  it('не читает произвольный путь по билету поиска и проверяет поколение', async () => {
+    const a = await member('train');
+    const search = searchResults.parse(
+      await (
+        await post(a.url + '/api/world/search', {
+          universe,
+          galaxyName: 'train',
+          query: 'файл',
+          chat: true,
+        })
+      ).json(),
+    );
+    const body = {
+      query: 'файл',
+      ticket: search.sourceTicket,
+      target: search.target,
+      generation: search.generation,
+      paths: ['other.ts'],
+    };
+    await writeFile(join(a.root, 'other.ts'), 'not in search');
+    expect((await post(a.url + '/api/world/sources', body)).status).toBe(409);
+    a.docs.generation = 'other';
+    expect((await post(a.url + '/api/world/sources', { ...body, paths: [path] })).status).toBe(409);
+  });
   it('без явного провайдера отвечает выдержками и не запускает маршрутизатор из окружения', async () => {
     const forbidden = vi.fn();
     const fake = express();

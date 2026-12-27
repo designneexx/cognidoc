@@ -1,12 +1,13 @@
 import type { CorePorts } from '@cognidoc/contracts';
 import type { Config } from '../../config';
-import { openRun, type ConductorResult } from './run/context';
+import { prepareRun, readRunInputs, type ConductorResult } from './run/context';
 import { analyseLayers, refineWithSearch } from './run/engineering';
 import { enrich } from './run/enrichment';
 import { takeInventory } from './run/inventory';
 import { preparationSummary, prepareRepresentations } from './run/preparation';
 import { planCurriculum, publish, verifyClaims, writeMainDocument } from './run/publication';
 import { resolveOpenQuestions } from './run/questions';
+import { reuseGeneration } from './run/reuse';
 import { mapStructure } from './run/structure';
 import { reviewArchitecture, sketchArchitecture, synthesizeCapabilities } from './run/synthesis';
 
@@ -33,7 +34,10 @@ export async function conduct(
   config: Config,
   ports: CorePorts = {},
 ): Promise<ConductorResult> {
-  const run = await openRun(rootDir, config, ports);
+  const inputs = await readRunInputs(rootDir, config, ports);
+  const ready = await reuseGeneration(inputs);
+  if (ready) return ready;
+  const run = await prepareRun(inputs);
   await takeInventory(run);
   if (config.nodeGraph) {
     const { conductNodeGraph } = await import('../nodeGraph/pipeline');

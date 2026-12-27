@@ -17,7 +17,11 @@ export function createAnswerTranscript(): { accept(event: ChatEvent): void; text
   };
   return {
     accept(event) {
-      if (event.type === 'answer-done') {
+      if (event.type === 'answer-reset') {
+        plain = '';
+        overview = '';
+        sections.clear();
+      } else if (event.type === 'answer-done') {
         plain = event.text;
         overview = '';
         sections.clear();

@@ -382,6 +382,15 @@ export function Bubble({
 }) {
   const streaming = message.streaming === true && message.process?.working === true;
   const hasSections = (message.sections?.length ?? 0) > 0;
+  const graph =
+    showAnswerGraph && message.role === 'assistant' && message.answerGraph?.nodes.length
+      ? message.answerGraph
+      : undefined;
+  const sources = message.worldResult ? (
+    <WorldSources sources={message.sources ?? []} />
+  ) : (
+    <Sources paths={message.sources ?? []} />
+  );
 
   return (
     <div className={`ask__turn ask__turn--${message.role}`}>
@@ -389,16 +398,12 @@ export function Bubble({
       {!!message.truncatedSources?.length && (
         <p className="world-warning">Ограничения ответа · {message.truncatedSources.join(', ')}</p>
       )}
-      {showAnswerGraph &&
-      message.role === 'assistant' &&
-      !message.plan &&
-      !message.plans &&
-      !message.planDraft ? (
-        <AnswerGraph3D
-          graph={message.answerGraph}
-          working={message.streaming || message.questions?.accepting}
-        />
-      ) : null}
+      {graph && (
+        <details className="ask__materials">
+          <summary>3D граф ответа · файлов {graph.nodes.length}</summary>
+          <AnswerGraph3D graph={graph} working={streaming} />
+        </details>
+      )}
       {message.questions ? (
         <ResearchQuestions
           board={message.questions}
@@ -421,14 +426,14 @@ export function Bubble({
           {message.error}
         </p>
       ) : null}
+      {message.process ? (
+        <ProcessPanel value={message.process} open={processOpen} onToggle={onToggleProcess} />
+      ) : null}
       {message.summary ? (
         <div className="answer__overview">
           <div className="answer__overview-title">Кратко</div>
           <MarkdownView markdown={message.summary} />
         </div>
-      ) : null}
-      {message.process ? (
-        <ProcessPanel value={message.process} open={processOpen} onToggle={onToggleProcess} />
       ) : null}
 
       {/* Граф идёт до текста: он отвечает на «что происходит» быстрее слов. */}
@@ -462,8 +467,6 @@ export function Bubble({
         </div>
       ) : null}
 
-      <ResearchProgress findings={message.research ?? []} />
-
       {!!message.galaxies?.length && (
         <div className="world-tags" aria-label="Галактики для правок">
           {message.galaxies.map((name) => (
@@ -496,10 +499,17 @@ export function Bubble({
       ))}
       {message.planDraft ? <PlanDraftView draft={message.planDraft} /> : null}
       {message.plan ? <PlanView plan={message.plan} /> : null}
-      {message.worldResult ? (
-        <WorldSources sources={message.sources ?? []} />
+      {message.research?.length || (message.sources?.length ?? 0) > 5 ? (
+        <details className="ask__materials">
+          <summary>
+            {message.research?.length ? 'Материалы исследования' : 'Источники'}
+            {!!message.sources?.length && ` · ${message.sources.length}`}
+          </summary>
+          <ResearchProgress findings={message.research ?? []} />
+          {sources}
+        </details>
       ) : (
-        <Sources paths={message.sources ?? []} />
+        sources
       )}
       {message.run?.state === 'completed' && onRefine ? (
         <AnswerActions run={message.run} disabled={actionsDisabled} onRefine={onRefine} />

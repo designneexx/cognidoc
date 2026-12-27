@@ -9,6 +9,13 @@ import process from 'node:process';
 
 const bin = resolve(process.argv[2] || 'node_modules/cognidoc', 'bin');
 const require = createRequire(join(bin, 'gen.cjs'));
+const compiler = require('./config-compiler.cjs');
+const compiled = await compiler.build({
+  stdin: { contents: 'export const id: number = 123;', loader: 'ts' },
+  write: false,
+});
+assert.ok(compiled.outputFiles[0].text.includes('id = 123'));
+compiler.stop();
 for (const name of ['gen', 'rag']) {
   const help = execFileSync(process.execPath, [join(bin, name + '.cjs'), '--help'], {
     encoding: 'utf8',

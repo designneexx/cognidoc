@@ -133,13 +133,37 @@ describe('Мировая вселенная', () => {
 
   it('сохраняет вклад участников и неполноту из SSE в истории конкретной вселенной', async () => {
     const fetch = respond(
+      { ...result, hits: [] },
+      { type: 'delta', text: 'Прежний ответ' },
+      { type: 'answer-reset' },
       result,
       { type: 'delta', text: 'Платёж' },
       {
         type: 'done',
         sources: ['billing:src/index.ts'],
         truncated: ['host:src/index.ts'],
-        usage: { calls: 1, chars: 10, pages: 2, rounds: 1 },
+        usage: {
+          calls: 2,
+          chars: 10,
+          pages: 2,
+          rounds: 2,
+          elapsedMs: 225000,
+          tokenCeiling: 12000,
+          sourceChecks: [
+            { galaxyName: 'host', path: 'src/index.ts', status: 'current' },
+            {
+              galaxyName: 'billing',
+              path: 'src/index.ts',
+              status: 'stale',
+              createdAt: '2026-12-20T03:04:05Z',
+              modifiedAt: '2026-12-21T03:04:05Z',
+              publishedAt: '2026-12-20T08:00:00Z',
+              readAt: '2026-12-21T03:04:06Z',
+              changedDuring: true,
+              reread: true,
+            },
+          ],
+        },
       },
     );
     let turn: ChatTurn = { role: 'assistant', content: '' };
@@ -179,6 +203,33 @@ describe('Мировая вселенная', () => {
     expect(html).toContain('host:src/index.ts');
     expect(html).toContain('Источники');
     expect(html).toContain('/galaxy/billing?file=src%2Findex.ts');
+    expect(html).toContain('3 мин 45 с');
+    expect(html).toMatch(/до 12\s000 токенов/);
+    expect(html).toContain('Изменились во время анализа');
+    expect(html).toContain('Перечитано файлов');
+    expect(html).not.toContain('2026-12-20T03:04:05Z');
+    expect(html).not.toContain('Прежний ответ');
+    const expanded = renderToStaticMarkup(
+      <MemoryRouter>
+        <Bubble
+          message={restored.messages[0]!}
+          processOpen
+          onToggleProcess={vi.fn()}
+          showAnswerGraph={false}
+        />
+      </MemoryRouter>,
+    );
+    expect(expanded).toContain('billing / src/index.ts');
+    expect(expanded).toContain('host / src/index.ts');
+    expect(expanded).toContain('без эмбеддингов');
+    for (const timestamp of [
+      '2026-12-20T03:04:05Z',
+      '2026-12-21T03:04:05Z',
+      '2026-12-20T08:00:00Z',
+      '2026-12-21T03:04:06Z',
+    ]) {
+      expect(expanded).toContain(timestamp);
+    }
   });
 
   it('позволяет отправить задачу без ручного выбора галактики', () => {

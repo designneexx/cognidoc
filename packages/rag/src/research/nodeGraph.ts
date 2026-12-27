@@ -88,7 +88,12 @@ export function createNodeResearch({ initial, settings }: ExploreOptions) {
     const lines = (record: DocumentedNode, hints: boolean, links?: Set<HypothesisLink>) => {
       const items = [record.description, ...record.notes];
       return items.flatMap((item) => {
-        if (item.paths.some((path) => state.files.has(path) && !current(path))) return [];
+        if (
+          item.paths.some(
+            (path) => state.unavailable?.has(path) || (state.files.has(path) && !current(path)),
+          )
+        )
+          return [];
         const unread = item.paths.filter((path) => !state.files.has(path));
         if (!hints && unread.length) {
           if (item !== record.description) return [];

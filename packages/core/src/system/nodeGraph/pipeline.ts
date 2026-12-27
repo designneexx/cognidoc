@@ -13,7 +13,7 @@ import { reviewArchitecture, sketchArchitecture } from '../orchestration/run/syn
 import { runPool, type PoolResult } from '../orchestration/scheduler';
 import { address, indexGraph, indexInteractions, type Context } from './context';
 import { moduleContext } from './moduleContext';
-import { compactGraph, projectPages } from './projection';
+import { compactGraph, describeStructure, projectPages } from './projection';
 import { loadProjects } from './projects';
 import { investigateRelations } from './relations';
 import { study, type StudyResult } from './research';
@@ -42,6 +42,19 @@ function studyLayers(units: AtomicNode[], ctx: Context) {
 }
 
 async function investigate(run: RunContext, graph: NodeGraph, ctx: Context, units: AtomicNode[]) {
+  const context = { prepared: 0, chars: 0, maxChars: 0, incomplete: 0 };
+  if (run.config.structuralOnly) {
+    phase(4, 'Подготовка карточек по структуре без запросов к модели на каждый узел');
+    graph.documentation = units.map((node) => describeStructure(node, ctx));
+    graph.limitations.push(
+      'Карточки составлены по структуре исходников. Поведение узлов отдельно не исследовалось.',
+    );
+    run.artifacts.write(
+      '04-node-research',
+      units.map(({ id }) => ({ id, stop: 'structure' })),
+    );
+    return { proposals: [], context };
+  }
   phase(4, 'Инженер — описание узлов и исследование открытых вопросов', units.length);
   const studies = new Map<string, PoolResult<StudyResult>>();
   await runInLayers(studyLayers(units, ctx), async (layer) => {
@@ -64,7 +77,6 @@ async function investigate(run: RunContext, graph: NodeGraph, ctx: Context, unit
     });
   });
   const collected = new Map<string, NodeHypothesis>();
-  const context = { prepared: 0, chars: 0, maxChars: 0, incomplete: 0 };
   const progress = units.map(({ id }) => {
     const outcome = studies.get(id)!;
     if (!outcome.ok) {
@@ -162,9 +174,15 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
     limitations.push(
       'Внешние данные отражают состояние подключённых снимков и контрактов на момент генерации.',
     );
-  phase(3, 'Критик — проверка контекста взаимодействий');
-  usage.stage('review');
-  const initial = await reviewHypotheses(run, graph.hypotheses, ctx, run.config.verifyClaimLimit);
+  const structural = run.config.structuralOnly;
+  phase(
+    3,
+    structural ? 'Отбор узлов по структуре и связям' : 'Критик — проверка контекста взаимодействий',
+  );
+  if (!structural) usage.stage('review');
+  const initial = structural
+    ? { reviewed: graph.hypotheses, remaining: 0 }
+    : await reviewHypotheses(run, graph.hypotheses, ctx, run.config.verifyClaimLimit);
   indexInteractions(ctx, initial.reviewed);
   usage.stage('selection');
   const { units, counts, decisions } = selectNodes(run, graph, ctx, original, result.moduleSyntax);
@@ -179,14 +197,18 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
   const discovered = graph.nodes.length;
   run.artifacts.write('03-node-selection', Object.fromEntries(decisions));
   info(
-    `Обнаружено узлов ${discovered}, для Инженера ${counts.primary}, контекст ${counts.context}, в составе других ${counts.aggregate}, исключено ${counts.excluded}. Тестов ${tests.cases}, связей ${tests.links}.`,
+    `Обнаружено узлов ${discovered}, ${structural ? 'для карточек' : 'для Инженера'} ${counts.primary}, контекст ${counts.context}, в составе других ${counts.aggregate}, исключено ${counts.excluded}. Тестов ${tests.cases}, связей ${tests.links}.`,
   );
-  usage.stage('research');
+  usage.stage(structural ? 'cards' : 'research');
   const { proposals, context } = await investigate(run, graph, ctx, units);
-  phase(5, 'Критик — дополнительные гипотезы и итоги проверки');
-  usage.stage('followUpReview');
-  const extra = await reviewHypotheses(run, proposals, ctx, initial.remaining);
-  publishHypotheses(run, graph, [...initial.reviewed, ...extra.reviewed]);
+  let reviewed = initial.reviewed;
+  if (!structural) {
+    phase(5, 'Критик — дополнительные гипотезы и итоги проверки');
+    usage.stage('followUpReview');
+    const extra = await reviewHypotheses(run, proposals, ctx, initial.remaining);
+    reviewed = [...reviewed, ...extra.reviewed];
+  }
+  publishHypotheses(run, graph, reviewed);
   usage.stage('projection');
   if (run.config.nodeOptions?.retainStructure === false) graph = compactGraph(graph, ctx);
   const { structure, representations } = projectPages(graph, ctx, original);
@@ -248,7 +270,12 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
     run,
     'documentation',
     {
-      values: { ...run.generation, mode: run.config.mode, dryRun: run.config.dryRun },
+      values: {
+        ...run.generation,
+        mode: run.config.mode,
+        dryRun: run.config.dryRun,
+        structuralOnly: structural,
+      },
       rules: run.generation.rulesVersion,
     },
     graph,
@@ -262,7 +289,14 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
     verification: { view, metrics, boundaries: [] },
   });
   const costs = usage.snapshot();
-  run.artifacts.write('14-node-metrics', { discovered, counts, tests, context, ...costs });
+  run.artifacts.write('14-node-metrics', {
+    discovered,
+    counts,
+    tests,
+    context,
+    structuralOnly: structural,
+    ...costs,
+  });
   info(
     `Узлов отправлено модели ${costs.llmNodes}, из кэша ${costs.cachedNodes}, неполный контекст ${context.incomplete}, повторов запросов ${costs.retries}.`,
   );

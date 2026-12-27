@@ -232,8 +232,8 @@ export function corpusOf(doc: RawDocumentation | undefined, projectDir: string):
 export function syncInputOf(
   text: string,
   projectDir: string,
+  doc = parseDocumentation(text),
 ): { documentation: string; generatedAt: string; pages: CorpusPage[]; nodeGraph?: true } {
-  const doc = parseDocumentation(text);
   if (!doc.generatedAt) {
     throw new Error('в документации нет generatedAt — перегенерируй её');
   }

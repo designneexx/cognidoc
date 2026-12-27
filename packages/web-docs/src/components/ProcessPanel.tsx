@@ -1,6 +1,7 @@
 import { FILE_MARKS, fileLabel, toneOf } from '../ask/fileStatus';
 import type { ProcLine, Process, ReadMark } from '../ask/turn';
 import { findPage } from '../docs/doc';
+import { SourceNotice, UsageDetails, usageSummary } from './AnswerUsage';
 import { SourceLink } from './SourceLink';
 
 /**
@@ -164,21 +165,36 @@ export function ProcessPanel({
   open: boolean;
   onToggle: () => void;
 }) {
-  if (value.lines.length === 0) return null;
+  if (!value.lines.length && !value.usage) return null;
 
   const state = value.error ? 'error' : value.working ? 'working' : '';
+  const latest = value.lines.at(-1);
+  const activity =
+    latest?.kind === 'stage'
+      ? latest.note
+      : latest?.kind === 'reading'
+        ? `Читаю ${latest.paths.at(-1) ?? 'исходники'}`
+        : undefined;
 
   return (
     <div className="proc">
-      <button type="button" className="proc__head" onClick={onToggle}>
+      <button type="button" className="proc__head" aria-expanded={open} onClick={onToggle}>
         <span className={`proc__dot ${state ? `proc__dot--${state}` : ''}`} />
-        {value.working ? 'Работаю' : 'Как получен ответ'}
-        {value.usage ? ` · ${value.usage.calls} обр. к модели, ${value.usage.pages} ед.` : ''}
+        {value.working && !open && activity ? (
+          <span className="proc__activity">{activity}</span>
+        ) : (
+          <span>
+            {value.working ? 'Работаю' : 'Как получен ответ'}
+            {value.usage && ` · ${usageSummary(value.usage)}`}
+          </span>
+        )}
         <span style={{ marginLeft: 'auto' }}>{open ? '▾' : '▸'}</span>
       </button>
+      {value.usage && <SourceNotice usage={value.usage} />}
 
       {open ? (
         <div className="proc__body">
+          {value.usage && <UsageDetails usage={value.usage} />}
           {value.lines.map((line, index) => (
             <Line key={index} line={line} />
           ))}

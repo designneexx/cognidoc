@@ -9,8 +9,7 @@ import type { SyncFileReader } from '../../being/fileStore';
 import { beingOf, createFsFileSource, preloadReader } from '../../being/fsFileSource';
 import { renderTree } from '../../being/fsScanner';
 import { Budget } from '../../io/budget';
-import { Cache, RunArtifacts } from '../../io/cache';
-import { createFsCache } from '../../io/fsCache';
+import { createAuthorCache, RunArtifacts } from '../../io/cache';
 import { createFsOutputSink } from '../../io/fsOutputSink';
 import { createFsStorage } from '../../io/fsStorage';
 import { configureProgress, phase } from '../../io/logger';
@@ -31,6 +30,8 @@ import {
 const PHASE_WEIGHTS = [1, 2, 1, 40, 12, 14, 16, 5, 3, 18, 3, 10, 2, 4, 1];
 
 export type ConductorResult = {
+  /** Файл совпал с завершённым прогоном, повторно сверена только публикация. */
+  reused?: true;
   generation: GenerationMetadata;
   documentPath: string;
   representationDir: string;
@@ -73,18 +74,24 @@ export type RunContext = {
  * Начало прогона и фаза 0: провайдер, прочитанный проект и адаптеры портов.
  * Без внешнего порта подставляется файловый — поведение прежнее.
  */
-export async function openRun(
+export type RunInputs = Omit<RunContext, 'syntax'>;
+
+export async function readRunInputs(
   rootDir: string,
   config: Config,
   ports: CorePorts,
-): Promise<RunContext> {
+): Promise<RunInputs> {
   const nodeMetrics = config.nodeGraph ? new NodeMetrics() : undefined;
   const budget = new Budget(config.tokenBudget, nodeMetrics);
   const provider = config.dryRun
     ? createDryProvider()
     : createProvider(config, budget, ports.llm, ports.customLlm);
   configureProgress(
-    config.nodeGraph ? [1, 2, 4, 8, 70, 2, 0, 0, 0, 5, 2, 0, 2, 3, 1] : PHASE_WEIGHTS,
+    config.structuralOnly
+      ? [6, 14, 22, 5, 4, 0, 0, 0, 0, 4, 12, 0, 10, 15, 8]
+      : config.nodeGraph
+        ? [1, 2, 4, 8, 70, 2, 0, 0, 0, 5, 2, 0, 2, 3, 1]
+        : PHASE_WEIGHTS,
   );
 
   phase(0, 'Бытие: файловая структура');
@@ -114,7 +121,7 @@ export async function openRun(
   }
   const store = await preloadReader(fileSource, being);
 
-  const cache = new Cache(ports.cache ?? createFsCache(being.rootDir, config.useCache));
+  const cache = createAuthorCache(being.rootDir, config, ports);
   const output = ports.output ?? createFsOutputSink(being.rootDir);
   const artifacts = new RunArtifacts(output);
   const storage = ports.storage ?? createFsStorage(being.rootDir);
@@ -143,10 +150,26 @@ export async function openRun(
     storage,
     being,
     store,
+  };
+}
+
+/** При совпадении готового документа не загружаем деревья даже из кэша. */
+export async function prepareRun(inputs: RunInputs): Promise<RunContext> {
+  const { config, being, store, storage } = inputs;
+  return {
+    ...inputs,
     syntax: config.nodeGraph
       ? await prepareNodeSyntax(being, store, storage, config.useCache)
       : createSyntaxIndex(),
   };
+}
+
+export async function openRun(
+  rootDir: string,
+  config: Config,
+  ports: CorePorts,
+): Promise<RunContext> {
+  return prepareRun(await readRunInputs(rootDir, config, ports));
 }
 
 /** Снимок этапа в хранилище: отпечаток входов считается здесь, а не у каждого этапа. */

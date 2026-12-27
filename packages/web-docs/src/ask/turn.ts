@@ -1,5 +1,11 @@
 import type { FileContent, FileReport, FileStatus, PlanResult, PlanStep } from './api';
-import type { ResearchFinding, ResearchQuestions, RunCredentials, RunState } from './chat';
+import type {
+  ChatUsage,
+  ResearchFinding,
+  ResearchQuestions,
+  RunCredentials,
+  RunState,
+} from './chat';
 
 /**
  * Типы того, что видит читатель в диалоге.
@@ -40,7 +46,7 @@ export type Process = {
   lines: ProcLine[];
   working: boolean;
   error: boolean;
-  usage?: { calls: number; chars: number; pages: number; rounds: number } | undefined;
+  usage?: ChatUsage;
 };
 
 /**

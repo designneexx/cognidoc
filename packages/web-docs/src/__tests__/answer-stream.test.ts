@@ -56,6 +56,80 @@ afterEach(() => {
 });
 
 describe('поток ответа и его жизненный цикл', () => {
+  it('оставляет запись о чтении файла, но исключает устаревшие находки и подсказки узла', async () => {
+    const answer = startAnswer();
+    answer.send(
+      { type: 'run', ...run },
+      {
+        type: 'research-file',
+        path: 'handler.ts',
+        stage: 'cache',
+        description: 'Старый код',
+        descriptionKind: 'research',
+        round: 1,
+        edges: [],
+      },
+      { type: 'research', kind: 'source', note: 'Читаю', round: 1, paths: ['handler.ts'] },
+      { type: 'research', kind: 'finding', note: 'Старый вывод', round: 1, paths: ['handler.ts'] },
+      { type: 'research', kind: 'finding', note: 'Другой вывод', round: 1, paths: ['other.ts'] },
+      { type: 'answer-done', text: 'Исправленный ответ' },
+      {
+        type: 'done',
+        sources: ['handler.ts'],
+        truncated: [],
+        usage: {
+          calls: 2,
+          chars: 100,
+          pages: 1,
+          rounds: 1,
+          sourceChecks: [
+            { path: 'handler.ts', status: 'stale', changedDuring: true, reread: true },
+          ],
+        },
+      },
+    );
+    answer.close();
+    await answer.finished;
+    const turn = answer.current();
+    expect(turn.research?.map((entry) => entry.note)).toEqual(['Читаю', 'Другой вывод']);
+    expect(turn.answerGraph?.nodes[0]).toMatchObject({
+      path: 'handler.ts',
+      order: 1,
+      findings: [],
+    });
+    expect(JSON.stringify(turn)).not.toContain('Старый');
+    expect(turn.content).toBe('Исправленный ответ');
+  });
+
+  it('отбрасывает черновик со всеми разделами, сохраняя ход исследования после перечитывания', async () => {
+    const answer = startAnswer();
+    answer.send(
+      { type: 'run', ...run },
+      { type: 'stage', stage: 'write', note: 'Сверяю' },
+      { type: 'research', round: 1, note: 'Факт', paths: ['handler.ts'] },
+      { type: 'answer-summary', summary: 'Устаревшее', truncated: [] },
+      { type: 'pipeline', nodes: [], edges: [] },
+      { type: 'call-flow', nodes: [], edges: [], roots: [], truncated: 0, explanation: 'Цепочка' },
+      { type: 'delta', text: 'Старый текст' },
+      { type: 'delta', text: 'Старый раздел', section: 1 },
+      { type: 'answer-reset' },
+    );
+    await vi.advanceTimersByTimeAsync(120);
+    expect(answer.current()).toMatchObject({
+      content: '',
+      sections: [],
+      summary: undefined,
+      pipeline: undefined,
+      callFlow: undefined,
+      research: [{ note: 'Факт' }],
+      process: { lines: [{ note: 'Сверяю' }] },
+    });
+    answer.send({ type: 'delta', text: 'Обновлённый ответ' }, done);
+    answer.close();
+    await answer.finished;
+    expect(answer.current().content).toBe('Обновлённый ответ');
+  });
+
   it('сохраняет граф чтения и сгенерированное описание в готовом ответе', async () => {
     const answer = startAnswer();
     answer.send(

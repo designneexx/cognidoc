@@ -28,6 +28,12 @@ export type MissingItem = {
 };
 
 export type ChatUsage = {
+  elapsedMs?: number;
+  /** Оценка с запасом на вход и со всем разрешённым выводом всех вызовов. */
+  tokenCeiling?: number;
+  estimated?: boolean;
+  sourceChecks?: import('../research/freshness').SourceCheck[];
+  unstable?: boolean;
   /** Сколько обращений к модели стоило: главная статья цены разговора. */
   calls: number;
   chars: number;
@@ -109,6 +115,7 @@ export type CallFlowEdge = {
 };
 
 export type ChatEvent =
+  | { type: 'answer-reset' }
   | ({ type: 'world' } & import('../world/search').WorldResult)
   | ({ type: 'research-questions' } & import('../research/questions').QuestionsSnapshot)
   | { type: 'research-focus'; selectedIds: string[]; note: string; revision: number }

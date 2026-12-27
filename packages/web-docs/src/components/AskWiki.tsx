@@ -197,7 +197,7 @@ export function AskWiki({
     const controller = new AbortController();
     abortRef.current = controller;
     setPending(true);
-    setOpenProcess(messages.length + 1);
+    setOpenProcess(mode === 'plan' ? messages.length + 1 : null);
 
     try {
       if (!(await chatActions.prepare(chat.id))) return;

@@ -13,7 +13,7 @@ import {
 } from './chat';
 import { applyResearchEvent, isTerminal, withRunState } from './lifecycle';
 import { pushLine, withStage } from './process';
-import { recordResearchGraph } from './researchGraph';
+import { checkedResearch, recordResearchGraph } from './researchGraph';
 import type { AnswerCallFlow, AnswerPipeline, AnswerSection, ChatTurn, Process } from './turn';
 
 const FLUSH_MS = 100;
@@ -180,6 +180,16 @@ export function streamChatAnswer({
       return;
     }
 
+    if (event.type === 'answer-reset') {
+      // Исходники изменились. Отбрасываем черновик и запланированный flush,
+      // но сохраняем журнал проверки, граф чтения и выбранные вопросы.
+      text = '';
+      sections.length = 0;
+      pipeline = undefined;
+      callFlow = undefined;
+      commit({ summary: undefined, pipeline, callFlow });
+      return;
+    }
     if (event.type === 'answer-done') {
       text = event.text;
       commit({});
@@ -359,7 +369,9 @@ export function streamChatAnswer({
         streaming: false,
         ...(scope ? { truncatedSources: event.truncated } : {}),
       });
-      update((message) => withRunState(message, 'completed'));
+      update((message) =>
+        withRunState(checkedResearch(message, usage.sourceChecks ?? []), 'completed'),
+      );
     }
   };
 

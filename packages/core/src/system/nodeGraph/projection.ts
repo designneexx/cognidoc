@@ -1,9 +1,56 @@
-import type { AtomicNode, NodeGraph } from '@cognidoc/contracts';
+import type { AtomicNode, NodeDocument, NodeGraph } from '@cognidoc/contracts';
 import type { DependencyGraph, EntityNode, EntityRelation, FileRepresentation } from '../../types';
 import { computeTopology, indexComponentsByFile } from '../graph/topology';
 import type { ProjectStructure } from '../orchestration/run/structure';
 import type { Context } from './context';
 import { usageContext } from './usage';
+
+/** Для быстрого индекса достаточно объявления и проверяемых фактов дерева.
+ * Не переносим значения настроек и тела функций в карточку или общий обзор. */
+export function describeStructure(node: AtomicNode, ctx: Context): NodeDocument {
+  const sources = new Set([node.id]);
+  const qualified = (item: AtomicNode) => (item.owner ? item.owner + '.' : '') + item.name;
+  const lines: string[] = [];
+  if (node.kind === 'файл') {
+    const label = ctx.module?.(node).manifestLabel;
+    lines.push(label ? 'Пакет ' + label : node.relPath);
+    const settings = (ctx.members.get(node.id) ?? [])
+      .filter((item) => item.kind === 'настройка')
+      .slice(0, 12);
+    if (settings.length) {
+      lines.push('Ключи настроек — ' + settings.map(qualified).join(', '));
+      settings.forEach((item) => sources.add(item.id));
+    }
+  } else if (node.kind === 'фрагмент') {
+    const heading = /\.md$/i.test(node.relPath) && /^#{1,6}\s+(.+)/.exec(node.declaration);
+    lines.push(
+      heading
+        ? 'Раздел ' + heading[1]
+        : `Фрагмент ${node.relPath} · строки ${node.fromLine}–${node.toLine}`,
+    );
+  } else {
+    lines.push(node.kind + ' ' + qualified(node));
+  }
+  const calls = new Set<string>();
+  const callers = new Set<string>();
+  for (const { edge, node: other, incoming } of ctx.neighbours.get(node.id) ?? []) {
+    if (edge.kind !== 'calls' || other.test || other.kind === 'фрагмент') continue;
+    const group = incoming ? callers : calls;
+    if (group.size >= 3 || group.has(qualified(other))) continue;
+    group.add(qualified(other));
+    sources.add(other.id);
+  }
+  if (calls.size) lines.push('Вызывает ' + [...calls].join(', '));
+  if (callers.size) lines.push('Вызовы из ' + [...callers].join(', '));
+  return {
+    id: node.id,
+    source: 'structure',
+    sources: [...sources],
+    significance: 'standalone',
+    description: lines.join('. '),
+    questions: [],
+  };
+}
 
 /** Для компактной публикации сохраняем все адреса, необходимые для проверки документации. */
 export function compactGraph(graph: NodeGraph, ctx: Context): NodeGraph {

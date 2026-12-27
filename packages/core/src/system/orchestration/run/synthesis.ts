@@ -13,6 +13,7 @@ import { info, phase } from '../../io/logger';
 import { runPool, successes } from '../scheduler';
 import type { RunContext } from './context';
 import type { Enrichment } from './enrichment';
+import { overviewTree } from './inventory';
 import { pathsOfComponent, type ProjectStructure } from './structure';
 
 type Representations = Map<string, FileRepresentation>;
@@ -25,7 +26,7 @@ export async function sketchArchitecture(run: RunContext): Promise<ArchitectSket
   phase(1, 'Архитектор: гипотезы по структуре');
   const { being } = run;
   const sketch = await consult(run.author, architectSketchSpec, {
-    tree: being.tree,
+    tree: overviewTree(run),
     fileCount: being.files.length,
     skipped: being.skipped,
   });

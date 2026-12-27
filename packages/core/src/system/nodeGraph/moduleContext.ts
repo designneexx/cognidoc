@@ -10,6 +10,7 @@ import type { TreeFacts } from './adapters';
 type Scope = {
   lines: string[];
   sources: string[];
+  manifestLabel?: string;
   comment?: string;
   entry?: boolean;
   publicEntry?: boolean;
@@ -357,6 +358,7 @@ export function moduleContext(
     const scope = {
       lines,
       sources: [...sources],
+      manifestLabel: node.kind === 'файл' ? manifestsByPath.get(relPath)?.label : undefined,
       comment,
       entry: manifest?.entry === node.relPath,
       publicEntry: visible.some((item) => !!item.entry),

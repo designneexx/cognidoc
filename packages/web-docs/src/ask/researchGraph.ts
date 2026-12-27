@@ -1,4 +1,5 @@
-import type { ChatEvent } from './chat';
+import type { ChatEvent, SourceCheck } from './chat';
+import type { ChatTurn } from './turn';
 
 export type ResearchGraphNode = {
   id: string;
@@ -25,6 +26,48 @@ type GraphEvent = Extract<ChatEvent, { type: 'reading' | 'research-file' | 'rese
 
 function pathOf(path: string): string {
   return path.replaceAll('\\', '/').replace(/^\.\//, '');
+}
+
+/** Находки приходят до сверки. Сохраняем порядок чтения, исключая выводы
+ * и рёбра, которые могли относиться к прежнему содержимому файла. */
+export function checkedResearch(turn: ChatTurn, checks: readonly SourceCheck[]): ChatTurn {
+  const affected = new Set(
+    checks
+      .filter((check) => check.changedDuring || check.status === 'unavailable')
+      .map((check) => pathOf(check.path)),
+  );
+  if (!affected.size) return turn;
+  const removed = new Set<string>();
+  const research = turn.research
+    ?.filter((item) => {
+      if (item.kind === 'source' || !item.paths.some((path) => affected.has(pathOf(path))))
+        return true;
+      removed.add(item.note.trim());
+      return false;
+    })
+    .map((item) => ({
+      ...item,
+      edges: item.edges?.filter(
+        (edge) => !affected.has(pathOf(edge.from)) && !affected.has(pathOf(edge.to)),
+      ),
+    }));
+  const nodes = turn.answerGraph?.nodes.map((node) => {
+    if (affected.has(node.path))
+      return {
+        ...node,
+        stage: 'source' as const,
+        descriptionKind: 'pending' as const,
+        description: 'Прежнее описание исключено после проверки исходника.',
+        findings: [],
+        dependencies: [],
+      };
+    return {
+      ...node,
+      findings: node.findings?.filter((note) => !removed.has(note)),
+      dependencies: node.dependencies?.filter((dependency) => !affected.has(dependency.path)),
+    };
+  });
+  return { ...turn, research, answerGraph: nodes ? { nodes, edges: links(nodes) } : undefined };
 }
 
 function links(nodes: ResearchGraphNode[]): ResearchGraphEdge[] {

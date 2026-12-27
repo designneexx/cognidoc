@@ -5,7 +5,7 @@ import type { CorpusPage, CorpusSource, ResearchEvidence } from '../corpus/types
 import type { ResearchDecision } from '../schemas/research';
 import type { createFileResearch, ResearchFile } from './cache';
 import { describeResearchFile } from './descriptions';
-import { researchPath } from './files';
+import { researchPath, SnapshotChangedError } from './files';
 import type { Exploration, ExploreRequest } from './types';
 
 /** Неявные соседи не должны вытеснять сам исходник и инструкции автора.
@@ -37,6 +37,7 @@ export async function readOne(
   reason?: string,
 ): Promise<boolean> {
   await request.control.checkpoint();
+  let reading = false;
   try {
     path = researchPath(path);
     const previous = state.files.get(path);
@@ -73,6 +74,7 @@ export async function readOne(
       stage: 'search',
       note: `${analyse ? 'Анализирую' : 'Читаю'} ${path}`,
     });
+    reading = true;
     const file = await read(
       path,
       analyse,
@@ -82,6 +84,8 @@ export async function readOne(
     );
     await request.control.checkpoint();
     const same = previous?.fingerprint === file.fingerprint;
+    state.unavailable?.delete(path);
+    if ((previous && !same) || file.changedDuring) (state.changedDuring ??= new Set()).add(path);
     if (analyse) {
       state.attempts.add(JSON.stringify([path, true, file.fingerprint]));
       state.attempts.add(JSON.stringify([path, true, file.fingerprint, expectedContext]));
@@ -145,6 +149,15 @@ export async function readOne(
     return true;
   } catch (error) {
     request.control.signal.throwIfAborted();
+    // Ошибка автора не равна исчезновению файла. Только пропавший или изменившийся
+    // источник можно добрать при финальной сверке без повторного вызова автора.
+    if (
+      reading &&
+      !state.files.has(path) &&
+      (error instanceof SnapshotChangedError || (error as NodeJS.ErrnoException)?.code === 'ENOENT')
+    )
+      (state.unavailable ??= new Set()).add(path);
+    if (error instanceof SnapshotChangedError) (state.changedDuring ??= new Set()).add(path);
     state.errors.push(`${path}: ${String(error)}`);
     request.emit({
       type: 'stage',

@@ -4,7 +4,13 @@ import { analyseSelectedFiles, inspectSelectedFiles } from '@cognidoc/core';
 import type { RunControl } from '../chat/control';
 import type { RawDocumentation, RawPage } from '../corpus/types';
 import type { FileResearchEntry, ResearchStore } from '../index-store/research-store';
-import { readResearchFile, researchPath, sourcePage, type ReadFile } from './files';
+import {
+  readResearchFile,
+  researchPath,
+  SnapshotChangedError,
+  sourcePage,
+  type ReadFile,
+} from './files';
 import { shareResearch } from './shared';
 
 type Documented = { page: RawPage; level: 'source' | 'analysis' };
@@ -86,7 +92,8 @@ export function createFileResearch(options: CacheOptions) {
       settings: options.settings,
       signal: control.signal,
     });
-    if (identity.fingerprints[file.path] !== file.fingerprint) throw changed(file.path);
+    if (identity.fingerprints[file.path] !== file.fingerprint)
+      throw new SnapshotChangedError(file.path);
     // После проверки пути и отпечатка ядром адреса и карточки сверяет
     // createNodeResearch. Не смешиваем их с анализом из файлового кэша.
     if (options.initial?.generation?.nodeGraph) {
@@ -99,7 +106,7 @@ export function createFileResearch(options: CacheOptions) {
       contextPaths.some((item) => !requested[item]) ||
       (analyse && expectedContext && !includesHashes(requested, expectedContext))
     )
-      throw changed(file.path);
+      throw new SnapshotChangedError(file.path);
     const configFingerprint = `${identity.configFingerprint}${namespace}`;
     const key = JSON.stringify([
       file.path,
@@ -205,13 +212,8 @@ async function assertSnapshot(
   dependencies: Fingerprints,
   signal: AbortSignal,
 ): Promise<void> {
-  if (!(await snapshotCurrent(options, file, dependencies, signal))) throw changed(file.path);
-}
-
-function changed(path: string): Error {
-  return new Error(
-    `Исходник или контекст ${path} изменился во время исследования; повторите вопрос`,
-  );
+  if (!(await snapshotCurrent(options, file, dependencies, signal)))
+    throw new SnapshotChangedError(file.path);
 }
 
 async function analyseFile(
@@ -239,7 +241,7 @@ async function analyseFile(
     throw new Error(`Анализ ${file.path} не завершён: ${result.failures.join('; ')}`);
   }
   if (!includesHashes(result.fingerprints, { ...requested, [file.path]: file.fingerprint })) {
-    throw changed(file.path);
+    throw new SnapshotChangedError(file.path);
   }
   if (contextLimited)
     return {

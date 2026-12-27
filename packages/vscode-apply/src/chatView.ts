@@ -574,9 +574,10 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
         },
         (answer, status) => {
           stream?.changed();
+          const cleared = !answer && !!reply.content;
           reply.content = answer;
           if (status) this.status = status;
-          if (mode === 'plan' || Date.now() - last > 65) {
+          if (cleared || mode === 'plan' || Date.now() - last > 65) {
             last = Date.now();
             this.publish();
           }

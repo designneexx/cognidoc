@@ -5,6 +5,7 @@ import { createFileResearch } from './cache';
 import { decide } from './decision';
 import { reportFileDescriptions } from './descriptions';
 import { listResearchDirectory } from './files';
+import { verifySources } from './freshness';
 import { inspectLines } from './inspect';
 import { readOne, reportFindings, sourceOf } from './material';
 import { createNodeResearch } from './nodeGraph';
@@ -23,6 +24,7 @@ export function createExplorer(
   const read = createFileResearch(options);
   const graph = createNodeResearch(options);
   return async (initialRequest) => {
+    const startedAt = Date.now();
     const guidance = initialRequest.guidance ?? createQuestionGuidance(initialRequest.emit);
     const request = { ...initialRequest, guidance };
     const state: Exploration = {
@@ -155,22 +157,29 @@ export function createExplorer(
       });
     }
     guidance.close();
-    await request.control.checkpoint();
-    if (!state.files.size)
-      throw new Error(`Не удалось получить исходники для ответа. ${state.errors.join('; ')}`);
-    const source = sourceOf(state.files, state);
-    return {
-      source: nodes?.answer(source) ?? source,
-      paths: [...state.files.keys()],
-      rounds: state.rounds,
-      calls: state.calls,
-      chars: state.chars,
-      ...(!state.enough
-        ? {
-            limitation: `Исследование остановилось до подтверждения достаточности материала. Рассмотрены только: ${[...state.files.keys()].join(', ')}. ${state.errors.slice(-5).join('; ')}. Обозначь неизвестное, предложи продолжить исследование.`,
-          }
-        : {}),
+    const prepare = async (refresh = false): Promise<Explored> => {
+      await request.control.checkpoint();
+      const verification = await verifySources(state, options, request, read, MAX_FILES, startedAt);
+      if (!state.files.size && !refresh)
+        throw new Error(`Не удалось получить исходники для ответа. ${state.errors.join('; ')}`);
+      // Повторная подготовка не меняет lines/slice уже переданного снимка.
+      const source = sourceOf(new Map(state.files), state);
+      return {
+        ...verification,
+        refresh: () => prepare(true),
+        source: nodes?.answer(source) ?? source,
+        paths: [...state.files.keys()],
+        rounds: state.rounds,
+        calls: state.calls,
+        chars: state.chars,
+        ...(!state.enough
+          ? {
+              limitation: `Исследование остановилось до подтверждения достаточности материала. Рассмотрены только: ${[...state.files.keys()].join(', ')}. ${state.errors.slice(-5).join('; ')}. Обозначь неизвестное, предложи продолжить исследование.`,
+            }
+          : {}),
+      };
     };
+    return prepare();
   };
 }
 

@@ -138,10 +138,12 @@ export type RawDocumentation = {
   nodeGraph?: NodeGraph;
   generation?: {
     nodeGraph?: true;
+    structuralOnly?: true;
     mode: 'fast' | 'full';
     complete: boolean;
     dryRun: boolean;
     customProvider?: boolean;
+    providerFingerprint?: string;
     fileFingerprints?: Record<string, string>;
     sourceFingerprint: string;
     configFingerprint: string;

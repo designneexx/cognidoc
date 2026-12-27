@@ -111,7 +111,7 @@ export function worldClient(universe: string, concurrency: number, timeout: numb
     });
   }
 
-  async function search(members: WorldMember[], query: string, signal: AbortSignal) {
+  async function search(members: WorldMember[], query: string, signal: AbortSignal, chat = false) {
     const outcomes = await Promise.allSettled(
       members.map((member) =>
         request(
@@ -125,7 +125,7 @@ export function worldClient(universe: string, concurrency: number, timeout: numb
               throw new Error('Галактика фрагмента не совпадает с индексом участника');
             return data;
           },
-          { body: { universe, galaxyName: member.galaxyName, query } },
+          { body: { universe, galaxyName: member.galaxyName, query, ...(chat && { chat }) } },
         ),
       ),
     );

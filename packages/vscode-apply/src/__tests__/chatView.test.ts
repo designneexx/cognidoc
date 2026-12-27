@@ -89,6 +89,7 @@ let requestedPlan: URL | undefined;
 let version: string;
 let wrongRoot: boolean;
 let incomplete: boolean;
+let wikiEvents: unknown[] | undefined;
 let holdPlan: boolean;
 let reloaded: number;
 const posts: Record<string, unknown>[] = [];
@@ -110,6 +111,7 @@ beforeEach(async () => {
   version = '1';
   wrongRoot = false;
   incomplete = false;
+  wikiEvents = undefined;
   holdPlan = false;
   reloaded = 0;
   posts.length = 0;
@@ -201,6 +203,10 @@ beforeEach(async () => {
       posts.push(JSON.parse(data));
       res.setHeader('Content-Type', 'text/event-stream');
       if (req.url === '/api/chat') {
+        if (wikiEvents) {
+          res.end(wikiEvents.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+          return;
+        }
         const stream = Buffer.from(
           ': ping\r\n\r\ndata: {"type":"delta","text":"Черновик"}\r\n\r\ndata: {"type":"answer-done","text":"Итог"}\n\n',
         );
@@ -714,6 +720,40 @@ describe('Синхронизация редактора с RAG', () => {
     expect(state.active).toBeUndefined();
     expect(state.entries).toHaveLength(0);
     expect(posts).toHaveLength(0);
+  });
+
+  it('отбрасывает прежний разбор при смене исходников и сохраняет метрики в общей истории', async () => {
+    const usage = {
+      calls: 4,
+      pages: 1,
+      chars: 144,
+      rounds: 2,
+      elapsedMs: 789,
+      tokenCeiling: 23456,
+      sourceChecks: [{ path: file, status: 'current', reread: true, changedDuring: true }],
+    };
+    wikiEvents = [
+      { type: 'stage', note: 'Проверяю цены' },
+      { type: 'delta', text: 'Старый ответ' },
+      { type: 'answer-summary', summary: 'Старая сводка' },
+      { type: 'section-done', index: 0, title: 'Старый раздел', summary: '', body: '120' },
+      { type: 'answer-reset' },
+      { type: 'delta', text: 'Теперь 130' },
+      { type: 'done', sources: [file], usage },
+    ];
+    change = { id: 'shared', revision: 2, chat: conversation() };
+    await send({ type: 'ready' });
+    await send({ type: 'open', id: 'shared' });
+    await send({ type: 'send', text: 'Проверь цену' });
+    const reply = change.chat?.messages.at(-1);
+    expect(reply?.content).toBe('Теперь 130');
+    expect(reply?.summary).toBeFalsy();
+    expect(reply?.sections).toBeUndefined();
+    expect(reply?.process?.usage).toEqual(usage);
+    expect(reply?.process?.lines).toContainEqual(
+      expect.objectContaining({ note: 'Проверяю цены' }),
+    );
+    expect(state.entries.at(-1)?.content).toBe('Теперь 130\n\nИсточники\nprice.js');
   });
 
   it('показывает поток соседнего окна, не допускает конкурирующую отправку и потерю изменений', async () => {

@@ -71,6 +71,16 @@ export interface OutputSink {
     documentation: PublishedDocumentation,
     progress?: PublicationProgress,
   ): Promise<DocumentationReceipt>;
+  /**
+   * Поддержка повторного запуска с неизменным документационным файлом на диске.
+   * Ядро уже проверило содержимое. Порт сверяет дополнительные места публикации
+   * (например, индекс в БД), сохраняя исходный generatedAt и файл без изменений.
+   * Без этого метода ядро всегда выполняет обычную запись.
+   */
+  reuseDocumentation?(
+    content: string,
+    progress?: PublicationProgress,
+  ): Promise<DocumentationReceipt>;
   /** Необязателен: без него след прогона не сохраняется. Ошибка здесь прогон не роняет. */
   writeTrace?(entry: TraceEntry): Promise<void>;
   /**

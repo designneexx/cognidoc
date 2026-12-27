@@ -10,6 +10,7 @@ import { parseDocumentation } from '../corpus/load';
 import type { Wiki } from '../wiki';
 import { registerMemberGraph } from './graph';
 import { query } from './search';
+import { registerSourceChecks } from './sourceChecks';
 
 export function buildUrl(origin: string, id: string, target?: PlanTarget): string {
   const path = origin + '/build/' + id;
@@ -26,15 +27,23 @@ export function checkTarget(target: PlanTarget | undefined, received: unknown): 
   }
 }
 
-export function memberRoutes(app: Express, wiki: Wiki, target: PlanTarget, tags: string[]): void {
+export function memberRoutes(
+  app: Express,
+  wiki: Wiki,
+  target: PlanTarget,
+  tags: string[],
+  root?: string,
+): void {
   const index = wiki.index();
   // После самостоятельной публикации нужно подтвердить корень нового поколения.
   let checkedGeneration: string | undefined;
+  const checks = registerSourceChecks(app, target, root, () => index.generation());
   async function publication() {
     const stored = await index.documentation();
     if (!stored) throw new Error('Документация ещё не опубликована');
     const doc = parseDocumentation(stored.content);
     if (doc.rootDir) await assertPlanTarget(doc.rootDir, target);
+    checks.publication(doc, stored.generation);
     checkedGeneration = stored.generation;
     return { doc, generation: stored.generation };
   }
@@ -61,6 +70,7 @@ export function memberRoutes(app: Express, wiki: Wiki, target: PlanTarget, tags:
     const parsed = z
       .object({
         query,
+        chat: z.boolean().optional(),
         universe: z.literal(target.universe),
         galaxyName: z.literal(target.galaxyName),
         projectName: z.literal(target.galaxyName).optional(),
@@ -68,6 +78,7 @@ export function memberRoutes(app: Express, wiki: Wiki, target: PlanTarget, tags:
       .safeParse({ ...req.body, galaxyName: req.body?.galaxyName ?? req.body?.projectName });
     if (!parsed.success)
       return void res.status(400).json({ error: 'Проверьте имя участника, вселенную и запрос' });
+    const started = Date.now();
     try {
       const result = await index.searcher.search(parsed.data.query, 8);
       if (res.destroyed) return;
@@ -83,7 +94,10 @@ export function memberRoutes(app: Express, wiki: Wiki, target: PlanTarget, tags:
           throw new Error('В выдаче другая галактика');
         return { ...item, projectId: target.projectId, text: item.text.slice(0, 4000) };
       });
-      res.json({ target, generation: result.generation, fragments });
+      const ticket = parsed.data.chat
+        ? checks.register(result.generation, fragments, started)
+        : undefined;
+      res.json({ target, generation: result.generation, fragments, ...ticket });
     } catch {
       res.status(503).json({ error: 'Индекс участника недоступен' });
     }

@@ -57,12 +57,13 @@ vi.mock('../system/io/fsStorage', async () => {
 });
 vi.mock('../system/being/fileStore', () => ({
   FileStore: class {
-    load(node: { relPath: string }) {
-      return { content: `source of ${node.relPath}`, lineCount: 1 };
-    }
-    chunk(loaded: { content: string }) {
-      return [{ text: loaded.content, index: 0, total: 1, fromLine: 1, toLine: 1 }];
-    }
+    load = vi.fn((node: { relPath: string }) => ({
+      content: `source of ${node.relPath}`,
+      lineCount: 1,
+    }));
+    chunk = vi.fn((loaded: { content: string }) => [
+      { text: loaded.content, index: 0, total: 1, fromLine: 1, toLine: 1 },
+    ]);
     static withLineNumbers(text: string) {
       return text;
     }
@@ -88,8 +89,8 @@ vi.mock('../system/emit/documentation', () => ({
   pageRoute: (path: string) => `/page/${path}`,
 }));
 vi.mock('../system/emit/representation', () => ({ emitRepresentation: mocks.emitRepresentation }));
-vi.mock('../system/io/cache', () => ({
-  Cache: class {},
+vi.mock('../system/io/cache', async (original) => ({
+  ...(await original<object>()),
   RunArtifacts: class {
     path = 'artifacts';
     write = mocks.writeArtifact;

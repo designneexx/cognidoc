@@ -1,27 +1,46 @@
-import { createHash } from 'node:crypto';
-import type { OutputSink, ResponseCache } from '@cognidoc/contracts';
+import { createHash, randomUUID } from 'node:crypto';
+import type { CorePorts, OutputSink, ResponseCache } from '@cognidoc/contracts';
+import type { Config } from '../../config';
+import { createFsCache } from './fsCache';
 
-/**
- * SystemModel. Кэш ответов авторов и след прогона.
- *
- * Старые классы `Cache` и `RunArtifacts` переписаны на порты. Кэш предварительно
- * прогревается (`warmup`) в начале фазы, после чего `get` работает синхронно
- * из памяти. Это сохраняет прежний интерфейс `consult` без переписывания всех
- * вызовов через `await`.
- */
+/** Учитываем только реально выбранный порт. Чужой ключ не подходит даже при той же модели. */
+export function providerCacheKey(ports: Pick<CorePorts, 'llm' | 'customLlm'>): string | undefined {
+  const key = (ports.llm ?? ports.customLlm)?.nodeResearchKey;
+  if (typeof key !== 'string' || !key.trim()) return undefined;
+  return createHash('sha256')
+    .update(JSON.stringify([ports.llm ? 'llm' : 'customLlm', key]))
+    .digest('hex');
+}
+
+const instances = new WeakMap<object, string>();
+
+/** Настройка кэша ответов независима от детерминированного кэша синтаксиса. */
+export function createAuthorCache(rootDir: string, config: Config, ports: CorePorts): Cache {
+  if (!config.useCache) return new Cache();
+  if (!config.dryRun && config.provider) {
+    // У программного Provider нет стабильной версии. С явным портом кэша
+    // допускаем повтор только для того же объекта в пределах одного процесса.
+    if (!ports.cache) return new Cache();
+    const id = instances.get(config.provider) ?? randomUUID();
+    instances.set(config.provider, id);
+    return new Cache(ports.cache, id);
+  }
+  const id = config.dryRun ? 'dry' : providerCacheKey(ports);
+  if (!id) return new Cache();
+  return new Cache(ports.cache ?? createFsCache(rootDir, true), id);
+}
 
 export class Cache {
   private readonly memory = new Map<string, unknown>();
 
-  constructor(private readonly port: ResponseCache) {}
+  constructor(
+    private readonly port: ResponseCache | undefined = undefined,
+    private readonly provider: string = '',
+  ) {}
 
-  static key(role: string, promptVersion: string, input: unknown): string {
+  key(role: string, promptVersion: string, input: unknown): string {
     return createHash('sha256')
-      .update(role)
-      .update(' ')
-      .update(promptVersion)
-      .update(' ')
-      .update(JSON.stringify(input))
+      .update(JSON.stringify([this.provider, role, promptVersion, input]))
       .digest('hex')
       .slice(0, 32);
   }
@@ -39,6 +58,7 @@ export class Cache {
    * предварительная загрузка невозможна: читаем по требованию.
    */
   async get<T>(key: string): Promise<T | undefined> {
+    if (!this.port) return undefined;
     const cached = this.memory.get(key);
     if (cached !== undefined) return cached as T;
 
@@ -56,6 +76,7 @@ export class Cache {
    * один лишний вызов модели, а не потеря результата.
    */
   async set<T>(key: string, role: string, value: T): Promise<void> {
+    if (!this.port) return;
     this.memory.set(key, value);
 
     try {

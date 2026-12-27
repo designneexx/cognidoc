@@ -13,6 +13,7 @@ export type SharedTurn = {
     working: boolean;
     error: boolean;
     lines: { kind: string; note?: string; done?: boolean }[];
+    usage?: Record<string, unknown>;
   };
   plan?: unknown;
   plans?: unknown[];

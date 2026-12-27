@@ -1,3 +1,4 @@
+import { isAbsolute, relative } from 'node:path';
 import type {
   DocumentationReceipt,
   FailureDump,
@@ -8,6 +9,7 @@ import type {
 } from '@cognidoc/contracts';
 import { createFsOutputSink } from '@cognidoc/core';
 import { parseDocumentation, syncInputOf } from '../corpus/load';
+import type { RawDocumentation } from '../corpus/types';
 import type { DocIndex } from '../index-store';
 import type { SyncResult } from '../index-store/sync';
 
@@ -37,6 +39,14 @@ export function createRagOutputSink(
     ): Promise<DocumentationReceipt> {
       const receipt = await fsOutput.writeDocumentation(doc, progress);
       await publish(index, doc.content, rootDir, options.strict ?? false, progress);
+      return receipt;
+    },
+
+    async reuseDocumentation(content, progress) {
+      // Core уже сверил файл под блокировкой генерации. Сбой прежней публикации
+      // оставляет его на месте, поэтому индекс проверяем и при попадании в кэш.
+      const receipt = await fsOutput.reuseDocumentation!(content, progress);
+      await publish(index, content, rootDir, options.strict ?? false, progress);
       return receipt;
     },
 
@@ -70,7 +80,12 @@ async function publish(
     progress?.({ stage: 'prepare', done: 0, total: 0, message: 'Проверяю схему PostgreSQL.' });
     if (strict) {
       const generation = parseDocumentation(content).generation;
-      if (!generation?.complete || generation.mode !== 'full' || generation.dryRun) {
+      if (
+        !generation?.complete ||
+        generation.mode !== 'full' ||
+        generation.dryRun ||
+        generation.structuralOnly
+      ) {
         throw new Error(
           'Полный анализ завершился не полностью. Повторите вопрос для продолжения с кэшем готовых этапов.',
         );
@@ -101,6 +116,45 @@ async function publish(
   }
 }
 
+/** Более подробный снимок сохраняем только для тех же входов и транспорта. */
+function preferActive(active: RawDocumentation, next: RawDocumentation, rootDir: string): boolean {
+  const ready = active.generation;
+  const incoming = next.generation;
+  if (!incoming || !ready?.complete || ready.dryRun || ready.structuralOnly) return false;
+  const richerFast =
+    incoming.structuralOnly &&
+    incoming.nodeGraph &&
+    ready.mode === 'fast' &&
+    active.nodeGraph?.documentation?.length;
+  if (ready.mode !== 'full' && !richerFast) return false;
+  if (
+    ready.nodeGraph !== incoming.nodeGraph ||
+    ready.sourceFingerprint !== incoming.sourceFingerprint ||
+    ready.configFingerprint !== incoming.configFingerprint ||
+    ready.rulesVersion !== incoming.rulesVersion
+  )
+    return false;
+
+  const keyed =
+    incoming.customProvider ||
+    ready.customProvider ||
+    incoming.providerFingerprint !== undefined ||
+    ready.providerFingerprint !== undefined;
+  if (
+    keyed &&
+    (typeof incoming.providerFingerprint !== 'string' ||
+      !incoming.providerFingerprint.trim() ||
+      ready.providerFingerprint !== incoming.providerFingerprint)
+  )
+    return false;
+  // Старые снимки встроенного провайдера могли не содержать корня.
+  return [next.rootDir, active.rootDir].every((root) =>
+    root === undefined
+      ? !keyed
+      : typeof root === 'string' && isAbsolute(root) && relative(rootDir, root) === '',
+  );
+}
+
 /** null — пробный граф, undefined — сверка подтвердила актуальность индекса. */
 export async function syncPreparedDocumentation(
   index: DocIndex,
@@ -118,7 +172,8 @@ export async function syncPreparedDocumentation(
     total: 0,
     message: 'Сверяю документацию с активным поколением.',
   });
-  const incoming = parseDocumentation(content).generation;
+  let next = parseDocumentation(content);
+  const incoming = next.generation;
   if (incoming?.nodeGraph && incoming.dryRun) {
     process.stderr.write('[output] пробный граф сохранён только на диске, индексация пропущена\n');
     return null;
@@ -127,25 +182,18 @@ export async function syncPreparedDocumentation(
     retainFull &&
     !force &&
     incoming &&
-    !incoming.customProvider &&
+    (!incoming.customProvider || incoming.providerFingerprint) &&
     (incoming.mode === 'fast' || !incoming.complete || incoming.dryRun)
   ) {
     const active = await index.documentation();
-    const ready = active && parseDocumentation(active.content).generation;
-    if (
-      active &&
-      ready?.mode === 'full' &&
-      ready.nodeGraph === incoming.nodeGraph &&
-      ready.complete &&
-      !ready.dryRun &&
-      !ready.customProvider &&
-      ready.sourceFingerprint === incoming.sourceFingerprint &&
-      ready.configFingerprint === incoming.configFingerprint &&
-      ready.rulesVersion === incoming.rulesVersion
-    ) {
-      content = active.content;
+    if (active && active.content !== content) {
+      const saved = parseDocumentation(active.content);
+      if (preferActive(saved, next, rootDir)) {
+        next = saved;
+        content = active.content;
+      }
     }
   }
-  const input = syncInputOf(content, rootDir);
+  const input = syncInputOf(content, rootDir, next);
   return index.sync({ ...input, ...(force ? { force } : {}), ...(progress ? { progress } : {}) });
 }

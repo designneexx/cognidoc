@@ -28,7 +28,7 @@ const copy = (from, to) => cpSync(from, join(temporary, to), { recursive: true }
 const write = (path, data) => writeFileSync(join(temporary, path), data);
 const manifest = {
   name: 'cognidoc',
-  version: json('package.json').version + '-local.5',
+  version: json('package.json').version + '-local.6',
   description: 'Cognidoc. Генератор, Вики, Планировщик, MCP и интерфейс Мировой вселенной',
   engines: { node: '>=19.9.0' },
   private: true,
@@ -86,7 +86,7 @@ async function assemble() {
             external: true,
           }));
           config.onResolve({ filter: /^esbuild$/ }, () => ({
-            path: './esbuild/lib/main.js',
+            path: './config-compiler.cjs',
             external: true,
           }));
         },
@@ -125,7 +125,39 @@ async function assemble() {
     const declaration = file.replace(/\.ts$/, '.d.ts');
     copy('packages/contracts/dist/' + declaration, 'types/' + declaration);
   }
-  // esbuild-wasm запускается только если Node не смог нативно загрузить TS.
+  // На старых Node.js загрузка .mts через WASM может быть дольше самой генерации.
+  // Штатный JS-адаптер esbuild остаётся отдельным модулем с локальным путём
+  // к бинарнику той же версии. Не меняем окружение или зависимости проекта.
+  const nativeCompiler = process.platform === 'win32' && process.arch === 'x64';
+  if (nativeCompiler) {
+    const dest = 'bin/native/esbuild';
+    const platform = 'node_modules/@esbuild/win32-x64';
+    if (
+      json(platform + '/package.json').version !== json('node_modules/esbuild/package.json').version
+    )
+      throw Error('Несовпадение версий esbuild и @esbuild/win32-x64');
+    copy(platform + '/esbuild.exe', dest + '/esbuild.exe');
+    copy('node_modules/esbuild/LICENSE.md', dest + '/LICENSE.md');
+    await build({
+      entryPoints: ['node_modules/esbuild/lib/main.js'],
+      platform: 'node',
+      bundle: false,
+      outfile: join(temporary, dest, 'lib/main.js'),
+      define: { 'process.env.ESBUILD_BINARY_PATH': 'localCompiler' },
+      banner: {
+        js: "const localCompiler = require('node:path').join(__dirname, '..', 'esbuild.exe');",
+      },
+    });
+  }
+  write(
+    'bin/config-compiler.cjs',
+    nativeCompiler
+      ? `module.exports = process.platform === 'win32' && process.arch === 'x64' &&
+    require('node:fs').existsSync(require('node:path').join(__dirname, 'native/esbuild/esbuild.exe'))
+    ? require('./native/esbuild/lib/main.js') : require('./esbuild/lib/main.js');\n`
+      : "module.exports = require('./esbuild/lib/main.js');\n",
+  );
+  // Переносимая версия для остальных платформ.
   for (const file of [
     'lib/main.js',
     'bin/esbuild',

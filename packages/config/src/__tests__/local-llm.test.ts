@@ -94,6 +94,18 @@ describe('корневой конфиг Cognidoc', () => {
 });
 
 describe('локальный complete/stream транспорт', () => {
+  it('ключ Core стабилен для одного шлюза и учитывает модель и предел ответа', () => {
+    const options = { baseURL: 'http://localhost:3031', model: 'chat', maxTokens: 400 };
+    const key = (override: Partial<LocalLlmOptions>) =>
+      createLocalLlm({ ...options, ...override }).core.nodeResearchKey;
+    const actual = key({});
+    expect(actual).toBeTruthy();
+    expect(key({ baseURL: 'http://127.0.0.1:3031/', timeoutMs: 4000 })).toBe(actual);
+    expect(key({ baseURL: 'http://127.0.0.1:3032' })).not.toBe(actual);
+    expect(key({ model: 'model-b' })).not.toBe(actual);
+    expect(key({ maxTokens: 401 })).not.toBe(actual);
+  });
+
   it('ограничивает core, RAG и SSE одним потолком и сохраняет меньший лимит', async () => {
     const limits: unknown[] = [];
     const llm = await fixture(

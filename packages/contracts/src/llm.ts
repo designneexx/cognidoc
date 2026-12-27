@@ -54,7 +54,7 @@ export type LlmResponse = {
 };
 
 export interface LlmProvider {
-  /** Стабильная версия транспорта для повторного чтения статей узлов после перезапуска. */
+  /** Версия транспорта для кэша ответов Core, генерации fast и статей узлов. Без секретов. */
   readonly nodeResearchKey?: string;
   complete(request: LlmRequest): Promise<LlmResponse>;
 }

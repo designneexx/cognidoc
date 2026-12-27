@@ -54,7 +54,8 @@ export function assertFitsWindow(params: {
     { contextTokens: params.contextTokens, budget: params.budget },
     { model: params.model, maxTokens: params.maxTokens, inputTokens: input },
   );
-  if (decision.feasible && input <= decision.inputTokens) return decision;
+  if (decision.feasible && input <= decision.inputTokens)
+    return { ...decision, promptTokens: input };
 
   throw new ContextWindowExceededError(explainOverflow(params, input, decision));
 }

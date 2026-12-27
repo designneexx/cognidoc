@@ -13,6 +13,11 @@ vi.mock('../research/cache', () => ({ createFileResearch: () => mocks.read }));
 vi.mock('../research/files', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../research/files')>()),
   listResearchDirectory: mocks.list,
+  readResearchFile: async (_root: string, path: string) => ({
+    path,
+    fingerprint: path,
+    text: `export const ${path[0]} = 1;`,
+  }),
 }));
 const config = loadRagConfig({ contextTokens: 32768, contextCharBudget: 60000 });
 

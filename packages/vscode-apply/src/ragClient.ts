@@ -303,7 +303,12 @@ export class RagClient {
       if (phase) status = phase;
       else if (event.type === 'selection') status = 'Файлы отобраны. Читаю исходники…';
       else if (event.type === 'delta' && typeof event.text === 'string') answer += event.text;
-      else if (event.type === 'answer-done') answer = String(event.text || '');
+      else if (mode === 'wiki' && event.type === 'answer-reset') {
+        answer = '';
+        summary = '';
+        delete turn.summary;
+        delete turn.sections;
+      } else if (event.type === 'answer-done') answer = String(event.text || '');
       else if (event.type === 'answer-summary') summary = String(event.summary || '');
       else if (event.type === 'step' || event.type === 'summary') {
         if (event.type === 'summary') summary = String(event.text || '');
@@ -321,6 +326,7 @@ export class RagClient {
           turn.summary = summary;
           turn.sources = strings(event.sources);
           turn.truncatedSources = strings(event.truncated);
+          if (turn.process && record(event.usage)) turn.process.usage = event.usage;
         }
         turn.streaming = false;
         return { answer: textOf(turn), proposal: localProposal(turn, binding, this.origin) };

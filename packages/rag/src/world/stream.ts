@@ -9,7 +9,7 @@ import { createLlm, INCOMPLETE_RESPONSE_WARNING } from '../llm';
 import type { AskRequest, PlanRequest } from '../schemas/routing';
 import type { WorldClient } from './client';
 import { buildUrl } from './member';
-import { evidence, plannerContext, reference, type WorldResult } from './search';
+import { chatEvidence, plannerContext, reference, type WorldResult } from './search';
 
 export async function answer(
   request: AskRequest,
@@ -18,11 +18,9 @@ export async function answer(
   config: RagConfig,
   signal: AbortSignal,
   send: (event: ChatEvent) => void,
+  prepared = false,
 ) {
-  const hits = evidence(
-    result.hits,
-    Math.max(config.maxPages, new Set(result.hits.map((hit) => hit.galaxyName)).size),
-  );
+  const hits = prepared ? result.hits : chatEvidence(result.hits, config.maxPages);
   const sources = [...new Set(hits.map(reference))];
   const usage = { calls: 0, chars: 0, pages: sources.length, rounds: 1 };
   let partial = result.partial;

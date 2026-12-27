@@ -3,7 +3,7 @@ import { FAST_AUTHORS, modelFor, type AuthorRole, type Config } from '../config'
 import type { AuthorProvider, CompletionResult } from '../llm/provider';
 import { isAbortError, throwIfAborted } from '../system/io/abort';
 import type { Budget } from '../system/io/budget';
-import { Cache, RunArtifacts } from '../system/io/cache';
+import type { Cache, RunArtifacts } from '../system/io/cache';
 import {
   JsonExtractionError,
   describeShape,
@@ -137,7 +137,8 @@ async function consultWithRetry<In, Out>(
    * продолжал бы опираться на прежнее качество. Смена модели — смена ответа,
    * а не только способа его получить.
    */
-  const cacheKey = Cache.key(spec.role, spec.promptVersion, {
+  const cacheKey = ctx.cache.key(spec.role, spec.promptVersion, {
+    label,
     model,
     contextTokens: ctx.config.contextTokens,
     contextPolicy: 'token-budget.v1',
@@ -342,7 +343,7 @@ export async function consultProse<In>(
     ctx.onFailure?.(spec.role, error);
     warn(error.message);
   }
-  const cacheKey = Cache.key(spec.role, spec.promptVersion, {
+  const cacheKey = ctx.cache.key(spec.role, spec.promptVersion, {
     model,
     contextTokens: ctx.config.contextTokens,
     contextPolicy: 'token-budget.v1',

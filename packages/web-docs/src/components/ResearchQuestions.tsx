@@ -49,8 +49,10 @@ export function ResearchQuestions({
   }
 
   return (
-    <section className="ask__questions" aria-label="Оставшиеся вопросы">
-      <h3>Оставшиеся вопросы</h3>
+    <details className="ask__questions" open={board.accepting || !!note || pending || !!error}>
+      <summary>
+        Оставшиеся вопросы · {board.items.filter((item) => item.status === 'open').length}
+      </summary>
       {board.items.length === 0 ? (
         <p>
           {board.accepting
@@ -108,6 +110,6 @@ export function ResearchQuestions({
         {status ? <p role="status">{status}</p> : null}
         {error ? <p role="alert">{error}</p> : null}
       </form>
-    </section>
+    </details>
   );
 }

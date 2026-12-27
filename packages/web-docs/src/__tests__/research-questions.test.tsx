@@ -53,6 +53,7 @@ describe('оставшиеся вопросы и режим ответа', () =>
       />,
     );
     expect(html).toContain('Определяю, что нужно проверить');
+    expect(html).toContain('<details class="ask__questions" open="">');
     expect(html.indexOf('Оставшиеся вопросы')).toBeLessThan(html.indexOf('Кратко'));
     expect(html.indexOf('Общий вывод')).toBeLessThan(html.indexOf('Полный ответ'));
     expect(html.indexOf('Оставшиеся вопросы')).toBeLessThan(html.indexOf('Найденный факт'));
@@ -60,6 +61,27 @@ describe('оставшиеся вопросы и режим ответа', () =>
       historyOf([{ role: 'assistant', content: 'Полный ответ', summary: 'Общий вывод' }])[0]
         ?.content,
     ).toBe('Общий вывод\n\nПолный ответ');
+  });
+
+  it('сворачивает завершённые вопросы и материалы с возможностью уточнения', () => {
+    const html = renderToStaticMarkup(
+      <Bubble
+        message={{
+          role: 'assistant',
+          content: 'Ответ',
+          questions: { ...board, accepting: false },
+          research: [{ kind: 'finding', round: 1, note: 'Факт', paths: [] }],
+          run: { ...run, state: 'completed' },
+        }}
+        processOpen={false}
+        onToggleProcess={() => {}}
+        onRefine={() => {}}
+      />,
+    );
+    expect(html).toContain('<details class="ask__questions"><summary>Оставшиеся вопросы · 1');
+    expect(html).toContain('<details class="ask__materials"><summary>Материалы исследования');
+    expect(html).toContain('Исследовать выбранное');
+    expect(html).toContain('Продолжить исследование');
   });
 
   it('разделы рассуждений сохраняют сводку над телом без дубликата', () => {

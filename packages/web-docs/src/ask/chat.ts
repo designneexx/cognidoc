@@ -48,7 +48,29 @@ export type Hit = { path: string; score: number; kind: 'overview' | 'category' |
 
 export type MissingItem = { what: string; candidates: string[]; queries: string[] };
 
-export type ChatUsage = { calls: number; chars: number; pages: number; rounds: number };
+export type SourceCheck = {
+  path: string;
+  galaxyName?: string;
+  createdAt?: string;
+  modifiedAt?: string;
+  readAt?: string;
+  publishedAt?: string;
+  status: 'current' | 'stale' | 'new' | 'unknown' | 'unavailable';
+  changedDuring?: boolean;
+  reread?: boolean;
+};
+
+export type ChatUsage = {
+  calls: number;
+  chars: number;
+  pages: number;
+  rounds: number;
+  elapsedMs?: number;
+  tokenCeiling?: number;
+  estimated?: boolean;
+  sourceChecks?: SourceCheck[];
+  unstable?: boolean;
+};
 
 /** Шаг пайплайна: только исполняемое, типы и константы сюда не попадают. */
 export type PipelineNode = {
@@ -155,6 +177,7 @@ export type ChatEvent =
   /** Дерево вызовов: порядок исполнения от точки входа до сервера. */
   | CallFlowEvent
   | { type: 'delta'; text: string; section?: number }
+  | { type: 'answer-reset' }
   /** Заменяет поток одиночного ответа исправленной сервером версией. */
   | { type: 'answer-done'; text: string }
   | { type: 'done'; sources: string[]; truncated: string[]; usage: ChatUsage }

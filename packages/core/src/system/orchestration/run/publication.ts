@@ -18,6 +18,7 @@ import {
 } from '../../claims';
 import { DOCUMENTATION_FILE, pageRoute } from '../../emit/documentation';
 import { emitRepresentation, type EmitInput } from '../../emit/representation';
+import { providerCacheKey } from '../../io/cache';
 import { endPhases, info, phase } from '../../io/logger';
 import { withPublicationProgress } from '../../io/publicationProgress';
 import { verifyAllClaims } from '../claimVerification';
@@ -26,6 +27,7 @@ import { fileFingerprint, type GenerationMetadata } from '../generation';
 import { traceBoundaries, type TracedBoundary } from './boundary';
 import type { ConductorResult, RunContext } from './context';
 import type { Enrichment } from './enrichment';
+import { rememberGeneration } from './reuse';
 import { pathsOfComponent, type ProjectStructure } from './structure';
 
 type Representations = Map<string, FileRepresentation>;
@@ -197,6 +199,7 @@ export async function publish(
   const emitted = await withPublicationProgress(info, (progress) =>
     emitRepresentation(run.output, data, progress),
   );
+  await rememberGeneration(run, data.generation, input.verification.view, emitted.content);
 
   const action = emitted.updated ? 'обновлено' : 'создано';
   info(`${emitted.pages} частей в ${emitted.groups} категориях — ${action} ${DOCUMENTATION_FILE}`);
@@ -248,6 +251,11 @@ function publicationGeneration(
   return {
     ...run.generation,
     ...(input.nodeGraph ? { nodeGraph: true as const } : {}),
+    ...(run.config.structuralOnly && { structuralOnly: true as const }),
+    ...(!run.config.dryRun &&
+      !run.config.provider && {
+        providerFingerprint: providerCacheKey(run.ports),
+      }),
     fileFingerprints: Object.fromEntries(
       run.being.files.flatMap((file) => {
         const loaded = run.store.load(file);

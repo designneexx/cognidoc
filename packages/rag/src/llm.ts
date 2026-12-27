@@ -8,6 +8,7 @@ import type {
   CustomLlmResponse,
 } from '@cognidoc/contracts';
 import { abortable } from './chat/control';
+import { measureChatCall } from './chat/metrics';
 import type { RagConfig } from './config';
 import { assertFitsWindow } from './context-window';
 
@@ -86,7 +87,7 @@ export interface Llm {
  * сообщения и `stop`. Провайдер, не умеющий поток, не отказ: текст придёт
  * одним куском, и разговор останется работоспособным.
  */
-function adapterOf(provider: ChatProvider): Llm {
+function adapterOf(provider: ChatProvider): Transport {
   const requestOf = (params: CompleteParams): ChatRequest => {
     return {
       model: params.model,
@@ -103,11 +104,6 @@ function adapterOf(provider: ChatProvider): Llm {
   const stopOf = (stop: ChatStopReason | undefined): StopReason => stop ?? 'stop';
 
   return {
-    async complete(params): Promise<string> {
-      const response = await provider.complete(requestOf(params));
-      return completeText({ text: response.text, stop: stopOf(response.stop) });
-    },
-
     async completeFull(params): Promise<CompleteResult> {
       const response = await provider.complete(requestOf(params));
 
@@ -137,7 +133,7 @@ function adapterOf(provider: ChatProvider): Llm {
  * разговор остаётся работоспособным, а раздел просто появляется целиком.
  * Оба адаптера получают проверенный запрос с лимитом из createLlm.
  */
-function adapterOfCustom(provider: CustomLlmProvider): Llm {
+function adapterOfCustom(provider: CustomLlmProvider): Transport {
   const requestOf = (params: CompleteParams): CustomLlmRequest => {
     return {
       text: params.messages.map((message) => message.content).join('\n\n'),
@@ -156,10 +152,6 @@ function adapterOfCustom(provider: CustomLlmProvider): Llm {
   });
 
   return {
-    async complete(params): Promise<string> {
-      return completeText(resultOf(await provider.complete(requestOf(params))));
-    },
-
     async completeFull(params): Promise<CompleteResult> {
       return resultOf(await provider.complete(requestOf(params)));
     },
@@ -180,7 +172,9 @@ function customStop(reason: string | undefined): StopReason {
   return 'unknown';
 }
 
-function createRawLlm(custom?: ChatProvider, customLlm?: CustomLlmProvider): Llm {
+type Transport = Pick<Llm, 'completeFull' | 'stream'>;
+
+function createRawLlm(custom?: ChatProvider, customLlm?: CustomLlmProvider): Transport {
   if (custom) return adapterOf(custom);
   if (customLlm) return adapterOfCustom(customLlm);
   throw new Error(
@@ -196,7 +190,11 @@ export function createLlm(
 ): Llm {
   const llm = createRawLlm(custom, customLlm);
   const models = new Set([config.routerModel, config.answerModel, config.heavyModel]);
-  const bounded = (params: CompleteParams): CompleteParams => {
+  async function send(
+    params: CompleteParams,
+    emit?: (text: string) => void,
+  ): Promise<CompleteResult> {
+    params.signal?.throwIfAborted();
     if (!params.model?.trim() || !models.has(params.model))
       throw new Error('Запрошенная модель не задана в rag.models файла cognidoc.config.*.');
     const decision = assertFitsWindow({
@@ -207,27 +205,26 @@ export function createLlm(
       model: params.model,
       label: params.model,
     });
-    return decision.maxTokens > 0 ? { ...params, maxTokens: decision.maxTokens } : params;
-  };
+    const bounded = decision.maxTokens > 0 ? { ...params, maxTokens: decision.maxTokens } : params;
+    return abortable(
+      measureChatCall(decision, (observe) =>
+        emit
+          ? llm.stream(bounded, (text) => {
+              params.signal?.throwIfAborted();
+              observe?.(text);
+              emit(text);
+            })
+          : llm.completeFull(bounded),
+      ),
+      params.signal,
+    );
+  }
   return {
     async complete(params) {
-      params.signal?.throwIfAborted();
-      return abortable(llm.complete(bounded(params)), params.signal);
+      return completeText(await send(params));
     },
-    async completeFull(params) {
-      params.signal?.throwIfAborted();
-      return abortable(llm.completeFull(bounded(params)), params.signal);
-    },
-    async stream(params, emit) {
-      params.signal?.throwIfAborted();
-      return abortable(
-        llm.stream(bounded(params), (text) => {
-          params.signal?.throwIfAborted();
-          emit(text);
-        }),
-        params.signal,
-      );
-    },
+    completeFull: send,
+    stream: send,
   };
 }
 

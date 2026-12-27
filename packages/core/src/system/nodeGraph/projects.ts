@@ -74,7 +74,7 @@ function importGraph(
 }
 
 export async function loadProjects(
-  run: RunContext,
+  run: Pick<RunContext, 'config' | 'generation' | 'being' | 'failures'>,
   projectId: string,
   sources: Sources,
   limitations: string[],

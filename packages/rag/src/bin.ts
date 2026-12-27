@@ -117,6 +117,23 @@ program
       if (event.type === 'error') process.stderr.write(`\n⚠ ${event.message}\n`);
       if (event.type === 'done') {
         process.stderr.write(`\n\nИсточники: ${event.sources.join(', ')}\n`);
+        const { elapsedMs, tokenCeiling, sourceChecks } = event.usage;
+        if (elapsedMs !== undefined && tokenCeiling !== undefined)
+          process.stderr.write(
+            `Время ${(elapsedMs / 1000).toFixed(1)} с · до ~${tokenCeiling} токенов\n`,
+          );
+        for (const source of sourceChecks ?? []) {
+          const state = [
+            source.createdAt && 'создан ' + source.createdAt,
+            source.modifiedAt && 'изменён ' + source.modifiedAt,
+            source.publishedAt && 'публикация ' + source.publishedAt,
+            source.status === 'unavailable' && 'недоступен',
+            source.status === 'stale' && 'публикация устарела',
+            source.changedDuring && 'изменился во время анализа',
+            source.reread && 'перечитан',
+          ].filter(Boolean);
+          process.stderr.write(`· ${source.path} — ${state.join(', ')}\n`);
+        }
       }
     });
   });

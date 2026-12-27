@@ -59,11 +59,7 @@ async function main(params: ParsedArgs): Promise<ConductorResult> {
 
   const config = loadConfig(overrides, settings ?? {});
   const configured = settings?.llm || settings?.customLlm;
-  if (!configured && provider && !config.dryRun) {
-    config.provider = provider;
-    // Ключи кэша не различают провайдеров: старые ответы нельзя выдавать за новые.
-    config.useCache = false;
-  }
+  if (!configured && provider && !config.dryRun) config.provider = provider;
   configureLogger({ verbose: config.verbose });
 
   output(logMessages.project(rootDir));
@@ -81,11 +77,6 @@ async function main(params: ParsedArgs): Promise<ConductorResult> {
     // Заменяем пару целиком, иначе ports.llm может перехватить запрос core.customLlm.
     ...(configured ? { llm: settings.llm, customLlm: settings.customLlm } : {}),
   };
-  if (!config.dryRun && (runPorts.llm || runPorts.customLlm)) {
-    // Кэш не различает провайдеров: чужой ответ нельзя выдать за свой.
-    config.useCache = false;
-  }
-
   const result = await conduct(rootDir, config, runPorts);
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
 

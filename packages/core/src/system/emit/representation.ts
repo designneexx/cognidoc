@@ -65,6 +65,8 @@ export type RenderedRepresentation = {
 };
 
 export type EmitResult = {
+  /** Именно эти байты переданы порту, включая время генерации. */
+  content: string;
   rootDir: string;
   documentPath: string;
   pages: number;
@@ -170,6 +172,7 @@ export async function emitRepresentation(
     });
 
   return {
+    content: rendered.document.content,
     rootDir: dirname(receipt.location),
     documentPath: receipt.location,
     pages: rendered.pages,

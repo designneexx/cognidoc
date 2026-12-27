@@ -341,20 +341,99 @@ describe('узловой режим в conductor', () => {
     expect(graph.documentation[0].questions).toContain('Как проходит тест?');
   });
 
-  it('включает узловой fast по core.nodeGraph.enabled без отдельного флага', async () => {
+  it('отделяет структурный fast по core.nodeGraph.enabled от явного --node-graph', async () => {
     const { rootDir, ports } = fixture({ 'app.ts': 'export const PORT = 1;' });
     const options = { projectId: 'demo' };
     const configured = { nodeGraph: { ...options, enabled: true } };
     const flags = { mode: 'fast', dryRun: true } as const;
     const config = loadConfig(flags, configured);
-    expect(config).toEqual(loadConfig({ ...flags, nodeGraph: true }, { nodeGraph: options }));
+    const explicit = loadConfig({ ...flags, nodeGraph: true }, { nodeGraph: options });
+    expect(explicit.structuralOnly).toBeUndefined();
+    expect(config).toEqual({ ...explicit, structuralOnly: true });
+    expect(loadConfig({}, configured).structuralOnly).toBeUndefined();
     expect(loadConfig({ nodeGraph: false }, configured).nodeGraph).toBe(false);
     expect(loadConfig({ nodeGraph: true }, { nodeGraph: { enabled: false } }).nodeGraph).toBe(true);
     await conduct(rootDir, config, ports);
     const document = JSON.parse(ports.output.documentation!.content) as Documentation;
-    expect(document.generation).toMatchObject({ mode: 'fast', nodeGraph: true });
+    expect(document.generation).toMatchObject({
+      mode: 'fast',
+      nodeGraph: true,
+      structuralOnly: true,
+      dryRun: true,
+    });
     expect(document.generation).toMatchObject(inspectNodeGraphConfig(configured, 'fast'));
     expect(document.nodeGraph?.nodes.some((node) => node.name === 'PORT')).toBe(true);
+  });
+
+  it('строит структурный fast с обзором, карточками, тестами и гипотезами без вызова модели по узлам', async () => {
+    const { run, calls, ports } = fixture({
+      'package.json': JSON.stringify({
+        name: '@shop/client',
+        description: 'Клиент заказов',
+        scripts: { start: 'private-command' },
+        auth: { token: 'private-value' },
+      }),
+      'README.md': '# Заказы\nИнструкция',
+      'client.ts': [
+        "export function send(){ return fetch('/orders') }",
+        'export function checkout(){ return send() }',
+        ...Array.from({ length: 30 }, (_, i) => `export const FLAG_${i} = ${i};`),
+      ].join('\n'),
+      'api.ts': "app.get('/orders', handler);",
+      'client.test.ts': [
+        "import {it, expect} from 'vitest';",
+        "import {checkout} from './client';",
+        "it('заказ', () => { expect(checkout()).toBeDefined() });",
+      ].join('\n'),
+    });
+    const { graph, doc } = await run({ enabled: true }, { mode: 'fast', nodeGraph: undefined });
+    expect(doc.generation).toMatchObject({
+      mode: 'fast',
+      nodeGraph: true,
+      structuralOnly: true,
+      dryRun: false,
+      complete: true,
+      ...inspectNodeGraphConfig({ ...settings, nodeGraph: { enabled: true } }, 'fast'),
+    });
+    expect(calls.map((c) => c.role)).toEqual([
+      AuthorRole.Architect,
+      AuthorRole.Architect,
+      AuthorRole.Methodologist,
+      AuthorRole.Writer,
+    ]);
+    expect(graph.documentation.length).toBeGreaterThan(24);
+    expect(
+      graph.documentation.every((item) => item.source === 'structure' && !item.questions.length),
+    ).toBe(true);
+    const card = (name: string) =>
+      graph.documentation.find(
+        (doc) => doc.id === graph.nodes.find((node) => node.name === name)?.id,
+      )!;
+    expect(card('checkout').description).toContain('Вызывает send');
+    expect(card('checkout').sources).toContain(card('send').id);
+    expect(card('send').description).toContain('Вызовы из checkout');
+    expect(card('package.json').description).toContain('@shop/client — Клиент заказов');
+    expect(card('package.json').description).toContain('scripts.start');
+    expect(JSON.stringify([graph.documentation, calls])).not.toMatch(
+      /private-command|private-value/,
+    );
+    expect(doc.pages['README.md'].nodes[0].description).toContain('Заказы');
+    expect(
+      doc.pages['client.ts'].nodes.find((n) => n.name === 'checkout')!.dependencies[0].name,
+    ).toBe('send');
+    expect(graph.testLinks).toContainEqual(
+      expect.objectContaining({ productionId: card('checkout').id }),
+    );
+    expect(graph.hypotheses).toContainEqual(
+      expect.objectContaining({ type: 'http', status: 'unverified' }),
+    );
+    expect(graph.hypotheses.every((h) => !h.verdict)).toBe(true);
+    expect(doc.overview).toContain('Карточки составлены по структуре');
+    expect(ports.output.trace.find((t) => t.phase === '14-node-metrics')?.payload).toMatchObject({
+      structuralOnly: true,
+      llmNodes: 0,
+      cachedNodes: 0,
+    });
   });
 
   it('без флага и enabled настройки не влияют на старый конвейер и идентичность', async () => {

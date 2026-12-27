@@ -4,6 +4,7 @@ import {
   type ClassifierOutput,
 } from '../../../authors/classifier';
 import { consult } from '../../../authors/types';
+import { inputTokensForAdaptation } from '../../../llm/contextWindow';
 import type { FileNode } from '../../../types';
 import type { SyncFileReader } from '../../being/fileStore';
 import { info, step } from '../../io/logger';
@@ -14,6 +15,36 @@ import { saveSnapshot, type RunContext } from './context';
 const CLASSIFIER_LIMIT = 100;
 /** Сколько первых строк файла показывать Классификатору. */
 const PREVIEW_LINES = 20;
+
+/** Для общего обзора fast достаточно корня и примеров из разных ветвей.
+ * Сам граф по-прежнему строится по всем файлам. */
+export function overviewTree({ config, being }: RunContext): string {
+  if (!config.structuralOnly) return being.tree;
+  const available = inputTokensForAdaptation(config, { model: config.models.heavy });
+  const limit = Math.min(12_000, Math.floor(available / 2));
+  if (being.tree.length <= limit) return being.tree;
+  const roots: string[] = [];
+  const branches: string[] = [];
+  for (const { relPath } of being.files) (relPath.includes('/') ? branches : roots).push(relPath);
+  const lines = [
+    `Выборка путей из ${being.files.length} файлов. Отсутствие пути в выборке ничего не доказывает.`,
+  ];
+  let remaining = limit - lines[0].length;
+  const sample = (paths: string[], budget: number) => {
+    const chars = paths.reduce((total, path) => total + path.length + 1, 0);
+    const stride = Math.max(1, Math.ceil(chars / Math.max(1, budget)));
+    for (let i = 0; i < paths.length; i += stride) {
+      const cost = paths[i].length + 1;
+      if (cost > budget) continue;
+      lines.push(paths[i]);
+      remaining -= cost;
+      budget -= cost;
+    }
+  };
+  sample(roots, branches.length ? remaining / 3 : remaining);
+  sample(branches, remaining);
+  return lines.join('\n');
+}
 
 /**
  * Фаза 0, продолжение: классификация, инвентаризация и её снимок.
@@ -47,10 +78,23 @@ async function classifyUnclassified(run: RunContext): Promise<void> {
     return;
   }
 
-  step(`Классификация: ${unclassified.length} неочевидных файлов`);
+  const limit = config.structuralOnly
+    ? Math.min(
+        24,
+        Math.max(
+          1,
+          Math.floor(inputTokensForAdaptation(config, { model: config.models.heavy }) / 800),
+        ),
+      )
+    : CLASSIFIER_LIMIT;
+  const files = unclassified.slice(0, limit).map((file) => classifierEntry(file, store));
+  if (config.structuralOnly) {
+    for (const file of files) file.preview = file.preview?.slice(0, 320);
+  }
+  step(`Классификация: ${files.length} из ${unclassified.length} неочевидных файлов`);
   const result = await consult(author, classifierSpec, {
-    files: unclassified.slice(0, CLASSIFIER_LIMIT).map((file) => classifierEntry(file, store)),
-    tree: being.tree,
+    files,
+    tree: overviewTree(run),
   });
 
   applyClassifications(being.files, result.classifications);

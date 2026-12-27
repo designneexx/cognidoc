@@ -7,6 +7,34 @@ import type { ChatTurn } from '../ask/turn';
 const chatTransport = createChatTransport('demo');
 afterEach(() => vi.unstubAllGlobals());
 
+it('восстанавливает время, оценку и даты ответа, некорректная статистика не скрывает текст', () => {
+  const chat = fixture().store.getSnapshot().chats[0]!;
+  const usage = {
+    calls: 1,
+    chars: 8,
+    rounds: 1,
+    pages: 1,
+    tokenCeiling: 2010,
+    elapsedMs: 1100,
+    sourceChecks: [{ path: 'src/app.ts', status: 'current', modifiedAt: '2026-12-21T03:04:05Z' }],
+  };
+  const restored = (data: unknown) =>
+    readChat({
+      ...chat,
+      messages: [
+        {
+          role: 'assistant',
+          content: 'Текст ответа',
+          process: { lines: [], working: false, error: false, usage: data },
+        },
+      ],
+    }).messages[0]!;
+  expect(restored(usage).process?.usage).toEqual(usage);
+  const invalid = restored({ ...usage, sourceChecks: [null] });
+  expect(invalid.content).toBe('Текст ответа');
+  expect(invalid.process?.usage).toBeUndefined();
+});
+
 function fixture() {
   const entries = new Map<string, ChatItem>();
   let cursor = 0;

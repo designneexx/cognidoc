@@ -58,9 +58,10 @@ describe('метрики узловой генерации', () => {
         usage: { promptTokens: 11, completionTokens: 2 },
       };
     });
+    const provider = { complete };
     try {
       async function run() {
-        const ctx = await openRun(rootDir, { ...config(), provider: { complete } }, ports);
+        const ctx = await openRun(rootDir, { ...config(), provider }, ports);
         ctx.nodeMetrics!.stage('research');
         await Promise.all(['first', 'second'].map((name) => consult(ctx.author, engineer, name)));
         ctx.nodeMetrics!.stage('overview');

@@ -13,7 +13,7 @@ import { createNodeSyntaxIndex } from './structure';
 type SyntaxSnapshot = { parsed: ParsedFile; facts: TreeFacts };
 
 /** Менять при изменениях извлечения объявлений, ссылок или языковых правил. */
-const RULES = 'node-syntax.v5';
+export const NODE_SYNTAX_RULES = 'node-syntax.v5';
 
 /**
  * Прогреваем индекс до синхронной сборки графа. В снимке только факты одного
@@ -48,7 +48,7 @@ export async function prepareNodeSyntax(
         grammar,
         hash: fileFingerprint(loaded.content),
       },
-      RULES,
+      NODE_SYNTAX_RULES,
     );
     const id = kind + '-' + fingerprint.inputHash;
     const saved = await storage.get<SyntaxSnapshot>({ id, projectId, kind }).catch(() => undefined);
@@ -56,7 +56,7 @@ export async function prepareNodeSyntax(
     if (
       saved?.projectId === projectId &&
       saved.kind === kind &&
-      saved.fingerprint?.rulesVersion === RULES &&
+      saved.fingerprint?.rulesVersion === NODE_SYNTAX_RULES &&
       saved.fingerprint.inputHash === fingerprint.inputHash &&
       value?.parsed?.status === 'ok' &&
       value.parsed.relPath === file.relPath &&

@@ -89,6 +89,8 @@ function intEnv(name: string, fallback: number): number {
 
 export type Config = {
   nodeGraph?: boolean;
+  /** Граф для навигации в fast. Явный --node-graph запрашивает исследование узлов. */
+  structuralOnly?: true;
   nodeOptions?: CoreSettings['nodeGraph'];
   mode: GenerationMode;
   /** Пустые имена допустимы для dry, инспекции документации и программного Provider. */
@@ -185,7 +187,7 @@ function readResponseFormat(value: unknown): Config['responseFormat'] {
 export function loadConfig(overrides: ConfigOverrides = {}, settings: CoreSettings = {}): Config {
   const fast = settings.models?.fast?.trim();
   const heavy = settings.models?.heavy?.trim();
-  // Способ включения не должен менять отпечаток того же узлового анализа.
+  // Выбор профиля отделён от настроек построения самого графа.
   const { enabled, ...nodeOptions } = settings.nodeGraph ?? {};
   const nodeGraph = overrides.nodeGraph ?? enabled ?? false;
 
@@ -237,6 +239,9 @@ export function loadConfig(overrides: ConfigOverrides = {}, settings: CoreSettin
     verbose: false,
     ...overrides,
     nodeGraph,
+    ...(nodeGraph && overrides.mode === 'fast' && !overrides.nodeGraph
+      ? { structuralOnly: true as const }
+      : {}),
     ...(nodeGraph ? { nodeOptions } : {}),
   };
 }

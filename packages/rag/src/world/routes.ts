@@ -4,12 +4,12 @@ import { z } from 'zod';
 import { openStream } from '../chat/routes';
 import { loadRagConfig } from '../config';
 import { askRequestSchema, planRequestSchema } from '../schemas/routing';
+import { worldChat } from './chat';
 import { reason, worldClient } from './client';
 import { registerWorldGraph } from './graph';
 import { registerWorldNodeRoutes } from './nodeRoutes';
 import { planGalaxies, planPins } from './plans';
 import { query, scope, type WorldScope } from './search';
-import { answer } from './stream';
 import { registerWorkspaceRoutes } from './workspace';
 
 function untilClose(res: Response) {
@@ -116,14 +116,14 @@ export function worldRoutes(
       if (!signal.aborted) res.write(': keep-alive\n\n');
     }, 15000);
     try {
-      const search = await client.search(
-        selection,
-        'task' in data ? data.task : data.question,
-        signal,
-      );
+      if ('question' in data) {
+        await worldChat(client, selection, data, settings, config, signal, send);
+        return;
+      }
+      const search = await client.search(selection, data.task, signal);
       const { result } = search;
       send({ type: 'world', ...result });
-      if ('task' in data && pins) {
+      if (pins) {
         await planGalaxies({
           client,
           universe,
@@ -136,8 +136,6 @@ export function worldRoutes(
           signal,
           send,
         });
-      } else if ('question' in data) {
-        await answer(data, result, settings, config, signal, send);
       }
     } catch (error) {
       send({ type: 'error', message: reason(error) });

@@ -64,6 +64,27 @@ function validLine(line: Record<string, unknown>): boolean {
   return false;
 }
 
+function validUsage(usage: unknown): boolean {
+  if (!record(usage)) return false;
+  const count = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  if (!['calls', 'pages', 'rounds', 'chars'].every((key) => count(usage[key]))) return false;
+  if (!['tokenCeiling', 'elapsedMs'].every((key) => usage[key] === undefined || count(usage[key])))
+    return false;
+  return (
+    usage.sourceChecks === undefined ||
+    listOf(
+      usage.sourceChecks,
+      (file) =>
+        fields(file, ['path', 'status']) &&
+        ['current', 'stale', 'new', 'unknown', 'unavailable'].includes(String(file.status)) &&
+        ['galaxyName', 'createdAt', 'modifiedAt', 'publishedAt', 'readAt'].every(
+          (key) => file[key] === undefined || typeof file[key] === 'string',
+        ),
+    )
+  );
+}
+
 function validGraphs(value: Record<string, unknown>): boolean {
   for (const key of ['pipeline', 'callFlow', 'answerGraph']) {
     const graph = value[key];
@@ -275,7 +296,16 @@ export function readChat(value: unknown): ChatSession {
   )
     throw new Error('Некорректная запись разговора');
   const chat = value as ChatSession;
-  return { ...chat, messages: chat.messages.map((turn) => ({ ...turn, run: undefined })) };
+  return {
+    ...chat,
+    messages: chat.messages.map((turn) => ({
+      ...turn,
+      run: undefined,
+      ...(turn.process?.usage !== undefined && !validUsage(turn.process.usage)
+        ? { process: { ...turn.process, usage: undefined } }
+        : {}),
+    })),
+  };
 }
 
 /** Сессия управления SSE остаётся на клиенте, открывшем поток. */

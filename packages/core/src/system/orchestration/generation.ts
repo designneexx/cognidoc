@@ -18,11 +18,14 @@ export type GenerationIdentity = {
 /** Публикуется вместе с документом: незавершённый прогон не становится готовым. */
 export type GenerationMetadata = GenerationIdentity & {
   nodeGraph?: true;
+  structuralOnly?: true;
+  /** Отпечаток выбранного порта, если у него задана стабильная версия. */
+  providerFingerprint?: string;
   fileFingerprints?: Record<string, string>;
   mode: GenerationMode;
   complete: boolean;
   dryRun: boolean;
-  /** Функцию транспорта нельзя надёжно сравнить между процессами. */
+  /** Пользовательский транспорт без providerFingerprint нельзя сравнить между процессами. */
   customProvider: boolean;
 };
 
@@ -77,6 +80,7 @@ function analysisIdentity(config: Config) {
   const executionOptions = new Set([
     'provider',
     'mode',
+    'structuralOnly',
     ...(config.nodeGraph ? ['tokenBudget'] : []),
     'dryRun',
     'useCache',

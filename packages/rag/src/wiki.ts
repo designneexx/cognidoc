@@ -10,10 +10,12 @@ import {
 } from '@cognidoc/contracts';
 import { abortable, controlledLlm, createResearchControl, type RunControl } from './chat/control';
 import type { ChatEvent } from './chat/events';
+import { withChatMetrics, withCoreChatMetrics } from './chat/metrics';
 import { runChat } from './chat/session';
 import type { SemanticSearch } from './chat/stages/search';
 import { reduceQuestion } from './chat/stages/understand';
 import { createState } from './chat/state';
+import { verifiedAnswer } from './chat/verifiedAnswer';
 import { contextCharsOf, loadRagConfig, type RagConfig } from './config';
 import {
   corpusOf,
@@ -319,7 +321,7 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
     return createExplorer({
       rootDir: snapshot.rootDir,
       store: research,
-      settings: coreSettings,
+      settings: withCoreChatMetrics(coreSettings),
       initial: snapshot.documentation,
       assistedSearch: index.config?.searchMode === 'lexical',
       search: async (query, signal) => {
@@ -403,75 +405,88 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
   return {
     research,
     async chat(question, emit, chatOptions): Promise<void> {
-      const alive = chatOptions?.isAlive ?? (() => true);
-      if (!alive()) return;
-      const control = chatOptions?.control ?? createResearchControl();
-      const currentLlm = controlledLlm(llm, control);
-      const send = (event: ChatEvent): void => {
-        if (alive() && !control.signal.aborted) emit(event);
-      };
-      const guidance = chatOptions?.guidance ?? createQuestionGuidance(send);
-      try {
-        await control.checkpoint();
-        const task = await contextualQuestion(question, chatOptions?.parent, chatOptions?.history);
-        const state = createState({
-          question: task,
-          ask: task,
-          normalised: false,
-          maxSectionPages: resolved.deepUnitsPerSection,
-        });
-        send({
-          type: 'stage',
-          stage: 'understand',
-          note: 'Разбираю вопрос с учётом предыдущих уточнений',
-        });
-        const reduced = await reduceQuestion({
-          question: task,
-          llm: currentLlm,
-          config: {
-            ...resolved,
-            deepQuestionChars: Math.min(resolved.deepQuestionChars, 12_000),
-            contextCharBudget: Math.min(resolved.contextCharBudget || 160_000, 160_000),
-          },
-          state,
-        });
-        if ((await index.generation()) !== knowledge.generation)
-          await refresh(await index.documentation());
-        const generation = knowledge.generation;
-        const prepared = await explore({
-          question: reduced.ask,
-          llm: currentLlm,
-          config: resolved,
-          control,
-          emit: send,
-          parent: chatOptions?.parent,
-          approved: chatOptions?.approved,
-          guidance,
-        });
-        prepared.calls += state.calls;
-        prepared.chars += state.chars;
-        await control.checkpoint();
+      return withChatMetrics(async (metrics) => {
+        const alive = chatOptions?.isAlive ?? (() => true);
         if (!alive()) return;
-        guidance.close();
-        await runChat({
-          question: guidance.question(task),
-          source: prepared.source,
-          map: buildCorpusMap(prepared.source.pages),
-          prepared,
-          llm: currentLlm,
-          config: resolved,
-          emit: send,
-          isAlive: () => alive() && !control.signal.aborted,
-          semantic: semanticFor(generation, control.signal),
-          ...(chatOptions?.history ? { history: chatOptions.history } : {}),
-          ...(chatOptions?.mode ? { mode: chatOptions.mode } : {}),
-        });
-      } catch (error) {
-        if (control.signal.aborted) throw error;
-        send({ type: 'error', message: describeFailure(error) });
-      } finally {
-        guidance.close();
-      }
+        const control = chatOptions?.control ?? createResearchControl();
+        const currentLlm = controlledLlm(llm, control);
+        const send = (event: ChatEvent): void => {
+          if (alive() && !control.signal.aborted) emit(event);
+        };
+        const guidance = chatOptions?.guidance ?? createQuestionGuidance(send);
+        try {
+          await control.checkpoint();
+          const task = await contextualQuestion(
+            question,
+            chatOptions?.parent,
+            chatOptions?.history,
+          );
+          const state = createState({
+            question: task,
+            ask: task,
+            normalised: false,
+            maxSectionPages: resolved.deepUnitsPerSection,
+          });
+          send({
+            type: 'stage',
+            stage: 'understand',
+            note: 'Разбираю вопрос с учётом предыдущих уточнений',
+          });
+          const reduced = await reduceQuestion({
+            question: task,
+            llm: currentLlm,
+            config: {
+              ...resolved,
+              deepQuestionChars: Math.min(resolved.deepQuestionChars, 12_000),
+              contextCharBudget: Math.min(resolved.contextCharBudget || 160_000, 160_000),
+            },
+            state,
+          });
+          if ((await index.generation()) !== knowledge.generation)
+            await refresh(await index.documentation());
+          const generation = knowledge.generation;
+          const prepared = await explore({
+            question: reduced.ask,
+            llm: currentLlm,
+            config: resolved,
+            control,
+            emit: send,
+            parent: chatOptions?.parent,
+            approved: chatOptions?.approved,
+            guidance,
+          });
+          prepared.calls += state.calls;
+          prepared.chars += state.chars;
+          await control.checkpoint();
+          if (!alive()) return;
+          guidance.close();
+          await verifiedAnswer(
+            prepared,
+            (snapshot, output) =>
+              runChat({
+                question: guidance.question(task),
+                source: snapshot.source,
+                map: buildCorpusMap(snapshot.source.pages),
+                prepared: snapshot,
+                llm: currentLlm,
+                config: resolved,
+                emit: output,
+                isAlive: () => alive() && !control.signal.aborted,
+                semantic: semanticFor(generation, control.signal),
+                ...(chatOptions?.history ? { history: chatOptions.history } : {}),
+                ...(chatOptions?.mode ? { mode: chatOptions.mode } : {}),
+              }),
+            send,
+            metrics,
+            control.signal,
+          );
+        } catch (error) {
+          if (control.signal.aborted) throw error;
+          send({ type: 'error', message: describeFailure(error) });
+        } finally {
+          guidance.close();
+        }
+      });
     },
 
     async plan(
