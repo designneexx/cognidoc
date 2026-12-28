@@ -20,6 +20,8 @@ const SAVE_ERROR =
   'Не удалось сохранить чат на сервере. Изменения остались в этом окне, повторим при восстановлении связи.';
 const LOAD_ERROR = 'Не удалось получить историю чатов. Повторяем подключение.';
 const INVALID = 'Часть истории не удалось прочитать. Некорректные записи остались на сервере.';
+const POLL_MS = 1800;
+const MAX_POLL_MS = 30_000;
 
 function sorted(chats: ChatSession[]): ChatSession[] {
   return [...chats].sort(
@@ -53,6 +55,10 @@ export function createChatStore(
   const failed = new Set<string>();
   let cursor = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let connection: AbortSignal | undefined;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollDelay = POLL_MS;
+  let syncing: Promise<void> | undefined;
   let warning: string | undefined;
   let offline = false;
   let invalid = false;
@@ -164,20 +170,24 @@ export function createChatStore(
   // У каждой беседы своя очередь. Пока запрос в пути, новые токены обновляют
   // текущий снимок, а следующая отправка опирается на подтверждённую ревизию.
   async function write(chatId: string, closing: boolean) {
-    while (transport && dirty.delete(chatId)) {
+    // При закрытии страницы допускаем последнюю отправку с keepalive.
+    const signal = closing ? undefined : connection;
+    while (transport && !signal?.aborted && dirty.delete(chatId)) {
       const chat = current(chatId) ?? null;
       const revision = revisions.get(chatId) ?? 0;
       if (!chat && !revision && !failed.has(chatId)) continue;
       try {
-        const { item, conflict } = await transport.save(chatId, revision, chat, closing);
+        const { item, conflict } = await transport.save(chatId, revision, chat, closing, signal);
+        signal?.throwIfAborted();
         failed.delete(chatId);
         if (conflict) {
           if (item.chat === null && !current(chatId)) revisions.set(chatId, item.revision);
           else accept(item, true);
         } else revisions.set(chatId, item.revision);
       } catch (error) {
-        if (error instanceof HistoryMismatch) mismatch = error.message;
         dirty.add(chatId);
+        if (signal?.aborted) return;
+        if (error instanceof HistoryMismatch) mismatch = error.message;
         failed.add(chatId);
         publish();
         return;
@@ -185,24 +195,26 @@ export function createChatStore(
     }
     publish();
   }
-  function save(chatId: string, closing = false) {
+  function save(chatId: string, closing = false, retry = false) {
     const pending = saving.get(chatId);
     if (pending) return pending;
+    if (!closing && (offline || mismatch || (failed.has(chatId) && !retry))) return;
     const promise = write(chatId, closing).finally(() => saving.delete(chatId));
     saving.set(chatId, promise);
     return promise;
   }
-  async function flush(closing = false) {
+  async function flush(closing = false, retry = false) {
     if (timer) clearTimeout(timer);
     timer = undefined;
     await Promise.all(
-      [...new Set([...dirty, ...saving.keys()])].map((chatId) => save(chatId, closing)),
+      [...new Set([...dirty, ...saving.keys()])].map((chatId) => save(chatId, closing, retry)),
     );
   }
   function schedule(chatId: string, delayed = false) {
     if (chatId === placeholder) placeholder = undefined;
     if (!transport) return;
     dirty.add(chatId);
+    if (connection?.aborted || offline || mismatch || failed.has(chatId)) return;
     if (!delayed || !options.debounceMs) void save(chatId);
     else if (!timer) timer = setTimeout(() => void flush(), options.debounceMs);
   }
@@ -226,10 +238,12 @@ export function createChatStore(
       }
     }
   }
-  async function sync(signal?: AbortSignal) {
-    if (!transport) return;
+  async function syncOnce(signal?: AbortSignal) {
+    if (!transport || signal?.aborted) return;
     tick();
-    await flush();
+    // При недоступном API один GET проверяет связь для всех накопленных изменений.
+    const recovering = offline || failed.size > 0 || !!mismatch;
+    if (!recovering) await flush();
     if (signal?.aborted) return;
     try {
       const data = await transport.load(cursor, signal);
@@ -248,13 +262,47 @@ export function createChatStore(
         accept(row, running.has(row.id));
       }
       if (!deferred) cursor = Math.max(cursor, data.cursor);
-    } catch (error) {
-      if (error instanceof HistoryMismatch) mismatch = error.message;
+      if (recovering) await flush(false, true);
       if (signal?.aborted) return;
+    } catch (error) {
+      if (signal?.aborted) return;
+      if (error instanceof HistoryMismatch) mismatch = error.message;
       offline = true;
     }
     tick();
     publish();
+  }
+  // Кнопка повтора и таймер используют один запрос. Отсчёт до следующей
+  // попытки начинается только после получения ответа и обработки очереди.
+  function sync(signal = connection): Promise<void> {
+    if (syncing) return syncing;
+    clearTimeout(pollTimer);
+    const pending = syncOnce(signal).finally(() => {
+      if (syncing !== pending) return;
+      syncing = undefined;
+      if (!connection || connection.aborted) return;
+      pollDelay = offline || failed.size ? Math.min(MAX_POLL_MS, pollDelay * 2) : POLL_MS;
+      pollTimer = setTimeout(() => void sync(), pollDelay);
+    });
+    syncing = pending;
+    return pending;
+  }
+  function startPolling(signal: AbortSignal) {
+    if (signal.aborted) return;
+    connection = signal;
+    pollDelay = POLL_MS;
+    signal.addEventListener(
+      'abort',
+      () => {
+        if (connection !== signal) return;
+        clearTimeout(pollTimer);
+        clearTimeout(timer);
+        timer = undefined;
+        syncing = undefined;
+      },
+      { once: true },
+    );
+    return sync();
   }
   function offerLegacy(chats: ChatSession[]) {
     for (const chat of chats) {
@@ -271,7 +319,7 @@ export function createChatStore(
       try {
         for (const [chatId, chat] of legacy) {
           // Revision 0 не позволяет заменить одноимённый чат или вернуть удалённый.
-          const { item } = await transport.save(chatId, 0, chat);
+          const { item } = await transport.save(chatId, 0, chat, false, connection);
           if (item.revision > (revisions.get(chatId) ?? 0)) accept(item);
           legacy.delete(chatId);
         }
@@ -349,6 +397,7 @@ export function createChatStore(
       transport = createChatTransport(scope);
     },
     offerLegacy,
+    startPolling,
     flush,
     sync,
     getSnapshot: () => snapshot,
@@ -377,23 +426,14 @@ export async function connectChats(
   world: World | null | undefined,
   scope: string | undefined,
 ) {
+  if (signal.aborted) return;
   store.useServer(scope);
   const close = () => void store.flush(true);
   window.addEventListener('pagehide', close);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  signal.addEventListener(
-    'abort',
-    () => {
-      clearTimeout(timer);
-      window.removeEventListener('pagehide', close);
-    },
-    { once: true },
-  );
-  async function poll() {
-    await store.sync(signal);
-    if (!signal.aborted) timer = setTimeout(() => void poll(), 1800);
-  }
-  await poll();
+  signal.addEventListener('abort', () => window.removeEventListener('pagehide', close), {
+    once: true,
+  });
+  await store.startPolling(signal);
   if (!signal.aborted && world !== undefined && scope) {
     try {
       store.offerLegacy(legacyChats(world, window.localStorage));

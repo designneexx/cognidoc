@@ -65,11 +65,11 @@ export type ClaimMetrics = {
   /** unverified в разбивке: не отбиралось на проверку против сбоя проверки. */
   unverifiedNotSelected: number;
   unverifiedFailed: number;
-  /** Попадёт на страницы: всё, кроме опровергнутого. */
+  /** Допущено фильтром publishableClaims. Фактический итог страниц считает документация. */
   inDocumentation: number;
   /** Названо фактом: только подтверждённое. */
   asEstablishedFact: number;
-  /** Отброшено и в документацию не попадёт. */
+  /** Не прошло фильтр публикации, включая не проверенные утверждения. */
   dropped: number;
   why: { total: number; supported: number; markers: string[] };
   /**
@@ -118,9 +118,9 @@ export function computeClaimMetrics(claims: Claim[]): ClaimMetrics {
     byStatus,
     unverifiedNotSelected,
     unverifiedFailed,
-    inDocumentation: total - byStatus.refuted,
+    inDocumentation: byStatus.supported,
     asEstablishedFact: byStatus.supported,
-    dropped: byStatus.refuted,
+    dropped: total - byStatus.supported,
     why: { total: whyTotal, supported: whySupported, markers: WHY_MARKERS },
     survivalRate: total > 0 ? byStatus.supported / total : 0,
   };
@@ -137,8 +137,7 @@ export function describeMetrics(metrics: ClaimMetrics): string[] {
     `  недостаточно свидетельств: ${byStatus.insufficient_evidence}`,
     `  проверка не состоялась:    ${byStatus.unverified}` +
       ` (не отбиралось ${metrics.unverifiedNotSelected}, сбой ${metrics.unverifiedFailed})`,
-    `на страницы попадёт: ${metrics.inDocumentation}, ` +
-      `названо фактом: ${metrics.asEstablishedFact}, отброшено: ${metrics.dropped}`,
+    `допущено к публикации: ${metrics.inDocumentation}, исключено: ${metrics.dropped}`,
     `о причинах (why, эвристика): ${metrics.why.total}, из них подтверждено ${metrics.why.supported}`,
     `survival rate: ${(metrics.survivalRate * 100).toFixed(1)}%`,
   ];

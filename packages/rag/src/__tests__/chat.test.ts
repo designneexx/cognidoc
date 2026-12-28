@@ -154,6 +154,26 @@ const pages = [
 ];
 
 describe('разговор', () => {
+  it.each([0, 1])('ограничивает историю ответчика до %i реплик', async (historyTurns) => {
+    const llm = stubLlm();
+    await runChat({
+      question: 'проверка доказательств',
+      source: source(pages),
+      map: buildCorpusMap(pages),
+      llm,
+      config: config({ historyTurns }),
+      history: [
+        { role: 'user', content: 'лишний вопрос' },
+        { role: 'assistant', content: 'прошлый ответ' },
+        { role: 'user', content: '  ' },
+      ],
+      emit: () => {},
+    });
+    expect(llm.roles).toContain('answer');
+    expect(llm.sent.join(' ')).not.toContain('лишний вопрос');
+    expect(llm.sent.join(' ').includes('прошлый ответ')).toBe(historyTurns === 1);
+  });
+
   it('не принимает оборванную проверку достаточности за подтверждение полноты', async () => {
     const question = 'Как работает проект?';
     const state = createState({ question, ask: question, normalised: false, maxSectionPages: 2 });
@@ -708,7 +728,7 @@ describe('режим «Спроси Вики»: сводка и разделы',
       emit,
     });
     expect(events.find((event) => event.type === 'answer-done')).toMatchObject({
-      text: 'Полученный ответ\n\n' + INCOMPLETE_RESPONSE_WARNING,
+      text: 'Полученный ответ',
     });
     expect(events.some((event) => event.type === 'answer-summary')).toBe(false);
     expect(events.at(-1)).toMatchObject({ type: 'done', partial: true });
@@ -742,7 +762,7 @@ describe('режим «Спроси Вики»: сводка и разделы',
     });
 
     expect(events.find((event) => event.type === 'section-done')).toMatchObject({
-      body: expect.stringContaining(INCOMPLETE_RESPONSE_WARNING),
+      body: partial,
     });
     expect(events.some((event) => event.type === 'answer-summary')).toBe(false);
     expect(events.at(-1)).toMatchObject({
@@ -750,7 +770,12 @@ describe('режим «Спроси Вики»: сводка и разделы',
       truncated: [],
       partial: true,
     });
-    expect(events).toContainEqual({
+    expect(events.at(-1)).toMatchObject({
+      verification: {
+        details: { limits: expect.arrayContaining([expect.stringContaining('лимите токенов')]) },
+      },
+    });
+    expect(events).not.toContainEqual({
       type: 'delta',
       text: `\n\n${INCOMPLETE_RESPONSE_WARNING}`,
       section: 0,

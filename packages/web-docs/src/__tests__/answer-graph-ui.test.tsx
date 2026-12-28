@@ -207,27 +207,21 @@ describe('3D граф конкретного ответа', () => {
     expect(html).toContain('публикует её в PostgreSQL');
   });
 
-  it('ставит граф перед оставшимися вопросами и не показывает его для пользователя или плана', () => {
+  it('не монтирует граф в ленте даже для чата с сохранённым графом', () => {
     const message = {
       role: 'assistant' as const,
       content: '',
       answerGraph: graph,
       questions: { items: [], selectedIds: [], revision: 0, accepting: true },
     };
-    const render = (role: 'user' | 'assistant', showAnswerGraph = true) =>
+    const render = (role: 'user' | 'assistant') =>
       renderToStaticMarkup(
         <MemoryRouter>
-          <Bubble
-            message={{ ...message, role }}
-            processOpen={false}
-            onToggleProcess={() => {}}
-            showAnswerGraph={showAnswerGraph}
-          />
+          <Bubble message={{ ...message, role }} processOpen={false} onToggleProcess={() => {}} />
         </MemoryRouter>,
       );
     const html = render('assistant');
-    expect(html.indexOf('3D граф ответа')).toBeLessThan(html.indexOf('Оставшиеся вопросы'));
+    expect(html).not.toMatch(/3D граф ответа|Оставшиеся вопросы|entry\.ts/);
     expect(render('user')).not.toContain('3D граф ответа');
-    expect(render('assistant', false)).not.toContain('3D граф ответа');
   });
 });

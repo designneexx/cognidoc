@@ -69,16 +69,34 @@ export type ClaimSelection = {
   /** Сколько отброшено без проверки. Скрывать это нельзя. */
   droppedByLimit: number;
   droppedAsDuplicate: number;
+  riskyUnique: number;
+  riskySelected: number;
 };
+
+// Эвристика для распределения квоты, не оценка истинности. Границу слова
+// задаём явно: стандартная \b не отделяет кириллические слова от пробелов.
+const CAUSE =
+  /(?:^|[^\p{L}\p{N}_])(?:причин[а-яё]*|из-за|вследствие|потому что|поскольку|привод(?:ит|ят) к|вызыва(?:ет|ют)|обусловлен[а-яё]*|causes?|caused by|because|due to|leads? to|results? in)(?![\p{L}\p{N}_])/iu;
+const UNIVERSAL =
+  /(?:^|[^\p{L}\p{N}_])(?:всегда|никогда|только|исключительно|любо[а-яё]*|кажд[а-яё]*|все|всё|всех|нет|ни один|нигде|отсутств[а-яё]*|не|без|always|never|only|all|every|no|none|not|without|absent|missing)(?![\p{L}\p{N}_])/iu;
+const NUMBER = /(?:^|[^\p{L}\p{N}_])\d+/u;
+
+function claimRisk(statement: string): number {
+  return (
+    4 * Number(CAUSE.test(statement)) +
+    2 * Number(UNIVERSAL.test(statement)) +
+    Number(NUMBER.test(statement))
+  );
+}
 
 /**
  * Отбор утверждений на смысловую проверку.
  *
  * Проверять все — по вызову на каждое — дороже, чем весь остальной разбор:
  * в прогоне на этом проекте инженеры выдали 445 утверждений. Поэтому отбор,
- * и он должен быть детерминированным: суждение о том, какие утверждения
- * важнее, выводится из уверенности автора и первичности элемента, а не
- * из ещё одного обращения к модели.
+ * и он должен быть детерминированным. Сначала идут утверждения о причинах,
+ * абсолютные и отрицательные выводы, численные оценки. При равном риске
+ * остаётся прежний порядок по уверенности автора и первичности элемента.
  *
  * Квота на компоненту нужна, чтобы один разговорчивый файл не занял всю
  * выборку и проверка не выродилась в проверку одного файла.
@@ -104,12 +122,15 @@ export function selectClaimsForVerification(
   const score = (candidate: ClaimCandidate): number =>
     candidate.claim.confidence * (0.5 + candidate.primacy);
 
-  const ranked = [...unique].sort((a, b) => score(b) - score(a));
+  const ranked = unique
+    .map((candidate) => ({ candidate, risk: claimRisk(candidate.claim.statement) }))
+    .sort((a, b) => b.risk - a.risk || score(b.candidate) - score(a.candidate));
 
   const perComponent = new Map<string, number>();
   const selected: ClaimCandidate[] = [];
 
-  for (const candidate of ranked) {
+  let riskySelected = 0;
+  for (const { candidate, risk } of ranked) {
     if (selected.length >= limit) break;
 
     const used = perComponent.get(candidate.componentId) ?? 0;
@@ -117,11 +138,14 @@ export function selectClaimsForVerification(
 
     perComponent.set(candidate.componentId, used + 1);
     selected.push(candidate);
+    if (risk > 0) riskySelected++;
   }
 
   return {
     selected,
     droppedByLimit: unique.length - selected.length,
     droppedAsDuplicate,
+    riskyUnique: ranked.filter((item) => item.risk > 0).length,
+    riskySelected,
   };
 }

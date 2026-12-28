@@ -124,7 +124,7 @@ async function consultWithRetry<In, Out>(
       `context-limited: ${who}: контекст сокращён до окна модели; анализ неполный`,
     );
     // При сокращении могли исчезнуть процитированные строки или опровержение.
-    if (ctx.config.nodeGraph && (spec.role === 'resolver' || spec.role === 'critic')) throw error;
+    if (spec.role === 'critic' || (ctx.config.nodeGraph && spec.role === 'resolver')) throw error;
     ctx.onFailure?.(spec.role, error);
     warn(error.message);
   }

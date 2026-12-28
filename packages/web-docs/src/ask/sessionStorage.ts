@@ -1,6 +1,7 @@
 import { isWorldResult, type World, type WorldContext } from '../world/api';
 import { MODES, type Mode } from './modes';
 import type { ChatTurn } from './turn';
+import { readVerification } from './verification';
 
 export type ChatSession = {
   world?: WorldContext;
@@ -301,6 +302,7 @@ export function readChat(value: unknown): ChatSession {
     messages: chat.messages.map((turn) => ({
       ...turn,
       run: undefined,
+      verification: turn.role === 'assistant' ? readVerification(turn.verification) : undefined,
       ...(turn.process?.usage !== undefined && !validUsage(turn.process.usage)
         ? { process: { ...turn.process, usage: undefined } }
         : {}),

@@ -137,11 +137,32 @@ export function partialPlan(
   ];
 }
 
+function failuresOf(coverage: unknown) {
+  return isRecord(coverage) && Array.isArray(coverage.failures)
+    ? coverage.failures.flatMap((f) => (isRecord(f) ? ['⚠ ' + f.galaxyName + ' · ' + f.error] : []))
+    : [];
+}
+
+/** После сверки не сдвигаем готовый ответ новыми блоками текста. */
+export function reviewContext(turn: SharedTurn) {
+  if (!turn.verification) return;
+  return {
+    summary:
+      typeof turn.summary === 'string' && turn.summary !== turn.content ? turn.summary : undefined,
+    sources: strings(turn.sources),
+    failures: failuresOf(turn.worldResult),
+  };
+}
+
 export function textOf(turn: SharedTurn) {
-  const sources = strings(turn.sources);
   const blocks = Array.isArray(turn.sections)
     ? turn.sections.flatMap((s) => (s && s.body ? ['## ' + s.title + '\n' + s.body] : []))
     : [];
+  if (turn.verification && !turn.error)
+    return (
+      blocks.join('\n\n') || turn.content || (typeof turn.summary === 'string' ? turn.summary : '')
+    );
+  const sources = strings(turn.sources);
   const messages = plans(turn).flatMap((plan) =>
     isRecord(plan)
       ? [
@@ -163,17 +184,10 @@ export function textOf(turn: SharedTurn) {
         ]
       : [],
   );
-  const coverage = turn.planCoverage ?? turn.worldResult;
-  const failures =
-    isRecord(coverage) && Array.isArray(coverage.failures)
-      ? coverage.failures.flatMap((f) =>
-          isRecord(f) ? ['⚠ ' + f.galaxyName + ' · ' + f.error] : [],
-        )
-      : [];
   return [
     turn.summary !== turn.content && turn.summary,
     ...(blocks.length ? blocks : [messages.filter(Boolean).join('\n\n') || turn.content]),
-    ...failures,
+    ...failuresOf(turn.planCoverage ?? turn.worldResult),
     sources.length && 'Источники\n' + sources.join('\n'),
     turn.error,
   ]
@@ -210,7 +224,9 @@ export function advance(turn: SharedTurn, e: Record<string, unknown>) {
             ? 'План готов'
             : String(e.note ?? e.error ?? ''));
     const lines = turn.process?.lines;
-    if (lines && lines.at(-1)?.note !== note) {
+    // Стадии проверки уже сохраняются в отчёте RAG. В процессе показываем их
+    // как текущий статус, без второй копии в общем чате.
+    if (lines && e.verification !== true && lines.at(-1)?.note !== note) {
       const last = lines.at(-1);
       if (last) last.done = true;
       lines.push({ kind: 'stage', note, done: false });

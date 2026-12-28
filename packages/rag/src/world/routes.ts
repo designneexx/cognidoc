@@ -1,6 +1,9 @@
 import type { RagSettings, WorldMember } from '@cognidoc/contracts';
 import type { Express, Response } from 'express';
 import { z } from 'zod';
+import { registerWorldSearch } from '../anomalies/chat';
+import type { AnomalyHistory } from '../anomalies/history';
+import { registerWorldAnomalies } from '../anomalies/routes';
 import { openStream } from '../chat/routes';
 import { loadRagConfig } from '../config';
 import { askRequestSchema, planRequestSchema } from '../schemas/routing';
@@ -24,12 +27,15 @@ export function worldRoutes(
   members: WorldMember[],
   settings: RagSettings,
   concurrency = 4,
+  history?: AnomalyHistory,
 ) {
   const config = loadRagConfig(settings);
   const client = worldClient(universe, concurrency, config.requestTimeoutMs);
   const byName = new Map(members.map((member) => [member.galaxyName, member]));
   registerWorkspaceRoutes(app, members, client);
   registerWorldNodeRoutes(app, byName, client);
+  registerWorldAnomalies(app, byName, client);
+  if (history) registerWorldSearch(app, history, byName, client, config.historyTurns);
   registerWorldGraph(app, universe, members, client);
   const galaxies = members.map(({ galaxyName, tags }) => ({ galaxyName, tags: tags ?? [] }));
   function selected(area: WorldScope, res: Response) {

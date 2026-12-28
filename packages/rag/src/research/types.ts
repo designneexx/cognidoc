@@ -1,10 +1,12 @@
 import type { CoreSettings } from '@cognidoc/contracts';
 import type { RunControl } from '../chat/control';
 import type { ChatEvent } from '../chat/events';
+import type { Sufficiency } from '../chat/sufficiency';
 import type { RagConfig } from '../config';
 import type { CorpusSource, RawDocumentation } from '../corpus/types';
 import type { ResearchRun, ResearchStore } from '../index-store/research-store';
 import type { Llm } from '../llm';
+import type { AskRequest } from '../schemas/routing';
 import type { ResearchFile } from './cache';
 import type { SourceCheck } from './freshness';
 import type { QuestionGuidance } from './questions';
@@ -26,6 +28,7 @@ export type ExploreRequest = {
   control: RunControl;
   emit: (event: ChatEvent) => void;
   parent?: ResearchRun;
+  continuationRead?: AskRequest['continuationRead'];
   approved?: ResearchRun[];
   guidance?: QuestionGuidance;
 };
@@ -36,6 +39,8 @@ export type Explored = {
   calls: number;
   chars: number;
   limitation?: string;
+  continuationLimit?: string;
+  sufficiency?: Sufficiency;
   sourceChecks?: SourceCheck[];
   recheck?: () => Promise<boolean>;
   refresh?: () => Promise<Explored>;
@@ -43,6 +48,8 @@ export type Explored = {
 export type Exploration = {
   files: Map<string, ResearchFile>;
   unavailable?: Set<string>;
+  /** Только проверенные относительные пути и вид сбоя, без сообщений ОС и провайдера. */
+  readFailures?: Map<string, 'missing' | 'denied' | 'failed'>;
   changedDuring?: Set<string>;
   known: Set<string>;
   directories: Map<string, string[]>;

@@ -86,13 +86,18 @@ describe('исследование в интерфейсе', () => {
   it('предлагает оценить готовый ответ и продолжить исследование', () => {
     const html = renderToStaticMarkup(
       <AnswerActions
-        run={{ runId: 'id', controlToken: 'secret' }}
+        message={{
+          role: 'assistant',
+          content: 'Ответ',
+          run: { runId: 'id', controlToken: 'secret', state: 'completed' },
+        }}
         disabled={false}
         onRefine={() => {}}
       />,
     );
     expect(html).toContain('Ответ помог?');
-    expect(html).toContain('Нужно улучшить');
+    expect(html).toContain('>Помог</button>');
+    expect(html).not.toMatch(/Нужно улучшить|textarea|<form/);
     expect(html).toContain('Продолжить исследование');
     expect(html).not.toContain('secret');
   });

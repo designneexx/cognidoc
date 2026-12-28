@@ -56,6 +56,45 @@ afterEach(() => {
 });
 
 describe('поток ответа и его жизненный цикл', () => {
+  it('показывает ход проверки в процессе и оставляет замечания только в отчёте без замены текста', async () => {
+    const answer = startAnswer();
+    const text = 'Утверждение автора.';
+    const note = 'Критик сверяет тезисы ответа с исходниками';
+    answer.send(
+      { type: 'run', ...run },
+      { type: 'delta', text },
+      { type: 'answer-done', text },
+      { type: 'stage', stage: 'write', note, verification: true },
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    expect(answer.current().content).toBe(text);
+    expect(answer.current().process?.lines.at(-1)).toMatchObject({ note });
+    answer.send({
+      ...done,
+      verification: {
+        status: 'insufficient',
+        reason: 'round_limit',
+        explanation: 'Достигнут лимит поиска.',
+        confirmed: [],
+        refuted: [],
+        unresolved: ['Проверить источник'],
+        details: {
+          checked: 1,
+          questions: [],
+          claims: [],
+          limits: [],
+          citations: [],
+          followUps: [note],
+        },
+      },
+    });
+    answer.close();
+    await answer.finished;
+    expect(answer.current().content).toBe(text);
+    expect(answer.current().verification?.details?.followUps).toEqual([note]);
+    expect(answer.current().process?.lines).toEqual([]);
+  });
+
   it('оставляет запись о чтении файла, но исключает устаревшие находки и подсказки узла', async () => {
     const answer = startAnswer();
     answer.send(

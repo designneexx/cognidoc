@@ -15,7 +15,7 @@ import { runPool } from './scheduler';
 /**
  * SystemModel. Проверка всех утверждений: машинная и смысловая (фаза 11).
  *
- * Перенесено из дирижёра без изменения логики.
+ * Сначала отсеиваются недействительные ссылки, затем распределяется квота Критика.
  */
 
 function describeUnknown(error: unknown): string {
@@ -39,7 +39,7 @@ export async function verifyAllClaims(
 
   const checked = candidates.map((candidate) => ({
     candidate,
-    check: checkEvidence(candidate.claim, being, store),
+    check: checkEvidence(candidate.claim, being, store, true),
   }));
 
   // Машинная проверка бесплатна и потому проходит по всем: это прямой замер
@@ -59,7 +59,7 @@ export async function verifyAllClaims(
         ],
   );
 
-  info(`ссылок на код: ${candidates.length}, машинную проверку не прошли: ${byMachine.length}`);
+  info(`утверждений: ${candidates.length}, машинную проверку не прошли: ${byMachine.length}`);
 
   const passed = checked.flatMap(({ candidate, check }) => (check.ok ? [candidate] : []));
   const selection = selectClaimsForVerification(
@@ -68,13 +68,12 @@ export async function verifyAllClaims(
     ctx.config.maxClaimsPerComponent,
   );
 
-  if (selection.droppedByLimit > 0 || selection.droppedAsDuplicate > 0) {
-    info(
-      `на смысловую проверку отобрано ${selection.selected.length}: ` +
-        `дублей отброшено ${selection.droppedAsDuplicate}, ` +
-        `за пределами квоты осталось ${selection.droppedByLimit}`,
-    );
-  }
+  info(
+    `на смысловую проверку отобрано ${selection.selected.length}, ` +
+      `из группы риска ${selection.riskySelected}/${selection.riskyUnique}, ` +
+      `дублей отброшено ${selection.droppedAsDuplicate}, ` +
+      `за пределами квоты осталось ${selection.droppedByLimit}`,
+  );
 
   const selected = new Set(selection.selected.map((candidate) => candidate.claim));
   const skipped = passed
@@ -87,23 +86,48 @@ export async function verifyAllClaims(
       ),
     );
 
-  if (!canAfford(ctx.budget, selection.selected.length)) {
-    if (selection.selected.length > 0) {
-      ctx.onFailure?.(AuthorRole.Critic, new Error('Недостаточно бюджета на проверку'));
-    }
+  function finish(bySense: ClaimOutcome[]): ClaimOutcome[] {
+    const completed = bySense.filter(
+      ({ verdict }) => verdict.checkedBy === 'critic' && verdict.status !== 'unverified',
+    );
+    // Здесь считаем только результаты отбора и смысловой проверки.
+    // Статусы по всему корпусу, включая машинные отказы, есть в 09-metrics.
+    ctx.artifacts.write('09-claim-selection', {
+      total: candidates.length,
+      passedMachine: passed.length,
+      failedMachine: byMachine.length,
+      droppedAsDuplicate: selection.droppedAsDuplicate,
+      droppedByLimit: selection.droppedByLimit,
+      riskyUnique: selection.riskyUnique,
+      riskySelected: selection.riskySelected,
+      selected: selection.selected.length,
+      completed: completed.length,
+      supported: completed.filter(({ verdict }) => verdict.status === 'supported').length,
+      refuted: completed.filter(({ verdict }) => verdict.status === 'refuted').length,
+      insufficientEvidence: completed.filter(
+        ({ verdict }) => verdict.status === 'insufficient_evidence',
+      ).length,
+      incomplete: selection.selected.length - completed.length,
+    });
+    return [...byMachine, ...skipped, ...bySense];
+  }
+
+  if (selection.selected.length && !canAfford(ctx.budget, selection.selected.length)) {
+    ctx.onFailure?.(AuthorRole.Critic, new Error('Недостаточно бюджета на проверку'));
     warn('бюджета на смысловую проверку не хватило — отобранные останутся непроверенными');
-    return [
-      ...byMachine,
-      ...skipped,
-      ...selection.selected.map((candidate) =>
+    return finish(
+      selection.selected.map((candidate) =>
         notVerified(candidate.claim, 'бюджет прогона исчерпан до смысловой проверки', 'critic'),
       ),
-    ];
+    );
   }
 
   setUnits(selection.selected.length);
-  const results = await runPool(selection.selected, ctx.config.concurrency, (candidate) =>
-    verifyOneClaim(ctx, candidate.claim, being, store),
+  const results = await runPool(
+    selection.selected,
+    ctx.config.concurrency,
+    (candidate) => verifyOneClaim(ctx, candidate.claim, being, store),
+    ctx.signal,
   );
 
   // verifyOneClaim не бросает, поэтому провал пула означал бы поломку самого
@@ -118,5 +142,5 @@ export async function verifyAllClaims(
         ),
   );
 
-  return [...byMachine, ...skipped, ...bySense];
+  return finish(bySense);
 }

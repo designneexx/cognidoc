@@ -1,0 +1,331 @@
+.anomalies {
+  --note: color-mix(in srgb, var(--muted) 75%, var(--text));
+  --link: color-mix(in srgb, var(--accent) 65%, var(--text));
+  --amber: color-mix(in srgb, #d8932b 65%, var(--text));
+  max-width: 1040px;
+  margin: auto;
+  overflow-wrap: anywhere;
+  font-size: 0.94rem;
+}
+.anomalies h1,
+.anomalies h2,
+.anomalies h3,
+.anomalies p,
+.anomalies ul {
+  margin: 0;
+}
+.anomalies h1 {
+  font-size: clamp(28px, 3vw, 40px);
+  line-height: 1.25;
+  margin-bottom: 6px;
+}
+.anomalies h2 {
+  margin-top: 26px;
+  font-size: 1.2rem;
+}
+.anomalies h3 {
+  font-weight: 600;
+  font-size: 1em;
+}
+.anomalies a {
+  color: var(--link);
+}
+.anomalies ul {
+  padding-inline-start: 20px;
+}
+.anomalies li::marker {
+  color: var(--note);
+}
+.anomaly-note,
+.anomaly-status,
+.anomaly-evidence,
+.anomaly-finding [data-status] {
+  color: var(--note);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+.anomaly-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.anomalies :is(input, select, button, textarea) {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.875rem;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+}
+.anomalies :is(select, button, summary) {
+  cursor: pointer;
+}
+.anomalies button.anomaly-primary {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  font-weight: 600;
+  color: var(--link);
+}
+.anomalies button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.anomaly-finding button {
+  padding: 0 6px;
+  border-radius: 5px;
+  color: var(--link);
+  font-size: 0.8rem;
+}
+.anomalies button:hover,
+.anomaly-card:hover {
+  border-color: var(--link);
+}
+.anomaly-filters {
+  margin: 12px 0 16px;
+}
+.anomaly-page-top,
+.anomaly-chat-top,
+.anomaly-chat-bottom {
+  justify-content: space-between;
+}
+.anomaly-page-top select {
+  max-width: min(100%, 340px);
+}
+.anomaly-chat {
+  margin-block: 20px;
+  padding: clamp(12px, 2vw, 20px);
+  background: color-mix(in srgb, var(--accent-soft) 40%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  border-radius: 14px;
+}
+.anomaly-chat h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+.anomaly-chat-top {
+  margin-bottom: 12px;
+}
+.anomaly-chat-top > button,
+.anomaly-chat-bottom .anomaly-example {
+  background: transparent;
+  border-color: transparent;
+  padding: 3px;
+  color: var(--link);
+  text-align: start;
+  font-size: 0.825rem;
+}
+.anomaly-chat-bottom > :last-child {
+  margin-inline-start: auto;
+}
+.anomaly-chat > form {
+  gap: 8px;
+}
+.anomaly-chat > form textarea {
+  background: var(--bg);
+  padding: 12px;
+  line-height: 1.5;
+  min-height: 72px;
+  max-height: 260px;
+  field-sizing: content;
+}
+.anomaly-chat > [role='alert'] {
+  margin-top: 10px;
+}
+.anomaly-exchange {
+  border-top: 1px solid var(--border);
+  scroll-margin-top: calc(var(--header-h) + 12px);
+}
+.anomaly-exchange > summary {
+  font-weight: 600;
+  padding-block: 10px;
+}
+.anomaly-exchange:not([open]) > summary {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.anomaly-response {
+  margin-block: 14px;
+}
+.anomaly-response > p,
+.anomaly-response > details {
+  margin-top: 6px;
+}
+.anomaly-response > details.anomaly-card {
+  background: var(--bg);
+}
+.anomaly-audit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border-radius: 8px;
+}
+.anomaly-audit strong {
+  color: var(--text);
+}
+.anomaly-audit section {
+  border-inline-start: 2px solid var(--border);
+  padding-inline-start: 10px;
+  margin-top: 12px;
+}
+.anomaly-audit summary {
+  color: var(--link);
+}
+.anomaly-audit details[open] > summary,
+.anomaly-audit .anomaly-evidence p {
+  margin-bottom: 4px;
+}
+.anomaly-audit [data-status='rejected'],
+.anomaly-audit [data-status='unknown'] {
+  color: var(--amber);
+}
+.anomaly-filters input {
+  flex: 1 1 280px;
+}
+.anomaly-card {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  margin-block: 12px;
+}
+.anomaly-card > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 13px 18px;
+  border-radius: 10px;
+  background: var(--surface);
+}
+.anomaly-card > summary > div {
+  flex: 1;
+  min-width: 0;
+}
+.anomaly-card > summary strong {
+  display: block;
+  font-size: 1rem;
+}
+.anomaly-card > summary::after {
+  content: '';
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  border: solid var(--note);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  margin-inline-end: 4px;
+}
+.anomaly-card[open] > summary::after {
+  transform: rotate(225deg);
+}
+.anomaly-status,
+.anomalies :is([data-status='stale'], [data-status='insufficient_evidence']) {
+  color: var(--amber);
+}
+.anomaly-status::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin: 0 7px 2px 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+.anomalies :is([data-status='current'], [data-status='supported']) {
+  color: color-mix(in srgb, var(--edge-incoming) 75%, var(--text));
+}
+.anomalies :is([data-status='confirmed'], [role='alert'], [data-status='unavailable']) {
+  color: color-mix(in srgb, #da5559 70%, var(--text));
+}
+.anomalies :is([data-status='refuted'], [data-status='intentional']) {
+  color: var(--note);
+}
+.anomaly-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  padding: 20px;
+}
+.anomaly-body div:empty {
+  display: none;
+}
+.anomaly-body > div[tabindex],
+.anomaly-evidence {
+  scroll-margin-top: calc(var(--header-h) + 16px);
+}
+.anomaly-evidence:focus {
+  background: var(--accent-soft);
+  outline: 1px solid var(--accent);
+}
+.anomaly-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 14px;
+}
+.anomaly-compare > div {
+  border-inline-start: 2px solid var(--accent);
+  padding-inline-start: 12px;
+}
+.anomaly-compare > div + div {
+  border-color: var(--amber);
+}
+.anomaly-finding,
+.anomaly-evidence,
+.anomaly-body form {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.anomaly-finding,
+.anomaly-evidence {
+  margin-top: 10px;
+}
+.anomaly-sources {
+  padding: 12px 14px;
+  background: var(--surface);
+  border-radius: 8px;
+}
+.anomaly-evidence pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  background: var(--bg);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  color: var(--text);
+}
+.anomaly-evidence code,
+.anomaly-evidence a {
+  font-size: 0.825rem;
+}
+.anomalies form {
+  display: grid;
+  gap: 12px;
+}
+.anomalies label {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  font-size: 0.875rem;
+}
+.anomalies textarea {
+  width: 100%;
+  resize: vertical;
+}
+@media (max-width: 1020px) {
+  .anomaly-card > summary {
+    display: grid;
+    grid-template-columns: 1fr auto;
+  }
+  .anomaly-card > summary::after {
+    grid-area: 1 / 2;
+  }
+  .anomaly-card > summary,
+  .anomaly-body {
+    padding: 14px;
+  }
+}

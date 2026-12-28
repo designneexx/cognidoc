@@ -109,6 +109,24 @@ export function createNodeResearch({ initial, settings }: ExploreOptions) {
       });
     };
     return {
+      /** Подсказки для проверки ответа. Соседний узел ещё предстоит прочитать и сверить. */
+      neighbours(): Set<string> {
+        const paths = new Set<string>();
+        if (!graph) return paths;
+        const local = new Map<string, string>();
+        for (const node of graph.nodes)
+          if (!node.external && node.projectId === graph.projectId)
+            local.set(node.id, node.relPath);
+        for (const edge of graph.explicit) {
+          if (edge.status !== 'resolved' || !edge.to) continue;
+          const from = local.get(edge.from);
+          const to = local.get(edge.to);
+          if (!from || !to || from === to) continue;
+          if (current(from)) paths.add(to);
+          if (current(to)) paths.add(from);
+        }
+        return paths;
+      },
       analyse(input: string, request: ExploreRequest): boolean {
         let path: string;
         try {

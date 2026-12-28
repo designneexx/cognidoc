@@ -281,6 +281,51 @@ footer {
   font-family: var(--vscode-editor-font-family);
   font-size: 0.93em;
 }
+.verification {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.answer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--muted);
+  margin-top: 10px;
+}
+.answer-actions button {
+  color: var(--accent);
+  border-color: var(--line);
+}
+.answer-actions button:disabled {
+  color: var(--muted);
+}
+.verification button {
+  display: block;
+  color: var(--accent);
+  font-size: inherit;
+  text-align: left;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+  padding: 3px 0;
+}
+.verification button.source {
+  font-family: var(--vscode-editor-font-family);
+}
+.verification ul {
+  padding-left: 1.25em;
+  margin: 4px 0;
+}
+.verification li,
+.verification small {
+  margin: 6px 0;
+}
+.verification details {
+  margin-top: 5px;
+}
+.verification pre {
+  white-space: pre-wrap;
+}
 form {
   padding: 7px;
   background: var(--vscode-input-background);

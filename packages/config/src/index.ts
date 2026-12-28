@@ -64,6 +64,7 @@ export function defineConfig(settings: FileSettings): FileSettings {
 }
 
 export { projectSettingsSchema } from './schema';
+export { loadProjectEnv, readProjectEnv } from './env';
 
 export {
   assertConfigFile,

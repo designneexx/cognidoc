@@ -1,5 +1,6 @@
 import type { AtomicNode, NodeGraph } from '@cognidoc/contracts';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { appendStage, researchNode, type ResearchStage } from '../ask/nodeResearch';
 import { NodeResearchPanel } from '../components/NodeResearchPanel';
@@ -125,10 +126,15 @@ describe('визуализация узлового снимка', () => {
   });
   it('сразу показывает запуск и адрес узла, не подменяет итог кратким описанием', () => {
     const html = renderToStaticMarkup(
-      <NodeResearchPanel node={target} generatedAt={generatedAt} onBack={() => {}} />,
+      <MemoryRouter>
+        <NodeResearchPanel node={target} generatedAt={generatedAt} onBack={() => {}} />
+      </MemoryRouter>,
     );
     expect(html).toContain('Запускаю исследование');
     expect(html).toContain('Service.read');
+    expect(html).toContain(
+      '/anomalies?nodeId=method-1&amp;generatedAt=' + encodeURIComponent(generatedAt),
+    );
     expect(html).toContain(path);
     expect(html).toContain('progress');
     expect(html).not.toContain('Краткая карточка');

@@ -56,6 +56,51 @@ describe('shouldEscalate', () => {
 });
 
 describe('selectClaimsForVerification', () => {
+  it.each([
+    'Причина сбоя — запись в кэш',
+    'Переполнение приводит к сбою',
+    'Метод всегда возвращает пустой ответ',
+    'Тесты отсутствуют',
+    'Обработчик не используется',
+    'Система ждёт 3.5 секунды',
+    'The call never returns',
+    'The query fails due to cache misses',
+  ])('повышает приоритет даже при низкой уверенности — %s', (statement) => {
+    const risk = candidate(statement, 0.01, 'component', 0);
+    const selection = selectClaimsForVerification(
+      [candidate('Подключён sha256', 1, 'other', 1), risk],
+      1,
+      1,
+    );
+    expect(selection.selected).toEqual([risk]);
+    expect(selection.riskyUnique).toBe(1);
+    expect(selection.riskySelected).toBe(1);
+  });
+
+  it('приоритет причинности сохраняет обе квоты и не считает дубликаты рисками дважды', () => {
+    const selection = selectClaimsForVerification(
+      [
+        candidate('Таймаут 32 с', 1, 'a'),
+        candidate('Сбой из-за таймаута', 0.2, 'a'),
+        candidate('Сбой из-за таймаута', 0.9, 'b'),
+        candidate('Кэша нет', 0.1, 'b'),
+        candidate('Парсер кода', 0.9, 'c'),
+      ],
+      2,
+      1,
+    );
+    expect(selection.selected.map((item) => item.claim.statement)).toEqual([
+      'Сбой из-за таймаута',
+      'Кэша нет',
+    ]);
+    expect(selection).toMatchObject({
+      droppedByLimit: 2,
+      droppedAsDuplicate: 1,
+      riskyUnique: 3,
+      riskySelected: 2,
+    });
+  });
+
   it('ранжирует по уверенности и первичности', () => {
     const selection = selectClaimsForVerification(
       [

@@ -46,6 +46,8 @@ export const searchResults = snapshot.extend({
   publishedAt: z.string().optional(),
 });
 export type WorldHit = z.infer<typeof fragment> & {
+  /** Смещение пронумерованного исходника, заполняется только после сверки у участника. */
+  sourceOffset?: number;
   galaxyName: string;
   generation: string;
   title: string;
@@ -54,7 +56,11 @@ export type WorldHit = z.infer<typeof fragment> & {
 export type WorldResult = { hits: WorldHit[]; partial: boolean; failures: WorldFailure[] };
 
 /** Ранги локальны. Для сравнения разных индексов пересчитываем общий лексический вес. */
-export function rank(query: string, results: z.infer<typeof searchResults>[]): WorldHit[] {
+export function rank(
+  query: string,
+  results: z.infer<typeof searchResults>[],
+  priority = new Set<string>(),
+): WorldHit[] {
   const candidates = new Map<CorpusPage, WorldHit>();
   for (const { target, generation, fragments } of results) {
     const seen = new Set<string>();
@@ -88,7 +94,10 @@ export function rank(query: string, results: z.infer<typeof searchResults>[]): W
   const weighted = lexicalScores(query, [...candidates.keys()]);
   const best = weighted[0]?.score || 1;
   for (const { page, score } of weighted) candidates.get(page)!.score += score / best;
-  const sorted = [...candidates.values()].sort((a, b) => b.score - a.score);
+  const requested = (hit: WorldHit) =>
+    Number(hit.kind === 'page' && priority.has(hit.galaxyName + ':' + (hit.relPath || hit.path)));
+  const byPriority = (a: WorldHit, b: WorldHit) => requested(b) - requested(a) || b.score - a.score;
+  const sorted = [...candidates.values()].sort(byPriority);
   // Каждая откликнувшаяся галактика с совпадениями представлена хотя бы одним источником.
   const first = new Set<WorldHit>();
   for (const { target } of results) {
@@ -96,7 +105,7 @@ export function rank(query: string, results: z.infer<typeof searchResults>[]): W
     if (hit) first.add(hit);
   }
   const rest = sorted.filter((item) => !first.has(item)).slice(0, Math.max(0, 32 - first.size));
-  return [...first, ...rest].sort((a, b) => b.score - a.score);
+  return [...first, ...rest].sort(byPriority);
 }
 
 export function reference(hit: WorldHit): string {

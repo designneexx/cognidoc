@@ -105,7 +105,17 @@ async function handle(req, res, settings, calls) {
     return fail(res, 403, 'Обращайтесь через локальный сервер Cognidoc');
   if (req.url === '/health' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': jsonType });
-    return res.end('{"ok":true}');
+    // Только публичные возможности. Адреса и ключи остаются в процессе шлюза.
+    return res.end(
+      JSON.stringify({
+        ok: true,
+        service: 'cognidoc-gateway',
+        model: settings.model || undefined,
+        maxOutputTokens: settings.outputLimit,
+        embeddingModel: settings.embeddingModel,
+        dimensions: settings.embeddingDimensions,
+      }),
+    );
   }
   const embeddings = settings.embeddingUrl && embeddingRoutes.includes(req.url);
   if (!embeddings && !routes.includes(req.url)) return fail(res, 404, 'Нет такого метода');

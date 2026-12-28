@@ -3,18 +3,14 @@ import { isTestPath, type CorpusSource } from '../../corpus/load';
 import { readingSource, sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
 import { extractJson } from '../../json';
-import {
-  INCOMPLETE_RESPONSE_WARNING,
-  IncompleteResponseError,
-  withIncompleteResponseWarning,
-  type ChatMessage,
-  type Llm,
-} from '../../llm';
+import { IncompleteResponseError, type ChatMessage, type Llm } from '../../llm';
 import { renderSourceExcerpt } from '../../research/excerpts';
 import { allocateByNeed, truncate } from '../../retrieve/budget';
 import { lexicalScores } from '../../retrieve/lexical';
 import type { CorpusMap } from '../../retrieve/map';
 import { sectionsSchema, type SectionsPlan } from '../../schemas/chat';
+import { CITATION_RULE, Citations, pageBlock, type CitationBlock } from '../citations';
+import { reviewDiagnosis } from '../diagnosis';
 import type { Emit } from '../events';
 import { renderLedger, sourceLedger, type SourceLedger } from '../ledger';
 import { account, materialPages, pinPage, takePage, type ChatState } from '../state';
@@ -22,9 +18,10 @@ import { contextMessages, promptQuestion } from './budget';
 import {
   GAP_CLOSE,
   GAP_OPEN,
-  missingGaps,
-  resolveGaps,
-  splitGaps,
+  nextRepair,
+  repairResult,
+  unshown,
+  SUPPLEMENT_SHORTENED,
   visibleLength,
   withSupplement,
 } from './repair';
@@ -91,7 +88,7 @@ const WRITE_SYSTEM = [
   '  «исходник недоступен» о том, чего ты просто не видишь в этом разделе;',
   '- связи между частями — главное. Если A влияет на B, скажи через что:',
   '  вызов, общая возможность, общий контракт;',
-  '- называй пути в обратных кавычках: читатель должен иметь возможность проверить;',
+  CITATION_RULE,
   '- в «УЖЕ НАПИСАНО» перечислены суть прежних разделов и их единицы: не повторяй',
   '  это и не называй отсутствующим то, что там уже разобрано; добавляй новое;',
   '- включай только важные пояснения; списки используй, когда они делают несколько',
@@ -124,7 +121,7 @@ const WRITE_SYSTEM = [
   'Блок читается с диска, и раздел переписывается с этими строками. Поэтому фразы',
   '«тело не приведено», «содержимое не показано», «этих тестов нет в материале»',
   'бесполезны: их место — этот блок. Путь бери только из перечня единиц, строки —',
-  'точным диапазоном. Если приведённого достаточно — блока нет.',
+  'точным диапазоном. До шести небольших участков за раз. Не повторяй уже полученные участки. Если приведённого достаточно — блока нет.',
 ].join('\n');
 
 const RELATED_PER_HIT = 2;
@@ -350,6 +347,8 @@ export function renderSectionMaterial(
   config: RagConfig,
   ledger?: SourceLedger,
   question = '',
+  citations = new Citations(),
+  proofs?: CitationBlock[],
 ): {
   text: string;
   truncated: string[];
@@ -400,6 +399,7 @@ export function renderSectionMaterial(
 
     return {
       path: page.path,
+      source,
       text: truncate(
         [
           summary,
@@ -430,7 +430,13 @@ export function renderSectionMaterial(
          */
         ledgerText,
         availability,
-        rendered.map((item) => `### \`${item.path}\`\n\n${item.text}`).join('\n\n---\n\n'),
+        rendered
+          .map((item, index) => {
+            const block = `### \`${item.path}\` ${citations.label(item.path)}\n\n${item.text}`;
+            if (item.text.trim()) proofs?.push(pageBlock(pages[index]!, block, item.source));
+            return block;
+          })
+          .join('\n\n---\n\n'),
       ]
         .filter(Boolean)
         .join('\n\n'),
@@ -562,11 +568,6 @@ async function streamSection(params: {
     params.emit({ type: 'delta', text: tail.slice(shown), section: params.index });
   }
 
-  if (answer.stop === 'length') {
-    const warning = `${answer.text.trimEnd() ? '\n\n' : ''}${INCOMPLETE_RESPONSE_WARNING}`;
-    params.emit({ type: 'delta', text: warning, section: params.index });
-  }
-
   return { text: answer.text, incomplete: answer.stop === 'length' };
 }
 
@@ -587,18 +588,26 @@ async function writeSectionText(params: {
   emit: Emit;
   index: number;
   present: string[];
+  citations: Citations;
   alive: () => boolean;
-}): Promise<{ text: string; incomplete: boolean }> {
+}) {
   let incomplete = false;
+  const reasons = new Set<string>();
   let text = '';
   let supplement = '';
+  let latest = '';
   let draft = '';
   const present = new Set(params.present);
+  const proofs: CitationBlock[] = [];
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     if (!params.alive()) break;
 
+    let shown = '';
     const messages = withSupplement(params.messages, supplement, draft, {
+      shown: (value) => {
+        shown = value;
+      },
       config: params.config,
       model: params.config.heavyModel,
       question: promptQuestion(params.state),
@@ -616,29 +625,32 @@ async function writeSectionText(params: {
         }));
       } else {
         text = await params.llm.complete({ model: params.config.heavyModel, messages });
+        params.citations.local(proofs, shown);
+        if (!shown.startsWith(latest)) {
+          reasons.add(SUPPLEMENT_SHORTENED);
+          unshown(params.citations, proofs, shown);
+        }
         incomplete = false;
       }
     } catch (error) {
       if (!(error instanceof IncompleteResponseError)) throw error;
-      if (!incomplete) {
-        params.emit({
-          type: 'delta',
-          text: `${text.trimEnd() ? '\n\n' : ''}${INCOMPLETE_RESPONSE_WARNING}`,
-          section: params.index,
-        });
-      }
+      unshown(params.citations, proofs, '');
       incomplete = true;
       break;
     }
 
-    const { body, gaps } = splitGaps(text);
-    text = body;
-
-    // Заявка бывает и прозой: «тело не приведено» рядом с путём. Такой путь
-    // тоже читается — иначе честная фраза раздела остаётся тупиком.
-    const wanted = missingGaps({ body, explicit: gaps, source: params.source, present });
-    const resolved = resolveGaps({ gaps: wanted, source: params.source });
-    if (resolved.paths.length === 0) break;
+    const repair = nextRepair({
+      text,
+      source: params.source,
+      present,
+      proofs,
+      reasons,
+      canRead: attempt + 1 < MAX_ATTEMPTS,
+      citations: params.citations,
+    });
+    text = repair.body;
+    const { resolved } = repair;
+    if (!resolved) break;
 
     for (const path of resolved.paths) {
       present.add(path);
@@ -653,15 +665,17 @@ async function writeSectionText(params: {
       note: `Дочитываю для раздела: ${resolved.paths.join(', ')}`,
     });
 
-    supplement = [resolved.text, supplement].filter(Boolean).join('\n\n');
-    draft = body;
+    latest = resolved.text;
+    supplement = [latest, supplement].filter(Boolean).join('\n\n');
+    draft = text;
   }
 
-  return { text, incomplete };
+  return { text, ...repairResult(params.citations, reasons, incomplete) };
 }
 
 export async function writeSections(params: {
   plan: SectionsPlan;
+  citations?: Citations;
   state: ChatState;
   source: CorpusSource;
   map: CorpusMap;
@@ -671,6 +685,7 @@ export async function writeSections(params: {
   alive: () => boolean;
 }): Promise<{ sources: string[]; sections: WrittenSection[]; incomplete: boolean }> {
   const written: WrittenSection[] = [];
+  const citations = params.citations ?? new Citations();
   const sources = new Set<string>();
   let incomplete = false;
   // Половина безопасного бюджета на раздел: остальное уходит в предыдущие
@@ -699,6 +714,7 @@ export async function writeSections(params: {
      * на «есть ли это в разборе вообще», и именно этого не знал раздел.
      */
     const ledger = sourceLedger(materialPages(params.state));
+    const proofs: CitationBlock[] = [];
     let truncated: string[] = [];
     const question = promptQuestion(params.state);
     const messages = contextMessages({
@@ -713,13 +729,17 @@ export async function writeSections(params: {
         {
           heading: 'МАТЕРИАЛ:',
           text: pages.map((page) => page.raw || page.text).join('\n'),
+          shown: (text) => citations.local(proofs, text),
           render: (limit) => {
+            proofs.length = 0;
             const material = renderSectionMaterial(
               pages,
               limit,
               params.config,
               ledger,
               `${question} ${section.question}`,
+              citations,
+              proofs,
             );
             truncated = material.truncated;
             return material.text;
@@ -740,6 +760,7 @@ export async function writeSections(params: {
 
     const answer = await writeSectionText({
       messages,
+      citations,
       source: params.source,
       state: params.state,
       llm: params.llm,
@@ -750,13 +771,11 @@ export async function writeSections(params: {
       alive: params.alive,
     });
 
-    const split = splitSummary(answer.text);
-    const sectionIncomplete = answer.incomplete;
-    const summary = sectionIncomplete
-      ? withIncompleteResponseWarning(split.summary)
-      : split.summary;
-    incomplete ||= sectionIncomplete;
-    const body = split.body || split.summary;
+    const checked = citations.check(answer.text);
+    const heading = citations.check(section.title);
+    const title = heading.text;
+    const body = checked.text;
+    const { summary } = splitSummary(body);
 
     // Суть уточняется по итоговому тексту: первая попытка могла не содержать
     // дочитанных строк, а карточка обязана показывать последнюю версию.
@@ -767,19 +786,31 @@ export async function writeSections(params: {
     params.emit({
       type: 'section-done',
       index,
-      title: section.title,
+      title,
       summary,
-      body: sectionIncomplete ? withIncompleteResponseWarning(body) : body,
+      body,
     });
-    params.emit({ type: 'section', index, title: section.title, phase: 'end' });
+    params.emit({ type: 'section', index, title, phase: 'end' });
+
+    const final = await reviewDiagnosis({
+      text: checked.text,
+      source: params.source,
+      question,
+      citations,
+      config: params.config,
+      llm: params.llm,
+      emit: params.emit,
+      account: (messages) => account(params.state, messages),
+    });
+    incomplete ||= answer.incomplete || checked.rejected || heading.rejected || final.rejected;
 
     for (const page of pages) sources.add(page.path);
     written.push({
       index,
-      title: section.title,
+      title,
       question: section.question,
-      summary: split.summary,
-      body: split.body || split.summary,
+      summary,
+      body,
       paths: pages.map((page) => page.path),
     });
   }

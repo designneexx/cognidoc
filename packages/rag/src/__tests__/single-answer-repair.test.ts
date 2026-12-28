@@ -1,13 +1,107 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '../chat/events';
+import { withChatMetrics } from '../chat/metrics';
 import { runChat } from '../chat/session';
 import { GAP_CLOSE, GAP_OPEN } from '../chat/stages/repair';
 import { writeSingle } from '../chat/stages/write';
 import { createState } from '../chat/state';
+import { verifiedAnswer } from '../chat/verifiedAnswer';
 import { loadRagConfig } from '../config';
 import type { CorpusPage } from '../corpus/types';
 import { INCOMPLETE_RESPONSE_WARNING, type CompleteParams, type Llm } from '../llm';
 import { buildCorpusMap } from '../retrieve/map';
+
+describe('незакрытые заявки после сверки исходников', () => {
+  it.each([
+    ['chat', 'unknown.ts:1', 0],
+    ['chat', 'handler.ts:999', 0],
+    ['chat', 'неразборчивая заявка', 0],
+    ['chat', 'handler.ts:1', 1],
+    ['reasoning', 'unknown.ts:1', 0],
+    ['reasoning', 'handler.ts:1', 1],
+  ] as const)('%s, заявка %s — не более %i дочитываний', async (mode, request, attempts) => {
+    const page: CorpusPage = {
+      path: 'handler.ts',
+      title: 'Лимит',
+      summary: 'Проверка лимита',
+      text: 'Лимит',
+      brief: 'Лимит',
+      raw: 'const limit = 3;',
+      rawState: 'ok',
+      nodes: [],
+      capabilities: [],
+      kind: 'page',
+    };
+    const draft = ['Известная часть ответа.', GAP_OPEN, request, GAP_CLOSE].join('\n');
+    const repair = vi.fn(() => draft);
+    const lines = vi.fn(() => [page.raw!]);
+    const llm: Llm = {
+      complete: async ({ messages }) => {
+        if (messages.at(-1)!.content.includes('ЧЕРНОВИК ОТВЕТА')) return repair();
+        if (messages[0]!.content.includes('методолог'))
+          return JSON.stringify({
+            thesis: 'Лимит',
+            sections: [{ title: 'Лимит', question: 'Какой?', queries: ['лимит'] }],
+          });
+        return JSON.stringify({ queries: ['лимит'] });
+      },
+      completeFull: vi.fn(),
+      stream: async (_, emit) => {
+        emit(draft);
+        return { text: draft, stop: 'stop' };
+      },
+    };
+    const events: ChatEvent[] = [];
+    const recheck = vi.fn(async () => false);
+    await withChatMetrics((metrics) =>
+      verifiedAnswer(
+        { recheck },
+        (_, emit) =>
+          runChat({
+            question: 'Какой лимит?',
+            source: { pages: [page], lines, slice: () => page.raw! },
+            map: buildCorpusMap([page]),
+            llm,
+            mode,
+            config: loadRagConfig(),
+            emit,
+            prepared: { paths: [page.path], calls: 0, chars: 0, rounds: 1 },
+          }),
+        (event) => events.push(event),
+        metrics,
+        new AbortController().signal,
+      ),
+    );
+    expect(recheck).toHaveBeenCalledOnce();
+    expect(repair).toHaveBeenCalledTimes(attempts);
+    if (request === 'handler.ts:1') expect(lines).toHaveBeenCalledTimes(attempts);
+    expect(events.at(-1)).toMatchObject({ type: 'done', partial: true, sources: [page.path] });
+    expect(events.some(({ type }) => type === 'answer-summary')).toBe(false);
+    const final = events.find(
+      (event) => event.type === 'answer-done' || event.type === 'section-done',
+    );
+    const text = final?.type === 'answer-done' ? final.text : final?.body;
+    expect(text).toContain('Известная часть ответа.');
+    expect(text).toBe('Известная часть ответа.');
+    const reasons = {
+      'unknown.ts:1': 'нет в текущей выборке',
+      'handler.ts:999': 'выходит за пределы доступного текста',
+      'неразборчивая заявка': 'Не удалось разобрать адрес',
+      'handler.ts:1': 'Модель повторно запросила уже прочитанные строки. Повтор остановлен.',
+    };
+    expect(text).not.toContain(reasons[request]);
+    expect(events.at(-1)).toMatchObject({
+      type: 'done',
+      verification: {
+        unresolved: expect.arrayContaining([expect.stringContaining(reasons[request])]),
+        refuted: [],
+      },
+    });
+    expect(text).not.toContain(INCOMPLETE_RESPONSE_WARNING);
+    expect(text).not.toContain(GAP_OPEN);
+    expect(text).not.toContain(request);
+  });
+});
 
 describe('исправленный одиночный ответ', () => {
   it.each(['Исходник handler.ts обрезан.', 'Недостаточно сведений о handler.ts.'])(
@@ -160,9 +254,12 @@ describe('исправленный одиночный ответ', () => {
 
     expect(result.incomplete).toBe(true);
     expect(result.text).toContain(draft);
-    expect(result.text).toContain(INCOMPLETE_RESPONSE_WARNING);
+    expect(result.text).toBe(draft);
     expect(result.truncated).not.toContain(INCOMPLETE_RESPONSE_WARNING);
-    expect(events).toContainEqual({ type: 'delta', text: `\n\n${INCOMPLETE_RESPONSE_WARNING}` });
+    expect(events).not.toContainEqual({
+      type: 'delta',
+      text: `\n\n${INCOMPLETE_RESPONSE_WARNING}`,
+    });
   });
 
   it('передаёт финальный текст после дочитывания, заменяющий предварительные delta', async () => {

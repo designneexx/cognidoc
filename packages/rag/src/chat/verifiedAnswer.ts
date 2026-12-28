@@ -1,6 +1,7 @@
 import type { SourceCheck } from '../research/freshness';
 import type { ChatEvent, Emit } from './events';
 import type { ChatMetrics } from './metrics';
+import { Verification } from './sufficiency';
 
 type Done = Extract<ChatEvent, { type: 'done' }>;
 export type CheckedMaterial<T> = {
@@ -9,7 +10,8 @@ export type CheckedMaterial<T> = {
   refresh?: () => Promise<T>;
 };
 
-/** Поток остаётся видимым. Итог и сводку подтверждаем только после сверки снимков. */
+/** До запуска Критика показываем уже собранный текст, включая дочитывания и
+ * раскрытые ссылки. Отменить этот снимок может только изменение исходников. */
 export async function verifiedAnswer<T extends CheckedMaterial<T>>(
   initial: T,
   write: (snapshot: T, send: Emit) => Promise<void>,
@@ -22,11 +24,29 @@ export async function verifiedAnswer<T extends CheckedMaterial<T>>(
   for (let pass = 0; pass < 2; pass++) {
     signal.throwIfAborted();
     let done: Done | undefined;
-    const final: ChatEvent[] = [];
+    let streamed = '';
+    let answer: Extract<ChatEvent, { type: 'answer-done' }> | undefined;
+    let summary: Extract<ChatEvent, { type: 'answer-summary' }> | undefined;
     await write(snapshot, (event) => {
       if (event.type === 'done') done = event;
-      else if (event.type === 'answer-done' || event.type === 'answer-summary') final.push(event);
-      else emit(event);
+      else if (event.type === 'answer-done') answer = event;
+      else if (event.type === 'answer-summary') summary = event;
+      else {
+        if (event.type === 'delta' && event.section === undefined) streamed += event.text;
+        // Если пользователь уже видит точный текст, подтверждаем его только
+        // после сверки файлов. Иначе публикуем результат дочитывания до проверки.
+        if (
+          answer &&
+          answer.text !== streamed &&
+          event.type === 'stage' &&
+          event.verification &&
+          event.stage === 'write'
+        ) {
+          emit(answer);
+          answer = undefined;
+        }
+        emit(event);
+      }
     });
     if (!done) return;
     chars += done.usage.chars;
@@ -56,9 +76,21 @@ export async function verifiedAnswer<T extends CheckedMaterial<T>>(
         text: 'Во время повторной проверки исходники изменились или стали недоступны. Не удалось подтвердить выводы. Повторите вопрос после завершения изменений.',
       });
     } else {
-      for (const event of final) emit(event);
+      if (answer) emit(answer);
+      if (summary) emit(summary);
     }
     const checks = snapshot.sourceChecks ?? [];
+    if (changed) {
+      const current = new Verification();
+      current.assessment = {
+        status: 'unknown',
+        reason: 'unstable_sources',
+        gaps: checks
+          .filter((s) => s.status === 'unavailable' || s.changedDuring)
+          .map((s) => (s.galaxyName ? s.galaxyName + ':' : '') + s.path),
+      };
+      done.verification = current.report();
+    }
     emit({
       ...done,
       ...(changed ? { partial: true, sources: [] } : {}),

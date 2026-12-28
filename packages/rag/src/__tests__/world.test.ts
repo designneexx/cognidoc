@@ -12,6 +12,7 @@ import { pagesOfHits } from '../index-store/retriever';
 import { createApp } from '../server';
 import type { Wiki } from '../wiki';
 import { chatEvidence, searchResults, type WorldResult } from '../world/search';
+import { sourceResponse } from '../world/sourceChecks';
 
 const servers: Server[] = [];
 const roots: string[] = [];
@@ -162,6 +163,58 @@ describe('Мировая вселенная через HTTP', () => {
     expect(chatEvidence(hits, 3).map((h) => h.text)).toEqual(['0', 'other', 'readme']);
     expect(chatEvidence(hits, 20)).toHaveLength(12);
   });
+  it('продолжает по строкам в нужной галактике и только с действующим билетом поиска', async () => {
+    const a = await member('bus');
+    const b = await member('rail');
+    for (const galaxy of [a, b]) {
+      const code = Array.from(
+        { length: 1200 },
+        (_, i) => '// ' + galaxy.entry.galaxyName + ' строка ' + (i + 1),
+      ).join('\n');
+      await writeFile(join(galaxy.root, path), code);
+      await writeFile(join(galaxy.root, 'outside.ts'), 'Скрытый текст');
+      galaxy.docs.content = JSON.stringify({
+        ...JSON.parse(galaxy.docs.content),
+        generation: {
+          mode: 'full',
+          fileFingerprints: { [path]: createHash('sha256').update(code).digest('hex') },
+        },
+      });
+    }
+    const prompts: string[] = [];
+    const url = await world([a.entry, b.entry], 3000, (prompt) => {
+      prompts.push(prompt);
+      return 'Уточнение готово';
+    });
+    const stream = await events(url + '/api/chat', {
+      question: 'Продолжай исследование bus',
+      scope: 'all',
+      continuationRead: [
+        { path: 'rail:index.ts', fromLine: 777, toLine: 778 },
+        { path: 'bus:outside.ts' },
+        { path: 'index.ts', fromLine: 19, toLine: 20 },
+        { path: 'rail:index.ts', fromLine: 1199 },
+      ],
+    });
+    expect(prompts[0]).toContain('777: // rail строка 777\n778: // rail строка 778');
+    expect(prompts[0]).not.toContain('rail строка 779');
+    expect(prompts[0]).toContain('1200: // rail строка 1200');
+    expect(prompts[0]).not.toContain('bus строка');
+    expect(prompts[0]).not.toContain('Скрытый текст');
+    expect(stream.at(-1)).toMatchObject({
+      partial: true,
+      verification: {
+        details: {
+          limits: [expect.stringContaining('2 из 4')],
+        },
+      },
+    });
+    expect(stream.find((event) => event.type === 'world').hits[0].galaxyName).toBe('rail');
+    expect(JSON.stringify(stream)).not.toContain('sourceTicket');
+    expect(a.search).toHaveBeenCalledOnce();
+    expect(b.search).toHaveBeenCalledOnce();
+    expect(stream.at(-1).usage.sourceChecks).toHaveLength(2);
+  });
   it('сверяет выбранные файлы, обновляет README и добирает новую инструкцию без второго поиска', async () => {
     const a = await member('docs');
     a.fragment.path = 'README.md';
@@ -180,7 +233,7 @@ describe('Мировая вселенная через HTTP', () => {
       question: 'Установка',
       scope: 'all',
     });
-    const answer = stream.at(-2).text;
+    const answer = stream.filter((e) => e.type === 'answer-done').at(-1).text;
     expect(answer).toContain('npm run pack:standalone');
     expect(answer).not.toContain('docs evidence');
     const usage = stream.at(-1).usage;
@@ -225,7 +278,7 @@ describe('Мировая вселенная через HTTP', () => {
         question: 'Что возвращает price?',
         scope: 'all',
       });
-      const text = stream.at(-2).text;
+      const text = stream.filter((e) => e.type === 'answer-done').at(-1).text;
       expect(text.includes('return 734')).toBe(structuralOnly);
       expect(text.includes('docs evidence')).toBe(!structuralOnly);
       expect(stream.at(-1).usage.sourceChecks[0]).toMatchObject({ path, status: 'current' });
@@ -266,8 +319,8 @@ describe('Мировая вселенная через HTTP', () => {
           sources: [],
           usage: { unstable: true },
         });
-        expect(stream.at(-2).text).not.toContain('draft');
-      } else expect(stream.at(-2).text).toBe('draft 2');
+        expect(stream.filter((e) => e.type === 'answer-done').at(-1).text).not.toContain('draft');
+      } else expect(stream.filter((e) => e.type === 'answer-done').at(-1).text).toBe('draft 2');
     },
   );
   it('не читает произвольный путь по билету поиска и проверяет поколение', async () => {
@@ -294,6 +347,143 @@ describe('Мировая вселенная через HTTP', () => {
     a.docs.generation = 'other';
     expect((await post(a.url + '/api/world/sources', { ...body, paths: [path] })).status).toBe(409);
   });
+
+  it('передаёт Критику только выбранные исходники и различает одинаковые пути двух галактик', async () => {
+    const a = await member('bus');
+    const b = await member('rail');
+    const line = (name: string) => 'export const route = "' + name + '";';
+    for (const service of [a, b]) {
+      const code = '// module\n\n' + line(service.entry.galaxyName);
+      await writeFile(join(service.root, path), code);
+      service.docs.content = JSON.stringify({
+        ...JSON.parse(service.docs.content),
+        generation: {
+          mode: 'full',
+          fileFingerprints: { [path]: createHash('sha256').update(code).digest('hex') },
+        },
+      });
+    }
+    const prompts: string[] = [];
+    const url = await world([a.entry, b.entry], 3000, (prompt) => {
+      prompts.push(prompt);
+      if (prompts.length === 1)
+        return 'В галактиках используются разные имена маршрута [E1] и [E2].';
+      const evidence = ['bus', 'rail'].map((name) => ({
+        source: new RegExp('(S\\d+) · ' + name + ':index.ts').exec(prompt)?.[1],
+        quote: line(name),
+      }));
+      return JSON.stringify({
+        verdicts: [
+          { id: 1, status: 'supported', reason: 'Строковые константы различаются.', evidence },
+        ],
+      });
+    });
+    const stream = await events(url + '/api/chat', {
+      question: 'Маршруты совпадают?',
+      scope: 'all',
+    });
+    expect(prompts).toHaveLength(2);
+    for (const name of ['bus', 'rail']) {
+      expect(prompts[0]).toContain(name + ' evidence');
+      expect(prompts[0]).not.toContain(line(name));
+      expect(prompts[1]).toContain(line(name));
+    }
+    expect(stream.at(-1).verification.confirmed).toMatchObject([
+      { path: 'bus:index.ts', fromLine: 3, additional: [{ path: 'rail:index.ts', fromLine: 3 }] },
+    ]);
+    expect(stream.at(-1).usage.calls).toBe(2);
+    expect(a.search).toHaveBeenCalledOnce();
+    expect(b.search).toHaveBeenCalledOnce();
+    expect(JSON.stringify(stream)).not.toContain('sourceTicket');
+  });
+
+  it('сбрасывает устаревшую оценку при изменении файла между ответом и запросом Критика', async () => {
+    const a = await member('train');
+    const old = 'export const value = 41;';
+    const fresh = 'export const value = 42;';
+    await writeFile(join(a.root, path), old);
+    a.docs.content = JSON.stringify({
+      ...JSON.parse(a.docs.content),
+      generation: {
+        mode: 'full',
+        fileFingerprints: { [path]: createHash('sha256').update(old).digest('hex') },
+      },
+    });
+    const prompts: string[] = [];
+    const url = await world([a.entry], 3000, async (prompt) => {
+      prompts.push(prompt);
+      if (prompts.length === 1) {
+        await writeFile(join(a.root, path), fresh);
+        return 'Значение константы равно 41 [E1].';
+      }
+      if (prompts.length === 2) return 'Значение константы равно 42 [E1].';
+      return JSON.stringify({
+        verdicts: [
+          { id: 1, status: 'supported', reason: 'В коде указано 42.', source: 'S1', quote: fresh },
+        ],
+      });
+    });
+    const stream = await events(url + '/api/chat', { question: 'Чему равно value?', scope: 'all' });
+    expect(prompts).toHaveLength(3);
+    expect(prompts[0]).not.toContain(old);
+    expect(prompts[1]).toContain(fresh);
+    expect(stream.filter((event) => event.type === 'answer-reset')).toHaveLength(1);
+    expect(stream.filter((e) => e.type === 'answer-done').at(-1).text).toContain('42');
+    expect(stream.at(-1).verification.confirmed).toMatchObject([
+      { path: 'train:index.ts', quote: fresh },
+    ]);
+    expect(stream.at(-1).usage.sourceChecks).toMatchObject([{ path, changedDuring: true }]);
+  });
+
+  it('для дочитывания требует прежний снимок, проверенный путь, область и действующий билет', async () => {
+    const a = await member('train');
+    const code = Array.from({ length: 1200 }, (_, i) => '// маркер ' + (i + 1)).join('\r\n');
+    const fingerprint = createHash('sha256').update(code).digest('hex');
+    await writeFile(join(a.root, path), code);
+    a.docs.content = JSON.stringify({
+      ...JSON.parse(a.docs.content),
+      generation: { mode: 'full', fileFingerprints: { [path]: fingerprint } },
+    });
+    const search = searchResults.parse(
+      await (
+        await post(a.url + '/api/world/search', {
+          universe,
+          galaxyName: 'train',
+          query: 'маркер',
+          chat: true,
+        })
+      ).json(),
+    );
+    const body = {
+      query: 'маркер',
+      ticket: search.sourceTicket,
+      target: search.target,
+      generation: search.generation,
+      paths: [path],
+    };
+    const check = (args: object) => post(a.url + '/api/world/sources', { ...body, ...args });
+    const excerpt = async (args: object) =>
+      sourceResponse.parse(await (await check(args)).json()).files[0]!.excerpt;
+    const review = { fingerprint, fromLine: 777, toLine: 778 };
+    expect((await check({ review })).status).toBe(409);
+    expect(await excerpt({})).toBeUndefined();
+    expect((await check({ review, paths: ['missing.ts'] })).status).toBe(409);
+    expect((await check({ review: { ...review, fingerprint: 'a'.repeat(64) } })).status).toBe(409);
+    expect((await check({ review, target: { ...search.target, galaxyName: 'rail' } })).status).toBe(
+      409,
+    );
+    expect((await check({ review, generation: 'old' })).status).toBe(409);
+    expect(await excerpt({ review })).toBe('777: // маркер 777\n778: // маркер 778');
+    const large = await excerpt({ review: { fingerprint } });
+    expect(large?.length).toBeLessThanOrEqual(6000);
+    for (const line of large!.split('\n')) expect(line).toMatch(/^(\d+): \/\/ маркер \1$/);
+    await writeFile(join(a.root, path), '// другая версия');
+    expect((await check({ review })).status).toBe(409);
+    await writeFile(join(a.root, path), code);
+    expect((await check({ review })).status).toBe(409);
+    expect((await check({ compare: { [path]: fingerprint } })).status).toBe(200);
+  });
+
   it('без явного провайдера отвечает выдержками и не запускает маршрутизатор из окружения', async () => {
     const forbidden = vi.fn();
     const fake = express();
@@ -344,8 +534,10 @@ describe('Мировая вселенная через HTTP', () => {
     expect(pagesOfHits([a.fragment, b.fragment], 10)).toHaveLength(2);
     const stream = await events(url + '/api/chat', { scope: 'all', question: 'rail' });
     expect(stream[0]).toMatchObject({ type: 'world', partial: false });
-    expect(stream.at(-2).text).toContain('[rail:index.ts:3]');
-    expect(stream.at(-2).text).toContain('bus evidence');
+    expect(stream.filter((e) => e.type === 'answer-done').at(-1).text).toContain(
+      '[rail:index.ts:3]',
+    );
+    expect(stream.filter((e) => e.type === 'answer-done').at(-1).text).toContain('bus evidence');
     expect(stream.at(-1).sources.sort()).toEqual(['bus:index.ts:3', 'rail:index.ts:3']);
   });
   it('запрашивает только выбранную галактику и получает его текущее поколение без общего кеша', async () => {
@@ -402,7 +594,13 @@ describe('Мировая вселенная через HTTP', () => {
     expect(stream[0].partial).toBe(true);
     expect(stream[0].failures).toHaveLength(3);
     expect(stream[0].failures[1].error).toMatch(/время ожидания/);
-    expect(stream.at(-2).text).toContain('Неполный поиск');
+    expect(stream.filter((e) => e.type === 'answer-done').at(-1).text).not.toContain(
+      'Неполный поиск',
+    );
+    expect(stream.at(-1).verification).toMatchObject({
+      reason: 'world_partial',
+      details: { limits: expect.arrayContaining([expect.stringContaining('галактики')]) },
+    });
     expect(stream.at(-1).sources).toEqual(['rail:index.ts:3']);
     expect(stream.at(-1)).toMatchObject({ partial: true, failures: stream[0].failures });
     expect(other.search).not.toHaveBeenCalled();

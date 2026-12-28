@@ -3,6 +3,7 @@ import { assertSameTarget, planTargetSchema, type PlanTarget } from '@cognidoc/a
 import type { WorldMember } from '@cognidoc/contracts';
 import type { Express, Response } from 'express';
 import { z } from 'zod';
+import { anomalyPaths } from '../anomalies/routes';
 import { openStream } from '../chat/routes';
 import type { DocIndex } from '../index-store';
 import { reason, type WorldClient } from './client';
@@ -19,7 +20,7 @@ export function bindWorldNodeRequests(
   target: PlanTarget | undefined,
   index: Pick<DocIndex, 'generation'>,
 ) {
-  app.post(paths, async (req, res, next) => {
+  app.all([...paths, ...anomalyPaths], async (req, res, next) => {
     const header = req.get('X-Cognidoc-Node');
     if (header === undefined) {
       if (req.query.galaxyName !== undefined || req.query.projectName !== undefined)

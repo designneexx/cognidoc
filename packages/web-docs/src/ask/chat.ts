@@ -1,5 +1,6 @@
 import type { ChatRole } from './api';
 import { readEvents } from './sse';
+import type { AnswerVerification, ContinuationRead } from './verification';
 
 export type ChatMode = 'chat' | 'reasoning' | 'full' | 'short';
 export type ResearchQuestions = {
@@ -143,7 +144,7 @@ export type ChatEvent =
   | ({ type: 'research-file' } & ResearchFile)
   | ({ type: 'research' } & ResearchFinding)
   | ({ type: 'research-questions' } & ResearchQuestions)
-  | { type: 'stage'; stage: ChatStage; note: string }
+  | { type: 'stage'; stage: ChatStage; note: string; verification?: boolean }
   | { type: 'queries'; queries: string[] }
   | { type: 'hits'; query: string; scanned: number; hits: Hit[] }
   | {
@@ -178,9 +179,15 @@ export type ChatEvent =
   | CallFlowEvent
   | { type: 'delta'; text: string; section?: number }
   | { type: 'answer-reset' }
-  /** Заменяет поток одиночного ответа исправленной сервером версией. */
+  /** Итог автора после дочитывания. Отчёт Критика приходит отдельно в done. */
   | { type: 'answer-done'; text: string }
-  | { type: 'done'; sources: string[]; truncated: string[]; usage: ChatUsage }
+  | {
+      type: 'done';
+      sources: string[];
+      truncated: string[];
+      usage: ChatUsage;
+      verification?: AnswerVerification;
+    }
   | { type: 'error'; message: string };
 
 export type AskRequestMessage = { role: ChatRole; content: string };
@@ -205,6 +212,7 @@ export async function runChat(
   mode: ChatMode = 'chat',
   parent?: RunCredentials,
   scope?: import('../world/api').Scope,
+  continuationRead?: ContinuationRead[],
 ): Promise<void> {
   let response: Response;
 
@@ -217,6 +225,7 @@ export async function runChat(
         history,
         mode,
         ...(scope ? { scope } : {}),
+        ...(continuationRead?.length && { continuationRead }),
         ...(parent ? { parentRunId: parent.runId, parentToken: parent.controlToken } : {}),
       }),
       ...(signal ? { signal } : {}),

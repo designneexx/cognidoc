@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { loadDocumentation, useDocumentation, type Documentation } from '../docs/doc';
 import { GraphBoundary } from './AnswerGraph3D';
 import { volumeLabel } from './graphVolume';
@@ -211,10 +212,18 @@ type ProjectScope = {
   onRefresh: () => void;
   file?: string;
 };
-export function ProjectExplorer({ doc, scope }: { doc: GraphDocument; scope?: ProjectScope }) {
+export function ProjectExplorer({
+  doc,
+  scope,
+  file = scope?.file,
+}: {
+  doc: GraphDocument;
+  scope?: ProjectScope;
+  file?: string;
+}) {
   const tree = useMemo(() => projectTree(doc), [doc]);
   const [currentId, setCurrentId] = useState<string>(() => {
-    if (scope?.file) return 'file:' + scope.file;
+    if (file) return 'file:' + file;
     // Один корневой пакет не требует промежуточного перехода.
     if (scope && tree.root.children.length === 1 && !tree.root.children[0]!.path)
       return tree.root.children[0]!.id;
@@ -356,6 +365,8 @@ export function ProjectExplorer({ doc, scope }: { doc: GraphDocument; scope?: Pr
 
 export function Visualization() {
   const doc = useDocumentation();
+  const [params] = useSearchParams();
+  const file = params.get('file') || undefined;
   const [loading, setLoading] = useState(!doc);
   function refresh() {
     setLoading(true);
@@ -365,7 +376,13 @@ export function Visualization() {
     if (!doc) void loadDocumentation().finally(() => setLoading(false));
   }, [doc]);
   if (hasGraph(doc)) {
-    return <ProjectExplorer key={doc.nodeGraph.projectId + ':' + doc.generatedAt} doc={doc} />;
+    return (
+      <ProjectExplorer
+        key={JSON.stringify([doc.nodeGraph.projectId, doc.generatedAt, file])}
+        doc={doc}
+        file={file}
+      />
+    );
   }
   return (
     <section className="visualization">

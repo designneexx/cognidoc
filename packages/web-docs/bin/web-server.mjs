@@ -59,6 +59,7 @@ export function createWebServer(port, api) {
     const route =
       path === '/' ||
       path === '/world/visualization' ||
+      path === '/anomalies' ||
       path === '/index.html' ||
       /^\/(?:ask|visualization|category|page|galaxy|project)(?:\/|$)/.test(path) ||
       (!path.startsWith('/assets/') && req.headers.accept?.includes('text/html'));

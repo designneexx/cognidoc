@@ -15,16 +15,21 @@ import {
   completePlans,
   localProposal,
   partialPlan,
+  reviewContext,
   stepText,
   strings,
   textOf,
 } from './chatPayload';
 import type { Binding, SharedTurn, World } from './chatSync';
+import { readVerification, type SuggestedRead } from './chatVerification';
 import { recordProgress, type PlanProgress } from './planProgress';
 import { ServerClient, type PlanLink } from './serverClient';
 export type { Proposal } from './chatPayload';
 
 export type Turn = { role: 'user' | 'assistant'; content: string };
+export type WikiRun = { runId: string; controlToken: string };
+export type Continuation = { parent?: WikiRun; read?: SuggestedRead[] };
+const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 export type Publication = {
   etag: string | null;
   mode: 'fast' | 'full';
@@ -161,6 +166,15 @@ export class RagClient {
     return record(config) && typeof config.chatScope === 'string' ? config.chatScope : undefined;
   }
 
+  async helped(run: WikiRun, signal: AbortSignal) {
+    const binding = await this.identify(signal);
+    if (binding.world) throw new Error('В этой вселенной оценка недоступна.');
+    await this.request('/api/chat/' + encodeURIComponent(run.runId) + '/feedback', signal, 'POST', {
+      token: run.controlToken,
+      rating: 'good',
+    });
+  }
+
   async verifyPlan(signal: AbortSignal, plan: PlanLink) {
     const binding = await this.identify(signal);
     assertSameTarget(plan.target, binding.target);
@@ -242,8 +256,9 @@ export class RagClient {
       targets?: PlanTarget[];
       chatMode?: 'chat' | 'short' | 'reasoning';
       shared?: SharedTurn;
+      continuation?: Continuation;
     },
-    update: (text: string, status: string) => void,
+    update: (text: string, status: string, immediate: boolean) => void,
     signal: AbortSignal,
   ) {
     const { mode, text, context, history } = input;
@@ -255,6 +270,7 @@ export class RagClient {
         throw new Error('Настройки RAG изменились. Обновите список чатов.');
     }
     const turn: SharedTurn = input.shared ?? { role: 'assistant', content: '' };
+    const parent = binding.world ? undefined : input.continuation?.parent;
     const scope = binding.world ? (input.world?.scope ?? 'all') : undefined;
     const targetGalaxy =
       input.world?.targetGalaxy ?? (scope && scope !== 'all' ? scope.galaxyName : undefined);
@@ -271,6 +287,9 @@ export class RagClient {
             question: text,
             mode: input.chatMode ?? 'chat',
             scope,
+            parentRunId: parent?.runId,
+            parentToken: parent?.controlToken,
+            continuationRead: input.continuation?.read,
             history: history
               .slice(-10)
               .map(({ role, content }) => ({ role, content: content.slice(0, 12000) })),
@@ -290,24 +309,57 @@ export class RagClient {
     let answer = '';
     let status = '';
     let summary = '';
+    let run: WikiRun | undefined;
+    const trace: string[] = [];
 
     const draftSteps: string[] = [];
     for await (const event of events(response)) {
       signal.throwIfAborted();
+      if (mode === 'wiki' && event.type === 'run' && !binding.world) {
+        const { runId, controlToken } = event;
+        if (
+          typeof runId === 'string' &&
+          uuid.test(runId) &&
+          typeof controlToken === 'string' &&
+          uuid.test(controlToken)
+        )
+          run = { runId, controlToken };
+        continue;
+      }
+      if (mode === 'wiki' && event.type === 'research-questions' && Array.isArray(event.items)) {
+        turn.questions = {
+          items: event.items.flatMap((item) =>
+            record(item) &&
+            typeof item.id === 'string' &&
+            typeof item.text === 'string' &&
+            (item.status === 'open' || item.status === 'resolved')
+              ? [{ id: item.id, text: item.text, status: item.status }]
+              : [],
+          ),
+          selectedIds: strings(event.selectedIds),
+          revision: typeof event.revision === 'number' ? event.revision : 0,
+          accepting: false,
+        };
+        continue;
+      }
       if (input.progress) recordProgress(input.progress, event);
       if (event.type === 'galaxy-plan' && binding.world) {
         partialPlan(turn, event, binding, this.origin);
         answer = textOf(turn);
       }
       const phase = advance(turn, event);
-      if (phase) status = phase;
-      else if (event.type === 'selection') status = 'Файлы отобраны. Читаю исходники…';
+      if (phase) {
+        status = phase;
+        if (mode === 'wiki' && event.verification !== true && trace.at(-1) !== phase)
+          trace.push(phase);
+      } else if (event.type === 'selection') status = 'Файлы отобраны. Читаю исходники…';
       else if (event.type === 'delta' && typeof event.text === 'string') answer += event.text;
       else if (mode === 'wiki' && event.type === 'answer-reset') {
         answer = '';
         summary = '';
         delete turn.summary;
         delete turn.sections;
+        delete turn.verification;
       } else if (event.type === 'answer-done') answer = String(event.text || '');
       else if (event.type === 'answer-summary') summary = String(event.summary || '');
       else if (event.type === 'step' || event.type === 'summary') {
@@ -326,13 +378,22 @@ export class RagClient {
           turn.summary = summary;
           turn.sources = strings(event.sources);
           turn.truncatedSources = strings(event.truncated);
+          turn.verification = readVerification(event.verification);
           if (turn.process && record(event.usage)) turn.process.usage = event.usage;
         }
         turn.streaming = false;
-        return { answer: textOf(turn), proposal: localProposal(turn, binding, this.origin) };
+        return {
+          answer: textOf(turn),
+          verification: turn.verification,
+          review: reviewContext(turn),
+          run,
+          trace,
+          questions: turn.questions,
+          proposal: localProposal(turn, binding, this.origin),
+        };
       } else if (event.type !== 'world' && event.type !== 'section-done') continue;
       turn.content = answer;
-      update(answer, status);
+      update(answer, status, event.type === 'answer-done');
     }
     throw new Error('Пустой поток событий RAG.');
   }

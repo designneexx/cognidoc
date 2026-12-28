@@ -1,12 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { loadProjectConfig } from '@cognidoc/config';
-import { config as loadEnv } from 'dotenv';
+import { loadProjectConfig, loadProjectEnv } from '@cognidoc/config';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProgram } from '../cli';
 
-vi.mock('@cognidoc/config', () => ({ loadProjectConfig: vi.fn() }));
-vi.mock('dotenv', () => ({ config: vi.fn() }));
+vi.mock('@cognidoc/config', () => ({ loadProjectConfig: vi.fn(), loadProjectEnv: vi.fn() }));
 
 function program() {
   const generate = vi.fn(async () => {});
@@ -37,13 +35,13 @@ describe('режим подготовки документации', () => {
     },
   );
 
-  it('читает .env из --dir до вычисления конфигурации выбранной галактики', async () => {
+  it('читает окружение из --dir до вычисления конфигурации выбранной галактики', async () => {
     const { command, generate } = program();
     const settings = { core: { llm: { complete: vi.fn() }, models: { fast: 'local' } } };
     vi.mocked(loadProjectConfig).mockResolvedValueOnce({ path: undefined, settings });
     await command.parseAsync(['generate', '--dir', '../other', '--mode', 'fast'], { from: 'user' });
-    expect(loadEnv).toHaveBeenCalledWith({ path: resolve('../other', '.env'), quiet: true });
-    expect(loadEnv).toHaveBeenCalledBefore(vi.mocked(loadProjectConfig));
+    expect(loadProjectEnv).toHaveBeenCalledWith(resolve('../other'));
+    expect(loadProjectEnv).toHaveBeenCalledBefore(vi.mocked(loadProjectConfig));
     expect(generate).toHaveBeenCalledWith(expect.objectContaining({ settings }));
   });
 

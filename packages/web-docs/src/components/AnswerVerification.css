@@ -1,0 +1,118 @@
+.verification {
+  margin: 16px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.verification > summary strong {
+  font-size: 1rem;
+}
+
+.verification__report {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.verification__empty,
+.verification__basis,
+.verification small {
+  color: var(--muted);
+}
+
+.verification small {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  font-size: 0.8rem;
+}
+
+.verification__confirmed {
+  color: var(--edge-incoming);
+}
+
+.verification__refuted {
+  color: var(--edge-outer);
+}
+
+.verification ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.verification li + li {
+  margin-top: 6px;
+}
+
+.verification summary {
+  color: var(--accent);
+  cursor: pointer;
+  width: fit-content;
+}
+
+.verification__sources {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.verification__sources summary {
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.verification__sources > div,
+.verification__quote + .verification__quote {
+  margin-top: 8px;
+}
+
+.verification__quote a {
+  color: var(--accent);
+}
+
+.verification__questions form {
+  margin-top: 10px;
+}
+
+.verification__questions label:not(.ask__question-note) {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.verification__questions button {
+  font: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+  padding: 7px 12px;
+  border-radius: 7px;
+}
+
+.verification__questions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.verification__questions button:hover:enabled {
+  border-color: var(--accent);
+}
+
+.verification pre {
+  font-size: 0.82rem;
+  padding: 10px;
+  margin: 4px 0 0;
+  background: var(--surface);
+  border-radius: 6px;
+  white-space: pre-wrap;
+}
+
+.verification pre code {
+  font-size: inherit;
+}

@@ -8,6 +8,7 @@ import { planContext, withPlanHistory } from '../ask/planConversation';
 import { applyPlanEvent, knownTargets } from '../ask/planStream';
 import { chatActions, registerChatDisposer, type ChatSession } from '../ask/sessions';
 import type { ChatTurn } from '../ask/turn';
+import type { ContinuationRead } from '../ask/verification';
 import type { World } from '../world/api';
 import { SearchScope } from '../world/WorldContext';
 
@@ -124,12 +125,14 @@ export function AskWiki({
     history: { role: 'user' | 'assistant'; content: string }[],
     controller: AbortController,
     parent?: RunCredentials,
+    continuationRead?: ContinuationRead[],
   ): Promise<void> {
     try {
       await streamChatAnswer({
         question,
         history,
         parent,
+        continuationRead,
         signal: controller.signal,
         mode: chatModeOf(mode === 'plan' ? 'ask' : mode),
         scope: world ? scope : undefined,
@@ -171,7 +174,12 @@ export function AskWiki({
     }
   }
 
-  async function send(question: string, parent?: RunCredentials): Promise<void> {
+  async function send(
+    question: string,
+    parent?: RunCredentials,
+    continuationRead?: ContinuationRead[],
+    keepDraft = false,
+  ): Promise<void> {
     if (pendingRef.current || remote) return;
     if (world && !chat.world) chatActions.setWorld(chat.id, { scope });
     pendingRef.current = true;
@@ -193,7 +201,7 @@ export function AskWiki({
           : {}),
       },
     ]);
-    setDraft('');
+    if (!keepDraft) setDraft('');
     const controller = new AbortController();
     abortRef.current = controller;
     setPending(true);
@@ -205,7 +213,7 @@ export function AskWiki({
       if (mode === 'plan') {
         await streamPlan(world ? question : withPlanHistory(question, messages), controller);
       } else {
-        await streamAnswer(question, history, controller, parent);
+        await streamAnswer(question, history, controller, parent, continuationRead);
       }
     } catch (error) {
       const text = error instanceof Error ? error.message : 'Неизвестная ошибка';
@@ -326,11 +334,17 @@ export function AskWiki({
           <Bubble
             key={`${mode}:${index}`}
             message={message}
-            showAnswerGraph={mode !== 'plan' && !world}
+            question={
+              messages[index - 1]?.role === 'user' ? messages[index - 1]?.content : undefined
+            }
             processOpen={openProcess === index}
             onToggleProcess={() => toggleProcess(index)}
             actionsDisabled={pending || remote}
-            onRefine={(question, parent) => void send(question, parent)}
+            onRefine={
+              mode === 'plan'
+                ? undefined
+                : (question, parent, read) => void send(question, parent, read, true)
+            }
             onFocusRefine={focusRefine}
           />
         ))}

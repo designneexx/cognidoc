@@ -1,11 +1,34 @@
 import { z } from 'zod';
 
+/** Подсказки продолжения могут прийти и из сохранённого чата без runId.
+ * Право чтения проверяется заново по текущему каталогу или билету галактики. */
+const line = z.number().int().positive().safe();
+const continuationRead = z
+  .array(
+    z
+      .object({
+        path: z
+          .string()
+          .min(1)
+          .max(400)
+          .regex(/^[^\p{Cc}]+$/u),
+        fromLine: line.optional(),
+        toLine: line.optional(),
+      })
+      .refine(
+        ({ fromLine = 1, toLine }) =>
+          toLine === undefined || (toLine >= fromLine && toLine - fromLine < 200),
+      ),
+  )
+  .max(6);
+
 /** Запрос от фронта. Валидируется на границе: тело приходит из сети. */
 export const askRequestSchema = z.object({
   question: z.string().min(1).max(120_000),
   mode: z.enum(['chat', 'reasoning', 'full', 'short']).default('chat'),
   parentRunId: z.string().uuid().optional(),
   parentToken: z.string().uuid().optional(),
+  continuationRead: continuationRead.optional(),
   history: z
     .array(
       z.object({

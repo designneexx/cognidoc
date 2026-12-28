@@ -35,6 +35,10 @@ async function main(): Promise<void> {
       );
     },
     generate: async (args) => {
+      if (!args.overrides.dryRun && process.env.COGNIDOC_REQUIRE_PUBLICATION === '1') {
+        const { resumeServices } = await import('./setup/managed');
+        await resumeServices(args.targetDir, process.env);
+      }
       if (args.overrides.verbose) progress(`Точка входа · ${process.argv[1]}`);
       progress('Загрузка ядра, Tree-sitter и RAG');
       const { generate } = await import('./generate');

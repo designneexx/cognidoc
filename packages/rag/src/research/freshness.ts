@@ -167,17 +167,38 @@ export async function verifySources(
   const sourceChecks = [...verified].map(([path, file]) => describe(path, file));
   // Нужны только отпечатки. Не удерживаем вторую копию исходников на всё время ответа.
   const expected = new Map([...verified].map(([path, file]) => [path, file?.fingerprint]));
+  let conflictingSnapshots = false;
   return {
     sourceChecks,
+    // Критик может выбрать новый файл после первой сверки. Сохраняем именно
+    // его отпечаток при чтении, включая скрытые зависимости готового разбора.
+    include(file: ResearchFile) {
+      targets.add(file.path);
+      for (const [path, hash] of [
+        [file.path, file.fingerprint] as const,
+        ...Object.entries(file.dependencies),
+      ]) {
+        if (expected.has(path)) {
+          if (expected.get(path) !== hash) {
+            conflictingSnapshots = true;
+            changed.add(path);
+          }
+          continue;
+        }
+        expected.set(path, hash);
+        sourceChecks.push(path === file.path ? describe(path, file) : { path, status: 'unknown' });
+      }
+    },
     async recheck(): Promise<boolean> {
-      let drift = false;
+      let drift = conflictingSnapshots;
       for (const [index, check] of sourceChecks.entries()) {
         const path = check.path;
         const file = await snapshot(path, targets.has(path) && !expected.get(path));
         // Перенос, касание или повторное сохранение идентичного содержимого
         // отражаем в датах, не заставляя модель переписывать верный ответ.
         if (file?.fingerprint === expected.get(path)) {
-          if (file && (file.changedDuring || datesChanged(check, file)))
+          if (file && !check.readAt) sourceChecks[index] = describe(path, file);
+          else if (file && (file.changedDuring || datesChanged(check, file)))
             sourceChecks[index] = { ...describe(path, file), changedDuring: true, reread: true };
           continue;
         }

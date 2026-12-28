@@ -1,21 +1,41 @@
+import type { Sufficiency } from '../chat/sufficiency';
 import type { ResearchRun } from '../index-store/research-store';
 import type { ResearchDecision } from '../schemas/research';
 import { createAssistedDiscovery } from './assisted';
 import { createFileResearch } from './cache';
 import { decide } from './decision';
 import { reportFileDescriptions } from './descriptions';
-import { listResearchDirectory } from './files';
+import { listResearchDirectory, researchPath } from './files';
 import { verifySources } from './freshness';
 import { inspectLines } from './inspect';
-import { readOne, reportFindings, sourceOf } from './material';
+import { readOne, reportFindings, researchPage, sourceOf } from './material';
 import { createNodeResearch } from './nodeGraph';
 import { createQuestionGuidance } from './questions';
+import { createReviewReader } from './review';
 import type { Edge, Exploration, ExploreOptions, ExploreRequest, Explored } from './types';
 
 export type { ExploreOptions, ExploreRequest, Explored } from './types';
 
 const MAX_ROUNDS = 12;
 const MAX_FILES = 60;
+const FOCUS_CHANGED = 'Новый фокус получен на границе лимита шагов и ещё не исследован.';
+
+/** Сбой открытия пути не доказывает, что файла нет в проекте. */
+function sourceGaps(state: Exploration): string[] {
+  const paths = new Set([...(state.unavailable ?? []), ...(state.readFailures?.keys() ?? [])]);
+  const gaps: string[] = [];
+  for (const path of paths) {
+    if (state.files.has(path)) continue; // Файл появился при повторной сверке.
+    if (path.length > 240 || !/^[\p{L}\p{N}_.@+ /()-]+$/u.test(path)) continue;
+    const kind = state.readFailures?.get(path);
+    if (kind === 'denied') gaps.push(`При чтении ${path} отказано в доступе.`);
+    else if (kind === 'missing') gaps.push(`При чтении ${path} не найден запрошенный путь.`);
+    else gaps.push(`Не удалось получить материал по пути ${path}.`);
+  }
+  for (const file of state.files.values())
+    if (file.limitation) gaps.push(`Разбор ${file.path} ограничен окном модели.`);
+  return gaps;
+}
 
 /** В каждом вопросе свой граф и материал; готовые документы и текущая работа разделяются. */
 export function createExplorer(
@@ -72,12 +92,57 @@ export function createExplorer(
         );
       }),
     );
+    const inherited = new Set(request.parent ? hints.slice(-MAX_FILES) : []);
     let inheritPending = !!request.parent;
     let latestDecisionRevision = -1;
+    let continuationLimit: string | undefined;
+    let reason: Sufficiency['reason'] = 'research_round_limit';
     for (let round = 1; round <= MAX_ROUNDS; round++) {
       await request.control.checkpoint();
       state.rounds = round;
       const revision = guidance.snapshot().revision;
+      if (round === 1 && request.continuationRead?.length) {
+        // Адреса сохраняются отдельно от вопроса, который мог пройти сжатие.
+        // Сначала показываем конкретные строки, до первого решения enough.
+        const targets = new Map(
+          request.continuationRead.map(({ path, fromLine = 1, toLine }) => {
+            const range = { path, fromLine, toLine: toLine ?? fromLine + 199 };
+            return [JSON.stringify(range), range];
+          }),
+        );
+        let received = 0;
+        for (const range of targets.values()) {
+          const { path } = range;
+          await request.control.checkpoint();
+          if (guidance.snapshot().revision !== revision) break;
+          if (
+            !state.known.has(path) &&
+            !inherited.has(path) &&
+            !Object.hasOwn(options.initial?.generation?.fileFingerprints ?? {}, path)
+          ) {
+            request.emit({
+              type: 'stage',
+              stage: 'search',
+              note: 'Путь из уточнения отсутствует в доступном каталоге. Продолжаю поиск.',
+            });
+            continue;
+          }
+          try {
+            if (researchPath(path) !== path) continue;
+          } catch {
+            continue;
+          }
+          await readOne(path, false, read, state, request);
+          if (state.files.has(path) && inspectLines(range, state, request)) received++;
+        }
+        if (received < targets.size)
+          continuationLimit =
+            'Из запрошенных при продолжении участков удалось прочитать ' +
+            received +
+            ' из ' +
+            targets.size +
+            '. Проверьте пути и номера строк в текущей версии проекта.';
+      }
       await discover();
       await request.control.checkpoint();
       if (guidance.snapshot().revision !== revision) continue;
@@ -97,12 +162,13 @@ export function createExplorer(
       // новый шаг планирования видит фактически прочитанный контекст уточнения.
       if (inheritPending) {
         inheritPending = false;
-        for (const path of hints.slice(-MAX_FILES)) {
+        for (const path of inherited) {
           await request.control.checkpoint();
           if (guidance.snapshot().revision !== initializedRevision) break;
           await readOne(path, false, read, state, request);
         }
-        state.newFiles = 0;
+        // Адресный добор новых файлов расходует лимит текущего исследования.
+        state.newFiles = [...state.files.keys()].filter((path) => !inherited.has(path)).length;
         continue;
       }
       const decisionRevision = guidance.resolve(
@@ -136,6 +202,7 @@ export function createExplorer(
         !decision.queries.length &&
         !decision.inspect.length;
       if ((!changed && !questionsAdded) || state.newFiles >= MAX_FILES) {
+        reason = state.newFiles >= MAX_FILES ? 'research_file_limit' : 'no_new_material';
         request.emit({
           type: 'stage',
           stage: 'gate',
@@ -144,37 +211,84 @@ export function createExplorer(
         break;
       }
     }
-    const staleFocus = latestDecisionRevision !== guidance.snapshot().revision;
+    const board = guidance.snapshot();
+    const staleFocus = latestDecisionRevision !== board.revision;
     if (staleFocus) {
+      reason = 'research_focus_changed';
       state.enough = false;
-      state.errors.push(
-        'Новый фокус получен на границе лимита шагов и ещё не исследован. Продолжите уточнением.',
-      );
       request.emit({
         type: 'stage',
         stage: 'gate',
-        note: 'Новый фокус сохранён, но для его исследования нужны дополнительные шаги. Продолжите уточнением',
+        note: FOCUS_CHANGED + ' Продолжите уточнением.',
       });
     }
     guidance.close();
+    // Без декомпозиции в доске лежит весь исходный запрос, иногда с историей.
+    // Не переносим его в отчёт. «resolved» не считается подтверждением тезиса.
+    const open = board.items
+      .filter((item) => item.status === 'open' && board.selectedIds.includes(item.id))
+      .map((item) => item.text)
+      .filter((text) => text !== request.question);
+    const review = createReviewReader(state, request, read, options, nodes?.neighbours, MAX_FILES);
     const prepare = async (refresh = false): Promise<Explored> => {
       await request.control.checkpoint();
-      const verification = await verifySources(state, options, request, read, MAX_FILES, startedAt);
+      const { include, ...verification } = await verifySources(
+        state,
+        options,
+        request,
+        read,
+        MAX_FILES,
+        startedAt,
+      );
+      const gaps = state.enough ? [] : sourceGaps(state);
       if (!state.files.size && !refresh)
-        throw new Error(`Не удалось получить исходники для ответа. ${state.errors.join('; ')}`);
+        throw new Error(
+          ['Не удалось получить исходники для ответа.', ...gaps.slice(0, 5)].join(' '),
+        );
       // Повторная подготовка не меняет lines/slice уже переданного снимка.
-      const source = sourceOf(new Map(state.files), state);
+      const files = new Map(state.files);
+      const paths = [...files.keys()];
+      const material = sourceOf(files, state);
+      const source = nodes?.answer(material) ?? material;
+      source.review = review((file) => {
+        include(file);
+        files.set(file.path, file);
+        paths.push(file.path);
+        source.pages.push(researchPage(file));
+      });
+      const changed = !!state.changedDuring?.size;
+      // enough завершает поиск. У отдельных пунктов при этом может не быть
+      // ответа, их сохраняем для проверки и следующего уточнения.
+      const sufficiency: Sufficiency | undefined = state.enough
+        ? open.length
+          ? { status: 'sufficient', reason: 'research_sufficient', gaps: open, questions: open }
+          : undefined
+        : {
+            status: changed || staleFocus ? 'unknown' : 'insufficient',
+            reason: changed ? 'research_sources_changed' : reason,
+            gaps: [...gaps, ...open],
+            ...(open.length && { questions: open }),
+          };
       return {
         ...verification,
+        ...(continuationLimit && { continuationLimit }),
         refresh: () => prepare(true),
-        source: nodes?.answer(source) ?? source,
-        paths: [...state.files.keys()],
+        source,
+        paths,
         rounds: state.rounds,
         calls: state.calls,
         chars: state.chars,
+        ...(sufficiency && { sufficiency }),
         ...(!state.enough
           ? {
-              limitation: `Исследование остановилось до подтверждения достаточности материала. Рассмотрены только: ${[...state.files.keys()].join(', ')}. ${state.errors.slice(-5).join('; ')}. Обозначь неизвестное, предложи продолжить исследование.`,
+              limitation: [
+                'Исследование остановилось до подтверждения достаточности материала.',
+                `Рассмотрены только: ${[...state.files.keys()].join(', ')}.`,
+                ...(staleFocus ? [FOCUS_CHANGED] : []),
+                ...(changed ? ['Часть исходников изменилась во время исследования.'] : []),
+                ...gaps.slice(0, 5),
+                'Обозначь неизвестное, предложи продолжить исследование.',
+              ].join(' '),
             }
           : {}),
       };

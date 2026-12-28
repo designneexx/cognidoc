@@ -10,7 +10,8 @@ import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath, URL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { config } from 'dotenv';
+import { loadProjectEnv } from '@cognidoc/config';
+import { resumeServices } from '../../packages/cli/src/setup/managed.ts';
 
 const win = process.platform === 'win32';
 const root = realpathSync(process.cwd());
@@ -113,12 +114,15 @@ async function main() {
     );
     return;
   }
-  config({ quiet: true });
+  loadProjectEnv(root);
+  if (process.env.COGNIDOC_REQUIRE_PUBLICATION === '1') await resumeServices(root, process.env);
   const api = Number(process.env.COGNIDOC_RAG_PORT);
   const web = Number(process.env.COGNIDOC_WEB_PORT || 0);
   const valid = (port) => Number.isInteger(port) && port > 0 && port <= 65535;
   if (!valid(api) || (web !== 0 && (!valid(web) || api === web))) {
-    throw Error('Укажите COGNIDOC_RAG_PORT и при необходимости отдельный COGNIDOC_WEB_PORT в .env');
+    throw Error(
+      'Укажите COGNIDOC_RAG_PORT и при необходимости отдельный COGNIDOC_WEB_PORT в .env.cognidoc или .env',
+    );
   }
   if (current && (current.api !== api || current.web !== web))
     throw Error('Порты изменились. Выполните cognidoc-serve --stop и повторите запуск.');

@@ -68,10 +68,14 @@ it('ключ в .env не включает внешнюю модель, окру
   );
 });
 
-it('загружает .env до фабрики .mts, берёт идентификатор из конфига и допускает lexical без ключа', async () => {
+it('загружает .env.cognidoc поверх .env до фабрики .mts и допускает lexical без ключа', async () => {
   await writeFile(
     join(root, '.env'),
-    'COGNIDOC_DATABASE_URL=postgres://localhost/fixture\nCOGNIDOC_PROJECT_ID=other\n',
+    'COGNIDOC_DATABASE_URL=postgres://localhost/other\nCOGNIDOC_PROJECT_ID=other\n',
+  );
+  await writeFile(
+    join(root, '.env.cognidoc'),
+    'COGNIDOC_DATABASE_URL=postgres://localhost/fixture\n',
   );
   await writeFile(
     join(root, 'cognidoc.config.mts'),

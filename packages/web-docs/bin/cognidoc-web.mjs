@@ -15,9 +15,12 @@ try {
   if (values.help) {
     console.log(usage);
   } else {
-    const port = Number(values.port);
+    const port = Number(values.port ?? process.env.COGNIDOC_WEB_PORT);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Укажите порт фронта');
-    const api = new URL(values.api);
+    const ragPort = Number(process.env.COGNIDOC_RAG_PORT);
+    if (values.api === undefined && (!Number.isInteger(ragPort) || ragPort < 1 || ragPort > 65535))
+      throw Error('Укажите --api или COGNIDOC_RAG_PORT');
+    const api = new URL(values.api ?? 'http://' + host + ':' + ragPort);
     if (
       api.protocol !== 'http:' ||
       ![host, 'localhost'].includes(api.hostname) ||

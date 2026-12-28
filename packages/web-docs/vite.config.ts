@@ -1,10 +1,11 @@
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { dirname, resolve } from 'pathe';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
+import { devPorts } from './dev/ports';
+import { ragProxy } from './dev/ragProxy';
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
-const rag = { target: process.env.VITE_RAG_URL || 'http://localhost:4455', changeOrigin: true };
 
 /**
  * Корень монорепозитория: представление лежит рядом с packages, а не внутри
@@ -12,14 +13,19 @@ const rag = { target: process.env.VITE_RAG_URL || 'http://localhost:4455', chang
  */
 const repoRoot = resolve(packageDir, '../..');
 
-export default defineConfig({
-  plugins: [react()],
-  server: {
-    port: 5001,
-    host: '127.0.0.1', // Принудительно используем IPv4
-    open: true,
-    fs: { allow: [repoRoot] },
-    // Прокси вместо CORS: для браузера фронт и сервис ответов — один origin.
-    proxy: { '/api': rag, '/build': rag },
-  },
+export default defineConfig(({ command, mode }) => {
+  if (command !== 'serve') return { plugins: [react()] };
+  const { web, target } = devPorts(
+    repoRoot,
+    loadEnv(mode, packageDir, 'VITE_RAG_URL').VITE_RAG_URL,
+  );
+  return {
+    plugins: [react(), ragProxy(target)],
+    server: {
+      port: web,
+      host: '127.0.0.1',
+      open: true,
+      fs: { allow: [repoRoot] },
+    },
+  };
 });

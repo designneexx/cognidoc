@@ -2,14 +2,16 @@ import { buildCallFlow } from '../calls/fromDocs';
 import { resolveCallRoots } from '../calls/roots';
 import type { RagConfig } from '../config';
 import { renderCatalog, renderInventory, type CorpusSource } from '../corpus/load';
-import { describeFailure, type ChatMessage, type Llm } from '../llm';
+import { describeFailure, IncompleteResponseError, type ChatMessage, type Llm } from '../llm';
 import type { CorpusMap } from '../retrieve/map';
+import { Citations } from './citations';
+import { diagnosticClaim } from './diagnosis';
 import type { ChatEvent, Emit } from './events';
 import { buildPipeline, wantsCallFlow, wantsPipeline } from './pipeline';
 import { writeAnswerSummary } from './stages/answerSummary';
-import { promptQuestion } from './stages/budget';
+import { historyMessages, promptQuestion } from './stages/budget';
 import { callFlowMessages } from './stages/callFlow';
-import { checkSufficiency } from './stages/gate';
+import { checkSufficiency, isCancellation } from './stages/gate';
 import { decompose } from './stages/plan';
 import { isNameCandidate, nameOfCandidate, readNames, readNamedSources } from './stages/read';
 import { addPaths, searchRound, type SemanticSearch } from './stages/search';
@@ -18,6 +20,7 @@ import { writeOverview } from './stages/summary';
 import { reduceQuestion } from './stages/understand';
 import { writeSingle } from './stages/write';
 import { createState, materialPages, type ChatState } from './state';
+import { limitationOf, type Sufficiency } from './sufficiency';
 
 /**
  * Разговор целиком: понять вопрос, найти, проверить, ответить.
@@ -34,6 +37,8 @@ import { createState, materialPages, type ChatState } from './state';
 
 export type ChatParams = {
   question: string;
+  /** Исходная реплика без истории и служебных инструкций. */
+  topic?: string;
   history?: ChatMessage[];
   mode?: 'chat' | 'reasoning' | 'full' | 'short';
   source: CorpusSource;
@@ -46,17 +51,16 @@ export type ChatParams = {
   /** Проверка отмены: клиент мог закрыть соединение, и звонки модели не нужны. */
   isAlive?: () => boolean;
   /** Материал уже исследован итеративно, с проверкой исходников и сохранением документов. */
-  prepared?: { paths: string[]; rounds: number; calls: number; chars: number; limitation?: string };
+  prepared?: {
+    paths: string[];
+    rounds: number;
+    calls: number;
+    chars: number;
+    limitation?: string;
+    continuationLimit?: string;
+    sufficiency?: Sufficiency;
+  };
 };
-
-/** Сколько прошлых реплик брать: диалог помогает, история целиком — только дорожает. */
-function historyMessages(history: ChatMessage[] | undefined, turns: number): ChatMessage[] {
-  return (history ?? []).filter((message) => message.content.trim().length > 0).slice(-turns);
-}
-
-function isCancellation(error: unknown): boolean {
-  return error instanceof Error && ['AbortError', 'APIUserAbortError'].includes(error.name);
-}
 
 /**
  * Круги поиска.
@@ -78,7 +82,9 @@ async function gather(params: {
   emit: Emit;
   alive: () => boolean;
   semantic?: SemanticSearch;
-}): Promise<void> {
+}): Promise<Sufficiency | undefined> {
+  let previous: string | undefined;
+  const gaps = new Set<string>();
   for (let round = 1; round <= params.config.maxRounds; round++) {
     if (!params.alive()) return;
 
@@ -93,26 +99,43 @@ async function gather(params: {
       ...(params.semantic ? { semantic: params.semantic } : {}),
     });
 
-    // Проверка достаточности — это вызов модели, и он последний по счёту:
-    // на последнем круге её результат уже не на что потратить.
-    if (round === params.config.maxRounds) return;
+    // На последнем круге нет бюджета следующего шага. Повторять Gate по тому же
+    // набору кратких описаний тоже бессмысленно, даже если изменились веса.
+    if (!params.alive()) return;
+    const signature = JSON.stringify(
+      materialPages(params.state)
+        .slice(0, params.config.gateBriefs)
+        .map((page) => page.path)
+        .sort(),
+    );
+    if (signature === previous)
+      return { status: 'insufficient', reason: 'no_new_material', gaps: [...gaps] };
+    if (round === params.config.maxRounds) break;
+    previous = signature;
 
-    const gate = await checkSufficiency({
-      state: params.state,
-      source: params.source,
-      inventory: params.inventory,
-      llm: params.llm,
-      config: params.config,
-      round,
-      emit: params.emit,
-    });
+    let gate: Awaited<ReturnType<typeof checkSufficiency>>;
+    try {
+      gate = await checkSufficiency({
+        state: params.state,
+        source: params.source,
+        inventory: params.inventory,
+        llm: params.llm,
+        config: params.config,
+        round,
+        emit: params.emit,
+      });
+    } catch (error) {
+      if (!(error instanceof IncompleteResponseError)) throw error;
+      return { status: 'unknown', reason: 'gate_truncated', gaps: [...gaps] };
+    }
 
-    if (gate.enough || !params.alive()) return;
+    if (!params.alive()) return;
+    if (gate.status === 'sufficient') return { status: gate.status, reason: gate.reason, gaps: [] };
+    for (const gap of gate.gaps) gaps.add(gap);
+    if (!gate.missing.length) return { status: gate.status, reason: gate.reason, gaps: [...gaps] };
 
     const candidates = gate.missing.flatMap((item) => item.candidates);
-    const queries = gate.missing.flatMap((item) => item.queries);
-
-    if (candidates.length === 0 && queries.length === 0) return;
+    const queries = [...new Set(gate.missing.flatMap((item) => item.queries))];
 
     collectMissing({
       candidates,
@@ -126,6 +149,7 @@ async function gather(params: {
       queries,
     };
   }
+  return { status: 'unknown', reason: 'round_limit', gaps: [...gaps] };
 }
 
 /**
@@ -142,9 +166,11 @@ function collectMissing(params: {
   state: ChatState;
   emit: Emit;
 }): void {
-  const paths = params.candidates.filter((value) => !isNameCandidate(value));
+  // При совпадении с индексом «index.ts» — реальный путь, а не метод класса.
+  const known = new Set(params.source.pages.map((page) => page.path));
+  const paths = params.candidates.filter((value) => known.has(value));
   const names = params.candidates
-    .filter((value) => isNameCandidate(value))
+    .filter((value) => !known.has(value) && isNameCandidate(value))
     .flatMap((value) => nameOfCandidate(value) ?? []);
 
   addPaths({ paths, source: params.source, state: params.state, emit: params.emit });
@@ -161,6 +187,7 @@ function collectMissing(params: {
 }
 
 export async function runChat(params: ChatParams): Promise<void> {
+  const topic = params.topic ?? params.question;
   if (params.prepared?.limitation)
     params = {
       ...params,
@@ -171,9 +198,37 @@ export async function runChat(params: ChatParams): Promise<void> {
   // Исследователь уже сообщил о чтении каждого пути. Повторная передача
   // сохранённого материала ответчику и авторам разделов не читает файл заново.
   const prepared = new Set(params.prepared?.paths);
+  const citations = new Citations();
+  if (params.prepared?.continuationLimit) citations.gap(params.prepared.continuationLimit);
+  let summaryRejected = false;
+  const published: string[] = [];
   const send = (event: ChatEvent): void => {
     if (event.type === 'reading' && prepared.has(event.path)) return;
-    if (alive()) params.emit(event);
+    if (!alive()) return;
+    if (event.type === 'answer-done') published.push(event.text);
+    if (event.type === 'section-done') published.push(event.body);
+    if (event.type === 'done') {
+      const verification = citations.report(published.join('\n'), topic);
+      const sources = [...new Set([...event.sources, ...citations.extraPaths])];
+      params.emit({
+        ...event,
+        ...(params.prepared?.continuationLimit && { partial: true }),
+        sources,
+        usage: { ...event.usage, pages: event.usage.pages + sources.length - event.sources.length },
+        ...(verification && { verification }),
+      });
+    } else if (event.type === 'answer-summary') {
+      const checked = citations.check(event.summary);
+      if (diagnosticClaim(checked.text) && !published.some((text) => text.includes(checked.text))) {
+        summaryRejected = true;
+        citations.gap(
+          'Сводка содержала новый вывод о дефекте, который не проходил проверку в ответе. Сводка скрыта.',
+        );
+        return;
+      }
+      summaryRejected = checked.rejected;
+      if (!summaryRejected) params.emit({ ...event, summary: checked.text });
+    } else params.emit(event);
   };
 
   const newState = (ask: string, normalised: boolean): ChatState =>
@@ -236,8 +291,13 @@ export async function runChat(params: ChatParams): Promise<void> {
         state: questionState,
         emit: send,
       });
-    } else
-      await gather({
+      citations.verification.assessment =
+        params.prepared.sufficiency ??
+        (params.prepared.limitation
+          ? { status: 'unknown', reason: 'research_incomplete', gaps: [] }
+          : { status: 'sufficient', reason: 'research_sufficient', gaps: [] });
+    } else {
+      citations.verification.assessment = await gather({
         state: questionState,
         source: params.source,
         map: params.map,
@@ -248,8 +308,20 @@ export async function runChat(params: ChatParams): Promise<void> {
         alive,
         ...(params.semantic ? { semantic: params.semantic } : {}),
       });
+      const assessment = citations.verification.assessment;
+      if (assessment) assessment.questions = assessment.gaps;
+    }
 
-    if (!alive()) return;
+    if (!alive() || !citations.verification.assessment) return;
+    const limited = citations.verification.limited;
+    if (limited) {
+      send({
+        type: 'stage',
+        stage: 'gate',
+        note: limitationOf(citations.verification.assessment),
+        verification: true,
+      });
+    }
 
     /**
      * Добор по именам из вопроса — после поиска и до выбора формы ответа.
@@ -354,6 +426,7 @@ export async function runChat(params: ChatParams): Promise<void> {
 
     if (!reasoning) {
       const result = await writeSingle({
+        citations,
         state: questionState,
         pages,
         source: params.source,
@@ -366,9 +439,8 @@ export async function runChat(params: ChatParams): Promise<void> {
         emit: send,
       });
 
-      send({ type: 'answer-done', text: result.text });
       if (!alive()) return;
-      if (!result.incomplete) {
+      if (!result.incomplete && !limited) {
         try {
           await writeAnswerSummary({
             question: questionState.ask,
@@ -388,7 +460,7 @@ export async function runChat(params: ChatParams): Promise<void> {
         type: 'done',
         sources: pages.map((page) => page.path),
         truncated: result.truncated,
-        ...(result.incomplete ? { partial: true } : {}),
+        ...(limited || result.incomplete || summaryRejected ? { partial: true } : {}),
         usage: usageOf(questionState, pages.length),
       });
 
@@ -412,6 +484,7 @@ export async function runChat(params: ChatParams): Promise<void> {
 
     const written = await writeSections({
       plan,
+      citations,
       state: questionState,
       source: params.source,
       map: params.map,
@@ -431,11 +504,13 @@ export async function runChat(params: ChatParams): Promise<void> {
      * разделов, как только приходит. Если сводка не получилась, ответ всё
      * равно полный — разделы уже написаны и отданы.
      */
-    if (written.incomplete) {
+    if (limited || written.incomplete) {
       send({
         type: 'stage',
         stage: 'write',
-        note: 'Сводку пропускаю: один или несколько разделов оборвались на лимите токенов',
+        note: limited
+          ? 'Сводку пропускаю до подтверждения достаточности источников.'
+          : 'Сводку пропускаю, поскольку один или несколько разделов неполны.',
       });
     } else {
       try {
@@ -461,7 +536,7 @@ export async function runChat(params: ChatParams): Promise<void> {
       type: 'done',
       sources: written.sources,
       truncated: [],
-      ...(written.incomplete ? { partial: true } : {}),
+      ...(limited || written.incomplete || summaryRejected ? { partial: true } : {}),
       usage: usageOf(questionState, pages.length),
     });
   } catch (error) {

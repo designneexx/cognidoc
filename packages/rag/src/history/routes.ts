@@ -3,6 +3,12 @@ import type { RagSettings, WorldMember } from '@cognidoc/contracts';
 import type { Express, Request, Response } from 'express';
 import pg from 'pg';
 import { z } from 'zod';
+import {
+  anomalyHistory,
+  anomalySnapshot,
+  retainedTurns,
+  type AnomalyHistory,
+} from '../anomalies/history';
 import { log } from '../logger';
 import { historyScope, historyStore, type HistoryStore } from './store';
 
@@ -84,6 +90,7 @@ export function registerChats(
 }
 
 export const sharedHistory = '/api/world/member/chats';
+const sharedAnomalies = sharedHistory + '/anomalies/turns';
 const header = 'X-Cognidoc-History';
 function binding(universe: string, galaxyName: string) {
   return historyScope('world-history', universe, galaxyName);
@@ -99,15 +106,66 @@ export function registerSharedHistory(app: Express, pool: pg.Pool, target: PlanT
     res.set(header, key);
     next();
   });
-  registerChats(
-    app,
-    (req) =>
-      historyStore(
-        pool,
-        historyScope(key, target.rootId, target.projectId, req.get('X-Cognidoc-Chat-Scope')!),
-      ),
-    sharedHistory,
-  );
+  const scope = (req: Request) =>
+    historyScope(key, target.rootId, target.projectId, req.get('X-Cognidoc-Chat-Scope')!);
+  registerChats(app, (req) => historyStore(pool, scope(req)), sharedHistory);
+  // Два сегмента после /chats не пересекаются с маршрутом обычного чата /:id.
+  app.all(sharedAnomalies, async (req, res) => {
+    const name = z.string().min(1).optional().safeParse(req.query.galaxyName);
+    if (!name.success || !['GET', 'PUT'].includes(req.method)) return void res.sendStatus(400);
+    const history = anomalyHistory(pool, scope(req));
+    res.set('Cache-Control', 'no-store');
+    try {
+      if (req.method === 'GET') return void res.json(await history.load(name.data));
+      const parsed = anomalySnapshot.safeParse(req.body);
+      if (!parsed.success) return void res.sendStatus(400);
+      const result = await history.save(name.data, parsed.data.revision, parsed.data.turns);
+      if (!result) return void res.sendStatus(409);
+      res.json(result);
+    } catch {
+      unavailable(res);
+    }
+  });
+}
+
+function sharedAnomalyHistory(owner: WorldMember, key: string, scope: string): AnomalyHistory {
+  async function request(galaxyName?: string, body?: z.infer<typeof anomalySnapshot>) {
+    const url = new URL(sharedAnomalies, owner.url);
+    if (galaxyName !== undefined) url.searchParams.set('galaxyName', galaxyName);
+    const response = await fetch(url, {
+      method: body ? 'PUT' : 'GET',
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        'Content-Type': 'application/json',
+        [header]: key,
+        'X-Cognidoc-Chat-Scope': scope,
+      },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    if (
+      response.headers.get(header) !== key ||
+      (response.status !== 200 && !(body && response.status === 409))
+    ) {
+      await response.body?.cancel();
+      throw new Error('История аномалий вселенной недоступна');
+    }
+    return response;
+  }
+  return {
+    async load(galaxyName) {
+      const response = await request(galaxyName);
+      return anomalySnapshot.parse(await response.json());
+    },
+    async save(galaxyName, revision, turns) {
+      const response = await request(galaxyName, { revision, turns: retainedTurns(turns) });
+      if (response.status === 409) {
+        await response.body?.cancel();
+        return undefined;
+      }
+      return anomalySnapshot.parse(await response.json());
+    },
+  };
 }
 
 export function registerWorldHistory(
@@ -116,7 +174,7 @@ export function registerWorldHistory(
   universe: string,
   galaxies: WorldMember[],
   rootId: string,
-) {
+): AnomalyHistory {
   const url = settings.database?.url ?? process.env['COGNIDOC_DATABASE_URL']?.trim();
   const namespace = historyScope(
     'world',
@@ -134,7 +192,7 @@ export function registerWorldHistory(
     });
     pool.on('error', () => log.error('Потеряно соединение с базой истории вселенной'));
     registerChats(app, historyStore(pool, namespace));
-    return;
+    return anomalyHistory(pool, namespace);
   }
   // Никакого переключения на соседнюю базу при сбое — это разделило бы историю.
   const owner = [...galaxies].sort((a, b) =>
@@ -174,4 +232,5 @@ export function registerWorldHistory(
       unavailable(res);
     }
   });
+  return sharedAnomalyHistory(owner, key, namespace);
 }

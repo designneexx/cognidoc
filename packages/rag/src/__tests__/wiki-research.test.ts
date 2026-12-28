@@ -113,12 +113,61 @@ describe('Wiki adaptive integration', () => {
       'ПРЕДЫДУЩИЙ ОТВЕТ (контекст уточнения, не проверенные факты):\nответ',
     );
   });
+  it.each(['refuted', 'claims', 'citations'])(
+    'не подмешивает спорный ответ из родителя и копии в истории (%s)',
+    async (issue) => {
+      const { wiki } = await fixture();
+      const parent = run('child', 'Как устроен запуск?');
+      parent.answer = 'Недостоверный ответ с ошибочными адресами';
+      parent.trace = [
+        {
+          type: 'done',
+          verification: {
+            confirmed: [{ claim: 'Точка входа определена' }],
+            refuted: issue === 'refuted' ? [{ claim: 'Неверный тезис' }] : [],
+            details: issue === 'refuted' ? {} : { [issue]: ['Спорный тезис'] },
+          },
+        },
+      ];
+      const continuationRead = [{ path: 'a.ts', fromLine: 17, toLine: 20 }];
+      await wiki.chat('Проверь ещё раз', vi.fn(), {
+        parent,
+        history: [{ role: 'assistant', content: 'Недостоверный ответ' }],
+        continuationRead,
+      });
+      const request = mocks.explore.mock.calls[0]![0];
+      expect(request.continuationRead).toEqual(continuationRead);
+      expect(request.question).toContain('Точка входа определена');
+      expect(request.question).not.toContain('Недостоверный ответ');
+      const answer = mocks.answer.mock.calls[0]![0];
+      expect(answer.topic).toBe('Проверь ещё раз');
+      expect(answer.question).toContain('Точка входа определена');
+      expect(answer.question).not.toContain('Недостоверный ответ');
+      expect(answer.history).toBeUndefined();
+      expect(parent.answer).toContain('Недостоверный ответ');
+    },
+  );
   it('keeps conversational references available to the file selector', async () => {
     const { wiki } = await fixture();
     await wiki.chat('А кто это вызывает?', vi.fn(), {
       history: [{ role: 'user', content: 'Как работает runChat?' }],
     });
     expect(mocks.explore.mock.calls[0]?.[0].question).toContain('runChat');
+  });
+  it('RAG_HISTORY_TURNS=0 исключает историю из задания исследователя и ответчика', async () => {
+    vi.stubEnv('RAG_HISTORY_TURNS', '0');
+    try {
+      const { wiki } = await fixture();
+      const question = 'Где выполняется проверка?';
+      await wiki.chat(question, vi.fn(), {
+        history: [{ role: 'user', content: 'НЕ ВКЛЮЧАТЬ' }],
+      });
+      expect(mocks.explore.mock.calls[0]?.[0].question).toBe(question);
+      expect(mocks.answer.mock.calls[0]?.[0].question).toBe(question);
+      expect(mocks.answer.mock.calls[0]?.[0].history).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
   it('does not start any preparation or answer after cancellation', async () => {
     const { wiki } = await fixture();

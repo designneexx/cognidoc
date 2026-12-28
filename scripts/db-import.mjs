@@ -14,31 +14,13 @@
  * нет имени и нельзя решить, нужна ли переиндексация.
  */
 
+import console from 'node:console';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import process from 'node:process';
+import { fileURLToPath, pathToFileURL, URL } from 'node:url';
 
 const ROOT = join(fileURLToPath(new URL('..', import.meta.url)));
-
-/** `.env` читается вручную: у скрипта нет сборки, а `dotenv` не обязателен. */
-function loadEnv(dir) {
-  let text = '';
-
-  try {
-    text = readFileSync(join(dir, '.env'), 'utf8');
-  } catch {
-    return;
-  }
-
-  for (const row of text.split('\n')) {
-    const at = row.indexOf('=');
-    if (at <= 0 || row.trimStart().startsWith('#')) continue;
-
-    const key = row.slice(0, at).trim();
-    // Уже заданное в окружении не перетирается: переменная процесса главнее файла.
-    if (process.env[key] === undefined) process.env[key] = row.slice(at + 1).trim();
-  }
-}
 
 function parseArgs(argv) {
   const args = { file: undefined, dir: ROOT, force: false };
@@ -88,10 +70,9 @@ async function main() {
     return;
   }
 
-  loadEnv(args.dir);
-
+  const { loadProjectEnv, loadProjectConfig } = await import('@cognidoc/config');
+  loadProjectEnv(args.dir);
   const rag = await loadRag();
-  const { loadProjectConfig } = await import('@cognidoc/config');
   const { settings } = await loadProjectConfig({ start: args.dir });
   if (settings.world) throw new Error('Импорт запускается в папке галактики.');
   const config = rag.loadIndexStoreConfig(args.dir, process.env, settings.rag);
@@ -99,7 +80,7 @@ async function main() {
   if (!config) {
     throw new Error(
       'COGNIDOC_DATABASE_URL не задан. Поднимите базу: npm run db:up, ' +
-        'или добавьте адрес в .env вручную.',
+        'или добавьте адрес в .env.cognidoc либо .env вручную.',
     );
   }
 

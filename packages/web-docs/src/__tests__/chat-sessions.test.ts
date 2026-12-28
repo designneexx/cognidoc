@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createChatTransport, type ChatItem, type ChatTransport } from '../ask/chatSync';
 import { createChatStore } from '../ask/sessions';
 import { legacyChats, readChat, sharedChat } from '../ask/sessionStorage';
@@ -63,6 +63,154 @@ function fixture() {
     },
   };
 }
+
+describe('повторное подключение к истории', () => {
+  let controller: AbortController;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    controller = new AbortController();
+  });
+  afterEach(() => {
+    controller.abort();
+    vi.useRealTimers();
+  });
+
+  it('увеличивает паузы при недоступном API до 30 секунд и возвращается к 1800 мс с прежним курсором', async () => {
+    const { store, transport } = fixture();
+    const load = vi.spyOn(transport, 'load').mockResolvedValueOnce({ cursor: 3770, items: [] });
+    for (let i = 0; i < 6; i++) load.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    await store.startPolling(controller.signal);
+    for (const ms of [1800, 3600, 7200, 14400, 28800, 30000, 30000, 1800]) {
+      const count = load.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(ms - 1);
+      expect(load).toHaveBeenCalledTimes(count);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(load).toHaveBeenCalledTimes(count + 1);
+      expect(load).toHaveBeenLastCalledWith(3770, controller.signal);
+    }
+    expect(store.getSnapshot().error).toBeUndefined();
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(load).toHaveBeenCalledTimes(9);
+  });
+
+  it('не шлёт сохранения при каждом вводе и переносит только свежий черновик после проверки связи', async () => {
+    const { options, transport, entries } = fixture();
+    const store = createChatStore({ ...options, debounceMs: 500 });
+    const load = vi
+      .spyOn(transport, 'load')
+      .mockRejectedValueOnce(Error())
+      .mockRejectedValueOnce(Error());
+    const save = vi.spyOn(transport, 'save');
+    await store.startPolling(controller.signal);
+    const id = store.getSnapshot().activeId;
+    for (let i = 0; i < 10; i++) {
+      store.actions.setDraft(id, 'Изменение ' + i);
+      await vi.advanceTimersByTimeAsync(510);
+    }
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(save).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5700);
+    expect(save).toHaveBeenCalledOnce();
+    expect(entries.get(id)?.chat?.draft).toBe('Изменение 9');
+    expect(store.getSnapshot().error).toBeUndefined();
+  });
+
+  it('не повторяет неудачные PUT на каждом фрагменте ответа даже при доступном GET', async () => {
+    const { options, transport, entries } = fixture();
+    const store = createChatStore({ ...options, debounceMs: 500 });
+    const save = vi
+      .spyOn(transport, 'save')
+      .mockRejectedValueOnce(Error())
+      .mockRejectedValueOnce(Error());
+    await store.startPolling(controller.signal);
+    const id = store.getSnapshot().activeId;
+    for (let i = 0; i < 10; i++) {
+      store.actions.updateMessages(id, () => [{ role: 'assistant', content: String(i) }]);
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(save).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(entries.get(id)?.chat?.messages[0]?.content).toBe('9');
+  });
+
+  it('ручной повтор прерывает ожидание без параллельных GET и отменяет прежний таймер', async () => {
+    const { store, transport } = fixture();
+    let complete!: () => void;
+    const load = vi
+      .spyOn(transport, 'load')
+      .mockRejectedValueOnce(Error())
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            complete = () => resolve({ cursor: 7, items: [] });
+          }),
+      );
+    await store.startPolling(controller.signal);
+    await vi.advanceTimersByTimeAsync(500);
+    store.actions.retrySave();
+    store.actions.retrySave();
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(load).toHaveBeenCalledTimes(2);
+    complete();
+    await vi.advanceTimersByTimeAsync(1799);
+    expect(store.getSnapshot().error).toBeUndefined();
+    expect(load).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it('при восстановлении сверяет правки с прежней ревизией и сохраняет локальную копию при 409', async () => {
+    const { store, transport, entries, options } = fixture();
+    const id = store.getSnapshot().activeId;
+    store.actions.setDraft(id, 'До сбоя');
+    await store.flush();
+    const other = createChatStore(options);
+    await other.sync();
+    vi.spyOn(transport, 'load').mockRejectedValueOnce(Error('offline'));
+    await store.startPolling(controller.signal);
+    store.actions.setDraft(id, 'Черновик без связи');
+    other.actions.setDraft(id, 'В другом окне');
+    await other.flush();
+    await vi.advanceTimersByTimeAsync(3600);
+    expect(store.getSnapshot().error).toContain('Локальная копия');
+    expect(
+      store
+        .getSnapshot()
+        .chats.map((chat) => chat.draft)
+        .sort(),
+    ).toEqual(['В другом окне', 'Черновик без связи']);
+    expect(entries.get(id)?.chat?.draft).toBe('В другом окне');
+    expect(entries.size).toBe(1);
+  });
+
+  it('при отключении отменяет таймер ввода и активный PUT, сохраняя черновик в памяти', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ cursor: 0, items: [] }))
+      .mockImplementationOnce(
+        (_: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal!.addEventListener('abort', () => reject(Error('aborted')));
+          }),
+      );
+    vi.stubGlobal('fetch', fetch);
+    const store = createChatStore({ transport: chatTransport, debounceMs: 500 });
+    await store.startPolling(controller.signal);
+    const id = store.getSnapshot().activeId;
+    store.actions.setDraft(id, 'Первая версия');
+    await vi.advanceTimersByTimeAsync(500);
+    store.actions.setDraft(id, 'Новая версия');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(fetch.mock.calls[1]?.[1].signal.aborted).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot().chats[0]?.draft).toBe('Новая версия');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 describe('сохраняемые независимые чаты', () => {
   it('создаёт несколько чатов режима, продолжает выбранный и восстанавливает историю с черновиком', async () => {

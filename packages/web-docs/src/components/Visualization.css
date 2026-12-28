@@ -63,6 +63,10 @@
 .visualization__heading > button {
   margin-left: auto;
 }
+.visualization__anomaly {
+  color: var(--graph-accent);
+  margin-left: auto;
+}
 .visualization__path {
   margin: 12px 0;
   gap: 6px;
@@ -340,23 +344,23 @@
   }
 }
 @media (max-width: 860px) {
-  .layout:has(.visualization) {
+  .layout:has(.visualization, .anomalies) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: var(--header-h) auto 1fr;
   }
-  .layout:has(.visualization) .sidebar {
+  .layout:has(.visualization, .anomalies) .sidebar {
     max-height: 120px;
     padding-bottom: 0;
   }
-  .layout:has(.visualization) .header__count {
+  .layout:has(.visualization, .anomalies) .header__count {
     display: none;
   }
-  .layout:has(.visualization) .header__title {
+  .layout:has(.visualization, .anomalies) .header__title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .layout:has(.visualization) .content {
+  .layout:has(.visualization, .anomalies) .content {
     padding: 14px;
   }
 }

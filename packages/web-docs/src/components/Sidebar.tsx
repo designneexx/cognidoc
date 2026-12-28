@@ -63,7 +63,11 @@ function ChatEntry({ chat, active }: { chat: ChatSession; active: boolean }) {
 /** Независимые разговоры сгруппированы по режиму, закреплённые идут первыми. */
 export function Sidebar({ world }: { world?: World }) {
   const { chats, activeId, error, importable, importing } = useChats();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const query = new URLSearchParams(search);
+  const galaxy =
+    world &&
+    (galaxyAtPath(world, pathname)?.galaxyName || query.get('galaxy') || query.get('galaxyName'));
   const [newMode, setNewMode] = useState<Mode>('ask');
   const navigate = useNavigate();
   return (
@@ -88,7 +92,7 @@ export function Sidebar({ world }: { world?: World }) {
       {world && (
         <NavLink
           className="chat-sidebar__visualization"
-          to={visualizationLink(galaxyAtPath(world, pathname)?.galaxyName)}
+          to={visualizationLink(galaxy || undefined)}
         >
           <svg
             width="19"
@@ -105,6 +109,25 @@ export function Sidebar({ world }: { world?: World }) {
           Визуализация вселенной
         </NavLink>
       )}
+      <NavLink
+        className="chat-sidebar__visualization"
+        to={galaxy ? '/anomalies?galaxy=' + encodeURIComponent(galaxy) : '/anomalies'}
+      >
+        <svg
+          width="19"
+          height="19"
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M2 12h5l3-9 4 18 3-9h5" />
+        </svg>
+        Аномалии
+      </NavLink>
       {world && (
         <div className="world-nav">
           {world.galaxies.map(({ galaxyName }) => (
@@ -169,6 +192,7 @@ export function Sidebar({ world }: { world?: World }) {
                   key={chat.id}
                   chat={chat}
                   active={
+                    pathname !== '/anomalies' &&
                     (world ? pathname.startsWith('/ask/') : pathname !== '/visualization') &&
                     chat.id === activeId
                   }

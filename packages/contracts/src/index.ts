@@ -11,6 +11,15 @@ export {
   estimateContextTokens,
   resolveCallBudget,
 } from './context-window.js';
+export type {
+  AnomalySignal,
+  AnomalyEvidence,
+  AnomalyFinding,
+  AnomalyReport,
+  AnomalySearchStep,
+  AnomalySearchResult,
+  AnomalyTurn,
+} from './anomalies.js';
 export type { CallBudgetDecision, CallBudgetInput, CallBudgetOptions } from './context-window.js';
 export type {
   ChatMessage,

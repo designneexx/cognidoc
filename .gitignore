@@ -6,10 +6,14 @@ dist/
 
 # артефакты и кэш прогонов cognidoc
 .cognidoc/
+.env.cognidoc
+/cognidoc-gateway/
 
 # кэш плагина token-optimizer: машинные артефакты, разбирать их нечего
 .token-optimizer/
-philosophy-represenation/
+!/philosophy-represenation/
+/philosophy-represenation/*
+!/philosophy-represenation/documentation.json
 # Только корневой каталог документации. Без якоря шаблон выкашивал и рабочие
 # каталоги с тем же именем — packages/doc-mcp-plugin/src/docs/ попадал под
 # правило, шесть исходников не отслеживались git и не попадали в разбор.
@@ -19,3 +23,12 @@ yalc.lock
 .yalc/
 docs/
 virtual/
+
+# Cognidoc · локальные файлы
+/.cognidoc/
+/.env.cognidoc
+/node_modules/
+/cognidoc-gateway/
+!/philosophy-represenation/
+/philosophy-represenation/*
+!/philosophy-represenation/documentation.json

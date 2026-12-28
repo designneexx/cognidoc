@@ -7,7 +7,85 @@ import type { ChatEvent } from '../chat/events';
 import { createAnswerTranscript } from '../chat/transcript';
 import type { DocIndex } from '../index-store';
 import { createMemoryResearchStore } from '../index-store/research-store';
+import { askRequestSchema } from '../schemas/routing';
 import { createWiki } from '../wiki';
+
+it('продолжает по адресу из отчёта после восстановления чата без токена запуска', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wiki-continue-'));
+  try {
+    vi.stubEnv('RAG_MAX_UNIT_CHARS', '1200');
+    const lines = Array.from({ length: 800 }, (_, i) => '  "setting' + i + '": ' + i);
+    const marker = '"target_value": 54321';
+    lines[398] = '  ' + marker;
+    await writeFile(join(root, 'package.json'), '{\n' + lines.join(',\n') + '\n}');
+    const prompts: string[] = [];
+    let decisions = 0;
+    const wiki = await createWiki(root, {
+      index: {
+        documentation: async () => undefined,
+        generation: async () => undefined,
+        searcher: { search: vi.fn(), invalidate: vi.fn() },
+      } as unknown as DocIndex,
+      research: createMemoryResearchStore(),
+      coreSettings: {},
+      settings: {
+        models: { answer: 'test' },
+        contextTokens: 32768,
+        provider: {
+          async complete({ messages }) {
+            if (messages[0]?.content.includes('Ты исследуешь исходники')) {
+              return {
+                text: JSON.stringify(
+                  ++decisions === 1 ? { read: ['package.json'] } : { enough: true },
+                ),
+              };
+            }
+            return {
+              text: JSON.stringify({
+                queries: ['package.json'],
+                expects: 'fact',
+                expectsLong: false,
+              }),
+            };
+          },
+          async stream({ messages }, emit) {
+            prompts.push(messages.at(-1)!.content);
+            const text =
+              prompts.length === 1 ? 'См. `package.json:400`.' : 'Значение 54321 [E1, строка 400].';
+            emit(text);
+            return { text, stop: 'stop' };
+          },
+        },
+      },
+    });
+    const first: ChatEvent[] = [];
+    await wiki.chat('Где настройка?', (e) => first.push(e), { mode: 'short' });
+    const report = first.find((e) => e.type === 'done')?.verification;
+    expect(first).toContainEqual({ type: 'answer-done', text: 'См. `package.json:400`.' });
+    expect(prompts[0]?.includes(marker)).toBe(false);
+    expect(report?.details?.read).toEqual([{ path: 'package.json', fromLine: 400, toLine: 400 }]);
+    const request = askRequestSchema.parse({
+      question: report?.continuation,
+      continuationRead: report?.details?.read,
+      mode: 'short',
+    });
+    const next: ChatEvent[] = [];
+    await wiki.chat(request.question, (e) => next.push(e), request);
+    expect(prompts[1]?.includes('Выбранный исходник package.json:400-400')).toBe(true);
+    expect(prompts[1]?.includes(marker)).toBe(true);
+    expect(next).toContainEqual({
+      type: 'answer-done',
+      text: 'Значение 54321 `package.json:400`.',
+    });
+    expect(next.at(-1)).toMatchObject({
+      type: 'done',
+      verification: { details: { citations: [] } },
+    });
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it.each(['updated', 'removed', 'unstable'])(
   'сверка локального ответа при изменении во время записи · %s',

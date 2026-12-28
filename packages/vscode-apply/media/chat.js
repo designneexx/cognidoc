@@ -138,6 +138,174 @@
     return block;
   }
 
+  function verification(entry, index, switched) {
+    const report = entry.verification;
+    const { basis, details, confirmed, refuted } = report;
+    const block = fold('verification', 'Проверка ответа');
+    block.className = 'trace verification';
+    function fold(name, label) {
+      const key = index + '-' + name;
+      const group = node('details');
+      group.dataset.quote = key;
+      group.open = !switched && !!list.querySelector('details[data-quote="' + key + '"]')?.open;
+      group.append(node('summary', label));
+      return group;
+    }
+    function quote(group, item) {
+      const { path, fromLine, toLine } = item;
+      const range = fromLine === toLine ? fromLine : fromLine + '–' + toLine;
+      const label = path + ':' + range;
+      const local = state.galaxy ? path.startsWith(state.galaxy + ':') : !path.includes(':');
+      if (local) {
+        const link = node('button', label, 'source');
+        link.disabled = state.busy;
+        link.title = 'Показать текущий исходник в редакторе';
+        link.onclick = () =>
+          post('openEvidence', {
+            index,
+            path,
+            line: fromLine,
+            active: state.active,
+            revision: state.revision,
+          });
+        group.append(link);
+      } else group.append(node('code', label));
+      group.append(node('pre', item.quote));
+    }
+
+    const review = entry.review;
+    if (review?.summary && review.summary !== entry.content) {
+      const summary = fold('summary', 'Краткое резюме');
+      markdown(summary, review.summary);
+      block.append(summary);
+    }
+    if (review?.sources.length) {
+      const sources = fold('sources', 'Источники · ' + review.sources.length);
+      for (const path of review.sources) sources.append(node('div', path, 'file'));
+      block.append(sources);
+    }
+    for (const issue of review?.failures ?? []) block.append(node('small', issue));
+    if (basis?.length) {
+      const sources = fold('basis', 'На чём основан ответ · ' + basis.length);
+      for (const item of basis) {
+        sources.append(
+          node('small', item.kind === 'review' ? 'При уточнении ответа' : 'При подготовке ответа'),
+        );
+        if (item.observation) sources.append(node('div', item.observation));
+        quote(sources, item);
+      }
+      block.append(sources);
+    }
+    block.append(node('p', report.explanation));
+    if (details) {
+      block.append(
+        node(
+          'small',
+          details.checked
+            ? 'Тезисов с оценкой Критика · ' + details.checked
+            : 'Нет оценок Критика по отдельным тезисам.',
+        ),
+      );
+      if (details.checked && !confirmed.length && !refuted.length)
+        block.append(node('small', 'Для вердикта не хватило проверяемых свидетельств.'));
+    }
+    for (const [field, title] of [
+      ['confirmed', 'Подтверждено'],
+      ['refuted', 'Опровергнуто'],
+    ]) {
+      const items = report[field];
+      if (!details || items.length)
+        block.append(node('div', title + ' · ' + items.length, 'heading'));
+      if (!items.length) continue;
+      const points = node('ul');
+      for (const [i, item] of items.entries()) {
+        const row = node('li');
+        const quotes = [item, ...(item.additional ?? [])];
+        const group = fold(field + '-' + i, 'Свидетельства · ' + quotes.length);
+        for (const source of quotes) quote(group, source);
+        row.append(node('div', item.claim), node('small', item.reason), group);
+        points.append(row);
+      }
+      block.append(points);
+    }
+
+    if (details) {
+      if (details.covered?.length) {
+        const group = fold(
+          'covered',
+          'Вопросы с подтверждённым тезисом · ' + details.covered.length,
+        );
+        const points = node('ul');
+        for (const { question, claim } of details.covered) {
+          const row = node('li');
+          row.append(node('strong', question), node('div', claim));
+          points.append(row);
+        }
+        group.append(points);
+        block.append(group);
+      }
+      if (details.read?.length) {
+        const group = fold('read', 'Предложено дочитать · ' + details.read.length);
+        for (const { path, fromLine, toLine } of details.read) {
+          const range = fromLine ? ':' + fromLine + (toLine === fromLine ? '' : '–' + toLine) : '';
+          group.append(node('div', path + range, 'file'));
+        }
+        block.append(group);
+      }
+      for (const [key, title] of [
+        ['claims', 'Тезисы без вердикта'],
+        [
+          'questions',
+          details.covered ? 'Вопросы без подтверждённого ответа' : 'Вопросы после исследования',
+        ],
+        ['followUps', 'Дочитывание по замечаниям Критика'],
+        ['citations', 'Замечания к ссылкам'],
+        ['limits', 'Ограничения проверки'],
+      ]) {
+        const items = details[key];
+        if (!items.length) continue;
+        const group = fold(key, title + ' · ' + items.length);
+        const points = node('ul');
+        for (const item of items) points.append(node('li', item));
+        group.append(points);
+        block.append(group);
+      }
+    } else {
+      block.append(node('div', 'Осталось проверить · ' + report.unresolved.length, 'heading'));
+      const points = node('ul');
+      for (const text of report.unresolved) points.append(node('li', text));
+      if (report.unresolved.length) block.append(points);
+      block.append(
+        node(
+          'small',
+          'Критик оценивает отдельные утверждения по коду. Система сверяет цитаты с прочитанными строками.',
+        ),
+      );
+    }
+    return block;
+  }
+
+  function answerActions(actions) {
+    const bar = node('div', '', 'answer-actions');
+    function action(type, label) {
+      const button = node('button', label);
+      button.disabled = state.busy || state.remote;
+      button.onclick = () => {
+        button.disabled = true;
+        post(type, { id: actions.id });
+      };
+      bar.append(button);
+      return button;
+    }
+    if (actions.canRate) {
+      bar.append(node('span', 'Ответ помог?'));
+      const helped = action('helped', actions.helped ? 'Помог ✓' : 'Помог');
+      if (actions.helped) helped.disabled = true;
+    }
+    action('continue', 'Продолжить исследование');
+    return bar;
+  }
+
   function render(next) {
     const switched =
       state.mode !== next.mode || state.folder !== next.folder || state.active !== next.active;
@@ -240,7 +408,7 @@
     const content = document.createDocumentFragment();
     running = undefined;
     if (!state.entries.length) content.append(welcome(plan));
-    for (const entry of state.entries) {
+    for (const [index, entry] of state.entries.entries()) {
       if (!entry.content && !entry.progress && !entry.trace?.length) continue;
       const block = node('article', '', entry.role);
       if (entry.role === 'assistant') {
@@ -251,13 +419,21 @@
           if (entry.content && ['error', 'stopped'].includes(entry.progress.outcome))
             block.append(node('strong', 'Незавершённый черновик'));
         }
+        if (!plan) markdown(block, entry.content);
+        if (!plan && entry.actions) block.append(answerActions(entry.actions));
+        const report = !plan && entry.verification && verification(entry, index, switched);
         if (entry.trace?.length) {
           const details = node('details', '', 'trace');
+          const key = index + '-trace';
+          details.dataset.quote = key;
+          details.open =
+            !switched && !!list.querySelector('details[data-quote="' + key + '"]')?.open;
           details.append(node('summary', 'Ход работы · ' + entry.trace.length));
           for (const note of entry.trace) details.append(node('div', note, 'stage'));
-          block.append(details);
+          (report || block).append(details);
         }
-        markdown(block, entry.content);
+        if (plan) markdown(block, entry.content);
+        if (report) block.append(report);
       } else block.textContent = entry.content;
       content.append(block);
     }

@@ -2,12 +2,13 @@ import type { FileDiff, FileReport, PlanResult, PlanStep } from '../ask/api';
 import type { RunCredentials } from '../ask/chat';
 import { fileLabel, toneOf } from '../ask/fileStatus';
 import type { Mode } from '../ask/modes';
+import type { Refine } from '../ask/questions';
 import type { ChatTurn, PlanDraft } from '../ask/turn';
 import { findPage } from '../docs/doc';
 import { PartialWarning, WorldHits, WorldSources, WorldPlanLink } from '../world/WorldContext';
 import { AnswerActions } from './AnswerActions';
-import { AnswerGraph3D } from './AnswerGraph3D';
 import { AnswerSections } from './AnswerSections';
+import { AnswerVerification } from './AnswerVerification';
 import { CallTraceGraph } from './CallTraceGraph';
 import { DiffView } from './DiffView';
 import { MarkdownView } from './MarkdownView';
@@ -370,22 +371,23 @@ export function Bubble({
   actionsDisabled = false,
   onRefine,
   onFocusRefine,
-  showAnswerGraph = true,
+  question,
 }: {
   message: ChatTurn;
   processOpen: boolean;
   onToggleProcess: () => void;
   actionsDisabled?: boolean;
-  onRefine?: (question: string, parent: RunCredentials) => void;
+  onRefine?: Refine;
   onFocusRefine?: (question: string, parent: RunCredentials) => void;
-  showAnswerGraph?: boolean;
+  question?: string;
 }) {
   const streaming = message.streaming === true && message.process?.working === true;
   const hasSections = (message.sections?.length ?? 0) > 0;
-  const graph =
-    showAnswerGraph && message.role === 'assistant' && message.answerGraph?.nodes.length
-      ? message.answerGraph
-      : undefined;
+  const completed =
+    message.role === 'assistant' &&
+    !message.streaming &&
+    !message.error &&
+    (message.run ? message.run.state === 'completed' : !!message.content || hasSections);
   const sources = message.worldResult ? (
     <WorldSources sources={message.sources ?? []} />
   ) : (
@@ -398,19 +400,6 @@ export function Bubble({
       {!!message.truncatedSources?.length && (
         <p className="world-warning">Ограничения ответа · {message.truncatedSources.join(', ')}</p>
       )}
-      {graph && (
-        <details className="ask__materials">
-          <summary>3D граф ответа · файлов {graph.nodes.length}</summary>
-          <AnswerGraph3D graph={graph} working={streaming} />
-        </details>
-      )}
-      {message.questions ? (
-        <ResearchQuestions
-          board={message.questions}
-          run={message.run}
-          onRefine={onFocusRefine ?? onRefine}
-        />
-      ) : null}
       {message.run?.state === 'paused' ? (
         <p className="ask__run-status" role="status">
           Исследование на паузе. Продолжение сохранит найденный контекст.
@@ -427,7 +416,15 @@ export function Bubble({
         </p>
       ) : null}
       {message.process ? (
-        <ProcessPanel value={message.process} open={processOpen} onToggle={onToggleProcess} />
+        <ProcessPanel value={message.process} open={processOpen} onToggle={onToggleProcess}>
+          {message.questions?.accepting && message.run && (
+            <ResearchQuestions
+              board={message.questions}
+              run={message.run}
+              onRefine={onFocusRefine ?? onRefine}
+            />
+          )}
+        </ProcessPanel>
       ) : null}
       {message.summary ? (
         <div className="answer__overview">
@@ -511,9 +508,19 @@ export function Bubble({
       ) : (
         sources
       )}
-      {message.run?.state === 'completed' && onRefine ? (
-        <AnswerActions run={message.run} disabled={actionsDisabled} onRefine={onRefine} />
+      {completed && onRefine ? (
+        <AnswerActions
+          message={message}
+          question={question}
+          disabled={actionsDisabled}
+          onRefine={onRefine}
+        />
       ) : null}
+      <AnswerVerification
+        message={message}
+        disabled={actionsDisabled || !completed}
+        onRefine={onRefine}
+      />
     </div>
   );
 }

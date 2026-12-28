@@ -79,6 +79,26 @@ const completed: ChatEvent = {
 };
 
 describe('HTTP управление исследованиями', () => {
+  it('передаёт адреса уточнения без parent и отклоняет неверные диапазоны до старта', async () => {
+    const chat = vi.fn<Wiki['chat']>(async (_, emit) => emit(completed));
+    const { base } = await setup(chat);
+    const question = 'Уточни роль функции';
+    const read = { path: 'src/code.ts', fromLine: 10, toLine: 209 };
+    for (const continuationRead of [
+      [{ ...read, toLine: 210 }],
+      [{ ...read, toLine: 9 }],
+      [{ ...read, fromLine: 0 }],
+      [{ path: 'x'.repeat(401) }],
+      Array(7).fill(read),
+    ]) {
+      expect((await post(base, '/api/chat', { question, continuationRead })).status).toBe(400);
+    }
+    const current = await start(base, { question, continuationRead: [read] });
+    await current.done;
+    expect(chat).toHaveBeenCalledOnce();
+    expect(chat.mock.calls[0]?.[2]?.continuationRead).toEqual([read]);
+  });
+
   it('сохраняет описание файла до окончания ответа и без других событий исследования', async () => {
     let finish!: () => void;
     const waiting = new Promise<void>((resolve) => {

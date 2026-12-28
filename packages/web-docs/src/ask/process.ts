@@ -30,15 +30,21 @@ export function pushLine(process: Process, line: ProcLine): Process {
 }
 
 /** Стадии превращаются в одну строку «что происходит», а не в список. */
-export function withStage(process: Process, note: string): Process {
+export function withStage(process: Process, note: string, verification = false): Process {
   const last = process.lines.at(-1);
+  const stage: ProcLine = {
+    kind: 'stage',
+    note,
+    done: false,
+    ...(verification && { verification }),
+  };
 
-  if (last?.kind === 'stage') {
+  if (last?.kind === 'stage' && !!last.verification === verification) {
     return {
       ...process,
-      lines: [...process.lines.slice(0, -1), { kind: 'stage', note, done: false }],
+      lines: [...process.lines.slice(0, -1), stage],
     };
   }
 
-  return { ...pushLine(process, { kind: 'stage', note, done: false }) };
+  return pushLine(process, stage);
 }

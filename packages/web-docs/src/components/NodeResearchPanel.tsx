@@ -92,6 +92,21 @@ function ResearchPanel({ node, generatedAt, onBack, galaxyName, generation, onRe
           ← К графу
         </button>
         <span>{node.kind}</span>
+        {!node.external && node.kind !== 'настройка' && (
+          <Link
+            className="visualization__anomaly"
+            to={
+              '/anomalies?' +
+              new URLSearchParams({
+                nodeId: node.id,
+                generatedAt,
+                ...(galaxyName && { galaxyName }),
+              })
+            }
+          >
+            Проверить гипотезу
+          </Link>
+        )}
       </div>
       <h2 tabIndex={-1} ref={heading}>
         {nodeTitle(node)}

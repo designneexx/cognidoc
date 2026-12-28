@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { Citations } from '../chat/citations';
 import {
   GAP_CLOSE,
   GAP_OPEN,
   missingGaps,
+  nextRepair,
+  repairResult,
   resolveGaps,
   splitGaps,
   visibleLength,
@@ -165,6 +168,7 @@ describe('чтение по заявке', () => {
     });
 
     expect(resolved.paths).toEqual(['src/bench.ts']);
+    expect(resolved.unresolved).toBe(true);
     expect(resolved.text).toContain('this.fn();');
     expect(resolved.text).toContain('src/bench.ts:2-3');
   });
@@ -178,6 +182,8 @@ describe('чтение по заявке', () => {
 
     expect(resolved.text).toContain('src/bench.ts:4-5');
     expect(resolved.text).toContain('}');
+    expect(resolved.unresolved).toBe(true);
+    expect(resolved.reasons).toEqual([expect.stringContaining('за пределы доступного текста')]);
   });
 
   it('не отдаёт ничего, когда заявка не подтвердилась', () => {
@@ -185,7 +191,12 @@ describe('чтение по заявке', () => {
 
     expect(
       resolveGaps({ gaps: [{ path: 'src/nope.ts', fromLine: 1, toLine: 2 }], source }),
-    ).toEqual({ text: '', paths: [] });
+    ).toEqual({
+      text: '',
+      paths: [],
+      unresolved: true,
+      reasons: [expect.stringContaining('нет в текущей выборке')],
+    });
   });
 
   it('держит потолок доп. чтения', () => {
@@ -197,5 +208,93 @@ describe('чтение по заявке', () => {
     });
 
     expect(resolved.text).toContain('участок обрезан');
+    expect(resolved.unresolved).toBe(true);
+    expect(resolved.reasons).toEqual([expect.stringContaining('лимит дополнительного чтения')]);
+  });
+
+  it.each([
+    ['missing', 'не найден по корню проекта'],
+    ['unreadable', 'не удалось прочитать'],
+    ['empty', 'не содержит текста'],
+  ] as const)(
+    'объясняет недоступный исходник по фактическому статусу %s',
+    (rawState, explanation) => {
+      const source = corpus({}, [{ ...page('file.ts'), rawState }]);
+      const resolved = resolveGaps({ source, gaps: [{ path: 'file.ts', fromLine: 1, toLine: 2 }] });
+      expect(resolved.text).toBe('');
+      expect(resolved.reasons).toEqual([expect.stringContaining(explanation)]);
+    },
+  );
+
+  it('не выдаёт оборванную строку и служебную пометку за доступный исходник', () => {
+    const source = corpus({ 'file.ts': 'const a = 1;\nconst b =\n…[исходник обрезан]' }, [
+      { ...page('file.ts'), rawState: 'capped' },
+    ]);
+    const resolved = resolveGaps({ source, gaps: [{ path: 'file.ts', fromLine: 1, toLine: 3 }] });
+    expect(resolved.text).toContain('const a = 1;');
+    expect(resolved.text).not.toContain('const b');
+    expect(resolved.text).not.toContain('исходник обрезан');
+    expect(resolved.reasons).toEqual([expect.stringContaining('пределы сохранённого фрагмента')]);
+  });
+
+  it('учитывает разные причины один раз, не публикует содержимое отклонённых заявок', () => {
+    const reasons = new Set<string>();
+    const source = corpus(files, [page('src/bench.ts')]);
+    const citations = new Citations();
+    const { body } = nextRepair({
+      citations,
+      text: [
+        'Частичный ответ',
+        GAP_OPEN,
+        'secret.ts:1234',
+        'secret.ts:2345',
+        'служебный текст',
+        'src/bench.ts:8-1',
+        GAP_CLOSE,
+      ].join('\n'),
+      source,
+      reasons,
+      present: [],
+      proofs: [],
+      canRead: true,
+    });
+    const result = repairResult(citations, reasons, false);
+    expect(result.incomplete).toBe(true);
+    expect(citations.verification.report()?.unresolved).toEqual([...reasons]);
+    expect(reasons.size).toBe(3);
+    const text = body;
+    expect(text).toBe('Частичный ответ');
+    const details = citations.verification.report()?.details;
+    expect(details?.questions).toEqual([]);
+    expect(details?.limits).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('разобрать адрес'),
+        expect.stringContaining('нет в текущей выборке'),
+        expect.stringContaining('некорректный диапазон'),
+      ]),
+    );
+    expect(text + JSON.stringify(details)).not.toMatch(/secret|служебный текст|НЕ ХВАТАЕТ/);
+  });
+
+  it('отделяет лимит числа диапазонов от ошибки разбора и последнего запроса на новый код', () => {
+    const reasons = new Set<string>();
+    const source = corpus(files, [page('src/bench.ts')]);
+    const citations = new Citations();
+    nextRepair({
+      citations,
+      text: [GAP_OPEN, ...Array(7).fill('src/bench.ts:1'), GAP_CLOSE].join('\n'),
+      source,
+      reasons,
+      present: [],
+      proofs: [],
+      canRead: false,
+    });
+    expect(citations.verification.report()?.details?.read).toEqual([
+      { path: 'src/bench.ts', fromLine: 1, toLine: 1 },
+    ]);
+    expect([...reasons]).toEqual([
+      expect.stringContaining('до 6 диапазонов'),
+      expect.stringContaining('последнем черновике'),
+    ]);
   });
 });

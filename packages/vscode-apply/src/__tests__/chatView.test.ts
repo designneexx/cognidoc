@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { workspaceRootId, type PlanTarget } from '@cognidoc/apply';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as vscode from 'vscode';
-import type { Row, SharedChat } from '../chatSync';
+import type { Row, SharedChat, SharedTurn } from '../chatSync';
+import { historyText, readVerification, type AnswerVerification } from '../chatVerification';
 import { ChatView } from '../chatView';
 import { checksFor, diagnostic, runCheck } from '../checks';
 import { PlanClient } from '../planClient';
@@ -27,6 +28,9 @@ const editor = vi.hoisted(() => {
   };
   return {
     ProgressLocation: { Notification: 15 },
+    Range: class {
+      constructor(readonly line: number) {}
+    },
     Uri: {
       file: (fsPath: string) => ({ fsPath }),
       from: (spec: { path: string }) => ({ toString: () => spec.path }),
@@ -47,6 +51,7 @@ const editor = vi.hoisted(() => {
       registerTextDocumentContentProvider: disposable,
     },
     window: {
+      showTextDocument: vi.fn(),
       showQuickPick: vi.fn(),
       showWarningMessage: vi.fn(),
       showInformationMessage: vi.fn(),
@@ -65,7 +70,13 @@ let server: ReturnType<typeof createServer>;
 let panel: ChatView;
 let send: (msg: Record<string, unknown>) => Promise<void>;
 let state: {
-  entries: { content: string; progress?: import('../planProgress').PlanProgress }[];
+  entries: {
+    content: string;
+    progress?: import('../planProgress').PlanProgress;
+    verification?: AnswerVerification;
+    actions?: { id: string; canRate: boolean; helped?: boolean };
+    trace?: string[];
+  }[];
   proposalId?: string;
   busy: boolean;
   blocked?: string[];
@@ -75,6 +86,7 @@ let state: {
   stale: boolean;
   files: string[];
   active?: string;
+  revision: number;
   chats: { id: string; title: string; pinned: boolean; live: boolean }[];
   remote: boolean;
   galaxy?: string;
@@ -93,10 +105,61 @@ let wikiEvents: unknown[] | undefined;
 let holdPlan: boolean;
 let reloaded: number;
 const posts: Record<string, unknown>[] = [];
+const run = { type: 'run', runId: randomUUID(), controlToken: randomUUID() };
+const read = [{ path: 'price.js', fromLine: 3, toLine: 11 }, { path: 'discount.js' }];
+const continuation = 'Проверь, как скидка из discount.js влияет на итог.';
 const file = 'price.js';
 const contents = () => readFileSync(join(root, file), 'utf8');
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const error = () => state.entries.at(-1)?.content;
+const verification: AnswerVerification = {
+  status: 'insufficient',
+  reason: 'no_new_material',
+  explanation: 'Дополнительный поиск не нашёл новых материалов.',
+  confirmed: [
+    {
+      claim: 'Задано значение 130.',
+      reason: 'Это значение константы.',
+      path: 'касса:price.js',
+      fromLine: 3,
+      toLine: 3,
+      quote: 'const price = 130;',
+    },
+  ],
+  refuted: [
+    {
+      claim: 'Значение всегда равно 900.',
+      reason: 'В примере возвращается 130.',
+      path: 'касса:price.js',
+      fromLine: 3,
+      toLine: 4,
+      quote: 'const price = 130;\nreturn price;',
+    },
+  ],
+  unresolved: ['Кто применяет скидку?'],
+};
+const excerpt = { path: 'касса:price.js', fromLine: 3, toLine: 3, quote: 'const price = 130;' };
+const details = {
+  covered: [{ question: 'Сколько стоит?', claim: verification.confirmed[0]!.claim }],
+  checked: 3,
+  claims: ['Проверить договорённости о скидках.'],
+  limits: ['Достигнут предел чтения.'],
+  followUps: ['Прочитан потребитель.'],
+  citations: ['Файл за пределами выборки.'],
+  questions: ['Кто применяет скидку?'],
+};
+const detailedReport: AnswerVerification = {
+  ...verification,
+  basis: [
+    { ...excerpt, kind: 'answer', observation: 'Значение константы price.' },
+    { ...excerpt, kind: 'review', path: 'банк:price.js' },
+    { ...excerpt, kind: 'review', path: 'касса:../outside.js' },
+  ],
+  confirmed: [
+    { ...verification.confirmed[0]!, additional: [{ ...excerpt, path: 'касса:check.cjs' }] },
+  ],
+  details,
+};
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -201,6 +264,10 @@ beforeEach(async () => {
       req.setEncoding('utf8');
       for await (const chunk of req) data += chunk;
       posts.push(JSON.parse(data));
+      if (req.url === '/api/chat/' + run.runId + '/feedback') {
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
       res.setHeader('Content-Type', 'text/event-stream');
       if (req.url === '/api/chat') {
         if (wikiEvents) {
@@ -361,6 +428,120 @@ afterEach(async () => {
 });
 
 describe('Cognidoc в боковой панели', () => {
+  it('проверяет новые категории, примеры и дополнительные цитаты', () => {
+    expect(readVerification(detailedReport)).toEqual(detailedReport);
+    for (const malformed of [
+      { basis: [{ ...excerpt, kind: 'unknown' }] },
+      { basis: [{ ...excerpt, kind: 'answer', observation: {} }] },
+      { basis: [null] },
+      { details: { ...details, checked: -1 } },
+      { details: { ...details, covered: [{ question: 'Цена?', claim: '' }] } },
+      { details: { ...details, covered: [null] } },
+      { details: { ...details, followUps: [1] } },
+      { details: null },
+      { confirmed: [{ ...verification.confirmed[0], additional: [{ ...excerpt, fromLine: 7 }] }] },
+    ])
+      expect(readVerification({ ...detailedReport, ...malformed })).toBeUndefined();
+  });
+  it('показывает исходный ответ, в следующий запрос передаёт только подтверждённый тезис', async () => {
+    wikiEvents = [
+      { type: 'answer-done', text: 'Цена всегда равна 900' },
+      { type: 'stage', stage: 'write', note: 'Критик сверяет тезисы ответа с исходниками' },
+      { type: 'stage', stage: 'write', note: 'Уточняю тезисы', verification: true },
+      { type: 'answer-summary', summary: 'Сводка с суммой' },
+      { type: 'done', verification, sources: [file] },
+    ];
+    await send({ type: 'send', text: 'Цена?' });
+    expect(state.entries.at(-1)).toMatchObject({
+      content: 'Цена всегда равна 900',
+      trace: ['Критик сверяет тезисы ответа с исходниками'],
+      review: { summary: 'Сводка с суммой', sources: [file] },
+      verification,
+    });
+    await send({ type: 'send', text: 'Что дальше?' });
+    expect(posts[1]?.history).toEqual([
+      { role: 'user', content: 'Цена?' },
+      { role: 'assistant', content: 'Задано значение 130.' },
+    ]);
+  });
+
+  it('изолирует спорные тезисы и ссылки даже без опровергнутых утверждений', () => {
+    const report = { ...verification, refuted: [], confirmed: [] };
+    expect(historyText('Цена', report)).toBe('Цена');
+    expect(historyText('Цена', { ...report, details: { ...details, claims: [] } })).toBe('');
+    expect(historyText('Цена', { ...report, details: { ...details, citations: [] } })).toBe('');
+  });
+
+  it('выполняет оценку и продолжение из хоста, токен доступен только для исходного запуска', async () => {
+    wikiEvents = [
+      run,
+      { type: 'answer-done', text: 'Ответ' },
+      {
+        type: 'done',
+        verification: { ...detailedReport, continuation, details: { ...details, read } },
+      },
+    ];
+    await send({ type: 'send', text: 'Цена?' });
+    const actions = state.entries.at(-1)?.actions;
+    expect(actions?.canRate).toBe(true);
+    expect(JSON.stringify(state)).not.toContain(run.controlToken);
+    await send({ type: 'helped', id: 'несуществующий' });
+    await send({ type: 'helped', id: actions!.id, rating: 'bad' });
+    await send({ type: 'helped', id: actions!.id });
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual({ token: run.controlToken, rating: 'good' });
+    expect(state.entries.at(-1)?.actions?.helped).toBe(true);
+    await send({ type: 'continue', id: actions!.id, text: 'Подмена', parentToken: 'other' });
+    expect(posts[2]).toMatchObject({
+      question: continuation,
+      continuationRead: read,
+      parentRunId: run.runId,
+      parentToken: run.controlToken,
+    });
+    expect(state.entries[1]?.content).toBe('Ответ');
+    expect(state.entries[2]?.content).toBe(continuation);
+    await send({ type: 'clear' });
+    await send({ type: 'continue', id: actions!.id });
+    expect(posts).toHaveLength(3);
+  });
+
+  it('не теряет отчёт при некорректной подсказке для дочитывания', () => {
+    for (const invalid of [
+      [null],
+      [{ path: file, fromLine: 1, toLine: 201 }],
+      Array(7).fill({ path: file }),
+    ]) {
+      const report = readVerification({
+        ...detailedReport,
+        continuation: 12,
+        details: { ...details, read: invalid },
+      });
+      expect(report?.confirmed).toEqual(detailedReport.confirmed);
+      expect(report?.continuation).toBeUndefined();
+      expect(report?.details?.read).toBeUndefined();
+    }
+  });
+
+  it('очищает проверку при сбросе до нового ответа и игнорирует повреждённые координаты', async () => {
+    const shared: SharedTurn = { role: 'assistant', content: 'Старая цена', verification };
+    wikiEvents = [
+      { type: 'answer-reset' },
+      { type: 'answer-done', text: 'Новая цена' },
+      {
+        type: 'done',
+        verification: { ...verification, refuted: [{ ...verification.refuted[0], toLine: 1 }] },
+      },
+    ];
+    const result = await new RagClient(address, root).ask(
+      { mode: 'wiki', text: 'Цена?', history: [], shared },
+      () => expect(shared.verification).toBeUndefined(),
+      new AbortController().signal,
+    );
+    expect(result.answer).toBe('Новая цена');
+    expect(result.verification).toBeUndefined();
+    expect(shared.verification).toBeUndefined();
+  });
+
   it('сохраняет привязку участника в задаче, ссылке и JSON при применении', async () => {
     const rootId = await workspaceRootId(root);
     target = { universe: 'shop', galaxyName: 'касса', projectId: 'db', rootId };
@@ -681,6 +862,40 @@ describe('Синхронизация редактора с RAG', () => {
       { role: 'assistant', content: '120', sources: ['касса:price.js'] },
     ],
   });
+  it('продолжает сохранённый ответ по вопросам, сохраняя черновик, область и историю без секретов', async () => {
+    const chat = conversation();
+    chat.draft = 'Мой черновик';
+    chat.world = { scope: { galaxyName: 'касса' } };
+    chat.messages[1]!.verification = { ...detailedReport, details: { ...details, read } };
+    change = { id: chat.id, revision: 1, chat };
+    await send({ type: 'ready' });
+    await send({ type: 'open', id: chat.id });
+    const actions = state.entries.at(-1)?.actions;
+    expect(actions?.canRate).toBe(false);
+    expect(state.entries.at(-1)).toMatchObject({
+      content: '120',
+      review: { sources: ['касса:price.js'] },
+    });
+    await send({ type: 'helped', id: actions!.id });
+    expect(posts).toHaveLength(0);
+    await send({ type: 'continue', id: actions!.id });
+    expect(posts[0]).toMatchObject({
+      scope: chat.world.scope,
+      question: expect.stringContaining('Кто применяет скидку?'),
+      continuationRead: read,
+      history: [
+        { role: 'user', content: 'Какая цена?' },
+        { role: 'assistant', content: 'Задано значение 130.' },
+      ],
+    });
+    expect(posts[0]).not.toHaveProperty('parentToken');
+    expect(posts[0]).not.toHaveProperty('parentRunId');
+    expect(change.chat?.draft).toBe(chat.draft);
+    expect(change.chat?.messages[1]?.content).toBe('120');
+    expect(change.chat?.messages[2]?.content).toBe(posts[0]?.question);
+    expect(JSON.stringify(change)).not.toContain('controlToken');
+  });
+
   it('показывает историю из браузера, продолжает её, синхронизирует закрепление и удаление', async () => {
     change = { id: 'shared', revision: 4, chat: conversation() };
     await send({ type: 'ready' });
@@ -708,6 +923,77 @@ describe('Синхронизация редактора с RAG', () => {
     await send({ type: 'delete', id: 'shared' });
     expect(change.chat).toBeNull();
     expect(state.active).toBeUndefined();
+  });
+
+  it('восстанавливает проверку из браузера и сохраняет свою отдельно от контекста модели', async () => {
+    const chat = conversation();
+    chat.messages[1]!.verification = detailedReport;
+    change = { id: chat.id, revision: 1, chat };
+    await send({ type: 'ready' });
+    await send({ type: 'open', id: chat.id });
+    expect(state.entries.at(-1)?.verification).toEqual(detailedReport);
+    wikiEvents = [
+      { type: 'section-done', index: 0, title: 'Цена', summary: 'Сумма', body: '130' },
+      { type: 'done', verification: detailedReport },
+    ];
+    await send({ type: 'send', text: 'Уточни' });
+    expect(state.entries.at(-1)).toMatchObject({
+      content: '## Цена\n130',
+      verification: detailedReport,
+    });
+    expect(change.chat?.messages.at(-1)?.verification).toEqual(detailedReport);
+    expect(JSON.stringify(posts[0])).not.toMatch(/900|скидку|verification|банк:price.js|check.cjs/);
+    await send({ type: 'clear' });
+    await send({ type: 'open', id: chat.id });
+    expect(state.entries.at(-1)?.verification).toEqual(detailedReport);
+  });
+
+  it('открывает свидетельства только из выбранного отчёта и доверенной локальной галактики', async () => {
+    const chat = conversation();
+    chat.messages[1]!.verification = detailedReport;
+    change = { id: chat.id, revision: 1, chat };
+    await send({ type: 'ready' });
+    await send({ type: 'open', id: chat.id });
+    const open = {
+      type: 'openEvidence',
+      index: 1,
+      path: excerpt.path,
+      line: 3,
+      active: chat.id,
+      revision: state.revision,
+    };
+    for (const fields of [
+      { path: 'банк:price.js' },
+      { path: 'касса:../outside.js' },
+      { path: 'касса:missing.js' },
+      { line: 1 },
+      { active: 'other' },
+      { revision: -1 },
+      { index: 0 },
+    ])
+      await send({ ...open, ...fields });
+    editor.workspace.isTrusted = false;
+    await send(open);
+    editor.workspace.isTrusted = true;
+    expect(editor.window.showTextDocument).not.toHaveBeenCalled();
+    await send(open);
+    expect(editor.window.showTextDocument).toHaveBeenCalledWith(
+      { fsPath: join(root, file).replaceAll('\\', '/') },
+      { preview: true, selection: expect.objectContaining({ line: 2 }) },
+    );
+    await send({ ...open, path: 'касса:check.cjs' });
+    expect(editor.window.showTextDocument).toHaveBeenCalledTimes(2);
+    expect(posts).toHaveLength(0);
+  });
+
+  it('не теряет сам диалог из браузера при некорректном отчёте', async () => {
+    const chat = conversation();
+    chat.messages[1]!.verification = { ...verification, unresolved: [''] };
+    change = { id: chat.id, revision: 1, chat };
+    await send({ type: 'ready' });
+    await send({ type: 'open', id: chat.id });
+    expect(state.entries.at(-1)?.verification).toBeUndefined();
+    expect(state.entries.at(-1)?.content).toContain('120');
   });
 
   it('сбрасывает список и активный разговор при смене истории на прежнем порту', async () => {

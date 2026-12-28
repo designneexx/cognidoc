@@ -4,16 +4,23 @@ import { run } from '@cognidoc/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generate } from '../generate';
 
-const { prepare, close, writeDocumentation, config } = vi.hoisted(() => ({
+const { prepare, close, sync, writeDocumentation, config } = vi.hoisted(() => ({
   prepare: vi.fn<() => Promise<void>>(),
   close: vi.fn<() => Promise<void>>(),
+  sync: vi.fn<() => Promise<unknown>>(),
   writeDocumentation: vi.fn<OutputSink['writeDocumentation']>(),
   config: vi.fn(),
 }));
 vi.mock('@cognidoc/rag', () => ({
   loadIndexStoreConfig: config,
-  createDocIndex: () => ({ prepare, close }),
-  createRagOutputSink: () => ({ writeDocumentation }),
+  createDocIndex: () => ({ prepare, close, sync }),
+  createRagOutputSink: (_dir: string, index: { sync: () => Promise<unknown> }) => ({
+    writeDocumentation,
+    async reuseDocumentation() {
+      await index.sync();
+      return { location: 'doc.json' };
+    },
+  }),
   createRagSearchProvider: vi.fn(),
 }));
 vi.mock('@cognidoc/core', () => ({ run: vi.fn() }));
@@ -27,6 +34,8 @@ const exitCode = process.exitCode;
 beforeEach(() => {
   vi.resetAllMocks();
   vi.stubEnv('COGNIDOC_RAG_PORT', '5832');
+  vi.stubEnv('COGNIDOC_REQUIRE_PUBLICATION', undefined);
+  vi.stubEnv('COGNIDOC_UNIVERSE', undefined);
   vi.stubGlobal('__COGNIDOC_STANDALONE__', true);
   process.exitCode = 0;
   config.mockReturnValue({});
@@ -47,6 +56,42 @@ afterEach(() => {
 });
 
 describe('завершение генерации', () => {
+  it('при обязательной публикации не запускает генерацию без БД', async () => {
+    vi.stubEnv('COGNIDOC_REQUIRE_PUBLICATION', '1');
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    config.mockReturnValue(undefined);
+    await expect(generate(args, progress)).rejects.toThrow('Генерация не запускалась');
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('запись файла без запуска sync не подтверждает обязательную публикацию', async () => {
+    vi.stubEnv('COGNIDOC_REQUIRE_PUBLICATION', '1');
+    await expect(generate(args, progress)).rejects.toThrow('подтвердить публикацию');
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, { generation: 'v1' }])(
+    'при повторном fast принимает успешную сверку или запись индекса %j',
+    async (result) => {
+      vi.stubEnv('COGNIDOC_REQUIRE_PUBLICATION', '1');
+      sync.mockResolvedValue(result);
+      vi.mocked(run).mockImplementationOnce(async ({ ports }) => {
+        await ports?.output?.reuseDocumentation?.('{}');
+      });
+      await generate(args, progress);
+      expect(sync).toHaveBeenCalledBefore(close);
+    },
+  );
+
+  it('отказывает до открытия БД при расхождении конфигурации с галактикой', async () => {
+    vi.stubEnv('COGNIDOC_REQUIRE_PUBLICATION', '1');
+    vi.stubEnv('COGNIDOC_UNIVERSE', 'rail');
+    vi.stubEnv('COGNIDOC_GALAXY', 'shop');
+    await expect(
+      generate({ ...args, settings: { universe: 'rail', galaxyName: 'cart' } }, progress),
+    ).rejects.toThrow('разные галактики');
+    expect(prepare).not.toHaveBeenCalled();
+  });
   it('после закрытия пула подсказывает команду в каталоге галактики', async () => {
     close.mockImplementation(async () => {
       expect(progress).not.toHaveBeenCalledWith(expect.stringMatching(/закрыт|cognidoc-serve/));

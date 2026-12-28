@@ -191,12 +191,7 @@ describe('Мировая вселенная', () => {
     expect(restored.world?.scope).toBe('all');
     const html = renderToStaticMarkup(
       <MemoryRouter>
-        <Bubble
-          message={restored.messages[0]!}
-          processOpen={false}
-          onToggleProcess={vi.fn()}
-          showAnswerGraph={false}
-        />
+        <Bubble message={restored.messages[0]!} processOpen={false} onToggleProcess={vi.fn()} />
       </MemoryRouter>,
     );
     expect(html).toContain('Результат неполный');
@@ -211,12 +206,7 @@ describe('Мировая вселенная', () => {
     expect(html).not.toContain('Прежний ответ');
     const expanded = renderToStaticMarkup(
       <MemoryRouter>
-        <Bubble
-          message={restored.messages[0]!}
-          processOpen
-          onToggleProcess={vi.fn()}
-          showAnswerGraph={false}
-        />
+        <Bubble message={restored.messages[0]!} processOpen onToggleProcess={vi.fn()} />
       </MemoryRouter>,
     );
     expect(expanded).toContain('billing / src/index.ts');

@@ -55,6 +55,8 @@ export function describeStructure(node: AtomicNode, ctx: Context): NodeDocument 
 /** Для компактной публикации сохраняем все адреса, необходимые для проверки документации. */
 export function compactGraph(graph: NodeGraph, ctx: Context): NodeGraph {
   const keep = new Set<string>();
+  for (const signal of graph.anomalies ?? [])
+    for (const item of signal.evidence) keep.add(item.nodeId);
   for (const doc of graph.documentation) {
     keep.add(doc.id);
     doc.sources.forEach((id) => keep.add(id));

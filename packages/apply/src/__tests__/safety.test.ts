@@ -30,6 +30,8 @@ describe('resolveInside', () => {
 
   it('не даёт переписать файлы с секретами и настройками реестра', () => {
     expect(() => resolveInside(ROOT, '.env')).toThrow(UnsafePathError);
+    expect(() => resolveInside(ROOT, '.env.cognidoc')).toThrow(UnsafePathError);
+    expect(() => resolveInside(ROOT, 'apps/site/.ENV.COGNIDOC')).toThrow(UnsafePathError);
     expect(() => resolveInside(ROOT, 'packages/core/.npmrc')).toThrow(UnsafePathError);
   });
 });

@@ -42,7 +42,10 @@ export function worldClient(universe: string, concurrency: number, timeout: numb
       // Участник посылает heartbeat каждые 15 с, включая ожидание модели.
       const budget = stream
         ? Math.max(timeout, 60000)
-        : path === '/api/plan' || path === '/api/node-research/deep/plan'
+        : path === '/api/plan' ||
+            path === '/api/node-research/deep/plan' ||
+            path === '/api/anomalies/discover' ||
+            path === '/api/anomalies/investigate'
           ? Math.max(timeout, 600000)
           : Math.min(timeout, path === '/api/health' ? 1500 : 15000);
       const deadline = new AbortController();
@@ -53,6 +56,7 @@ export function worldClient(universe: string, concurrency: number, timeout: numb
       try {
         res = await fetch(member.url + path, {
           redirect: 'error',
+          ...(!body && binding ? { headers: { 'X-Cognidoc-Node': binding } } : {}),
           ...(head ? { method: 'HEAD' } : {}),
           signal: combined.signal,
           ...(body
@@ -111,7 +115,13 @@ export function worldClient(universe: string, concurrency: number, timeout: numb
     });
   }
 
-  async function search(members: WorldMember[], query: string, signal: AbortSignal, chat = false) {
+  async function search(
+    members: WorldMember[],
+    query: string,
+    signal: AbortSignal,
+    chat = false,
+    priority = new Set<string>(),
+  ) {
     const outcomes = await Promise.allSettled(
       members.map((member) =>
         request(
@@ -125,7 +135,20 @@ export function worldClient(universe: string, concurrency: number, timeout: numb
               throw new Error('Галактика фрагмента не совпадает с индексом участника');
             return data;
           },
-          { body: { universe, galaxyName: member.galaxyName, query, ...(chat && { chat }) } },
+          {
+            body: {
+              universe,
+              galaxyName: member.galaxyName,
+              query: [
+                query,
+                ...[...priority]
+                  .filter((path) => path.startsWith(member.galaxyName + ':'))
+                  .map((path) => path.slice(member.galaxyName.length + 1))
+                  .filter((path) => !query.includes(path)),
+              ].join('\n'),
+              ...(chat && { chat }),
+            },
+          },
         ),
       ),
     );
@@ -136,7 +159,11 @@ export function worldClient(universe: string, concurrency: number, timeout: numb
       failures.push({ galaxyName: members[i]!.galaxyName, error: reason(outcome.reason) });
       return [];
     });
-    const result: WorldResult = { hits: rank(query, rows), partial: !!failures.length, failures };
+    const result: WorldResult = {
+      hits: rank(query, rows, priority),
+      partial: !!failures.length,
+      failures,
+    };
     return { result, rows };
   }
 

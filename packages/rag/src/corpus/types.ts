@@ -252,6 +252,13 @@ export type CorpusSource = {
   pages: CorpusPage[];
   /** Передача материала от исследователя ответчику без повторного анализа файлов. */
   research?: ResearchEvidence;
+  /** Только у локального снимка. Имена для уточнения ещё не являются свидетельствами. */
+  review?: {
+    candidates: string[];
+    /** Разрешить относительные импорты, которых ещё нет в опубликованном каталоге. */
+    discover?: () => Promise<void>;
+    read: (path: string) => Promise<string[] | undefined>;
+  };
   /** Строки файла по пути: одно чтение на файл за прогон. */
   lines(relPath: string): string[];
   /** Участок кода по номерам строк, 1-based включительно. */

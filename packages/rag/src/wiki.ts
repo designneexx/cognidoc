@@ -12,6 +12,7 @@ import { abortable, controlledLlm, createResearchControl, type RunControl } from
 import type { ChatEvent } from './chat/events';
 import { withChatMetrics, withCoreChatMetrics } from './chat/metrics';
 import { runChat } from './chat/session';
+import { historyMessages } from './chat/stages/budget';
 import type { SemanticSearch } from './chat/stages/search';
 import { reduceQuestion } from './chat/stages/understand';
 import { createState } from './chat/state';
@@ -44,6 +45,7 @@ import { explicitPaths } from './planner/select';
 import { createExplorer } from './research/explore';
 import { createQuestionGuidance, type QuestionGuidance } from './research/questions';
 import { buildCorpusMap, type CorpusMap } from './retrieve/map';
+import type { AskRequest } from './schemas/routing';
 
 /**
  * «Спроси Вики» целиком: корпус и карта связей в памяти, один разговор.
@@ -83,6 +85,7 @@ export type Wiki = {
       guidance?: QuestionGuidance;
       control?: RunControl;
       parent?: ResearchRun;
+      continuationRead?: AskRequest['continuationRead'];
       approved?: ResearchRun[];
     },
   ): Promise<void>;
@@ -101,6 +104,23 @@ export type Wiki = {
   documentation(): Promise<StoredDocumentation | undefined>;
   suggestions(): Promise<string[]>;
 };
+
+/** В сохранённом ответе остаются и опровергнутые фразы. Для продолжения
+ * такого разговора берём только тезисы с проверенным основанием. */
+function reviewedContext(parent?: ResearchRun): string | undefined {
+  const done = parent?.trace.find(
+    (event): event is Extract<ChatEvent, { type: 'done' }> =>
+      !!event && typeof event === 'object' && 'type' in event && event.type === 'done',
+  );
+  const report = done?.verification;
+  if (
+    !report?.refuted?.length &&
+    !report?.details?.citations?.length &&
+    !report?.details?.claims?.length
+  )
+    return;
+  return (report.confirmed ?? []).map(({ claim }) => claim).join('\n');
+}
 
 export type WikiOptions = {
   pinRoot?: boolean;
@@ -364,7 +384,6 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
         `УТОЧНЕНИЕ ПОЛЬЗОВАТЕЛЯ: ${question}`,
       ].join('\n\n');
     const relevant = history
-      .slice(-resolved.historyTurns)
       .map((message) => `${message.role}: ${message.content}`)
       .join('\n')
       .slice(-60_000);
@@ -416,10 +435,17 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
         const guidance = chatOptions?.guidance ?? createQuestionGuidance(send);
         try {
           await control.checkpoint();
+          const parent = chatOptions?.parent;
+          const reviewed = reviewedContext(parent);
+          // История из клиента может содержать вторую копию того же ответа,
+          // включая сокращённую версию, которую нельзя сравнить посимвольно.
+          const history = historyMessages(chatOptions?.history, resolved.historyTurns).filter(
+            (message) => reviewed === undefined || message.role !== 'assistant',
+          );
           const task = await contextualQuestion(
             question,
-            chatOptions?.parent,
-            chatOptions?.history,
+            parent && reviewed !== undefined ? { ...parent, answer: reviewed } : parent,
+            history,
           );
           const state = createState({
             question: task,
@@ -451,7 +477,8 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
             config: resolved,
             control,
             emit: send,
-            parent: chatOptions?.parent,
+            parent,
+            continuationRead: chatOptions?.continuationRead,
             approved: chatOptions?.approved,
             guidance,
           });
@@ -465,6 +492,7 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
             (snapshot, output) =>
               runChat({
                 question: guidance.question(task),
+                topic: question,
                 source: snapshot.source,
                 map: buildCorpusMap(snapshot.source.pages),
                 prepared: snapshot,
@@ -473,7 +501,7 @@ export async function createWiki(projectDir: string, options: WikiOptions = {}):
                 emit: output,
                 isAlive: () => alive() && !control.signal.aborted,
                 semantic: semanticFor(generation, control.signal),
-                ...(chatOptions?.history ? { history: chatOptions.history } : {}),
+                ...(history.length ? { history } : {}),
                 ...(chatOptions?.mode ? { mode: chatOptions.mode } : {}),
               }),
             send,

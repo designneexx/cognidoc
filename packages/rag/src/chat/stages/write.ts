@@ -2,27 +2,23 @@ import type { RagConfig } from '../../config';
 import type { CorpusSource } from '../../corpus/load';
 import { readingSource, sourceNotice } from '../../corpus/source';
 import type { CorpusPage } from '../../corpus/types';
-import {
-  INCOMPLETE_RESPONSE_WARNING,
-  IncompleteResponseError,
-  withIncompleteResponseWarning,
-  type ChatMessage,
-  type Llm,
-} from '../../llm';
+import { IncompleteResponseError, type ChatMessage, type Llm } from '../../llm';
 import { renderSourceExcerpt } from '../../research/excerpts';
 import { allocateByNeed, truncate } from '../../retrieve/budget';
+import { CITATION_RULE, Citations, pageBlock, type CitationBlock } from '../citations';
+import { reviewDiagnosis } from '../diagnosis';
 import type { Emit } from '../events';
 import { account, type ChatState } from '../state';
 import { contextMessages, promptQuestion } from './budget';
 import {
   GAP_CLOSE,
   GAP_OPEN,
-  missingGaps,
-  resolveGaps,
-  splitGaps,
+  nextRepair,
+  repairResult,
+  unshown,
+  SUPPLEMENT_SHORTENED,
   visibleLength,
   withSupplement,
-  type CodeGap,
 } from './repair';
 import { renderResearchEvidence, researchEvidenceSize } from './researchEvidence';
 
@@ -79,7 +75,7 @@ const SYSTEM = [
   GAP_OPEN,
   'src/файл.ts:120-160',
   GAP_CLOSE,
-  'Только пути из перечня единиц и точные диапазоны: блок будет прочитан,',
+  'Только пути из перечня единиц и до шести небольших точных диапазонов. Запрашивай только новые строки, не повторяй уже переданные фрагменты. Блок будет прочитан,',
   'и ответ переписан с этими строками. Фразы «тело не приведено», «содержимое',
   'не показано» бесполезны — их место занимает блок.',
   '',
@@ -105,7 +101,7 @@ const SYSTEM = [
   'и раскрывать важные условия, связи и ограничения. На простой вопрос отвечай короче;',
   'не растягивай ответ ради объёма. Явно запрошенные формат и полнота результата важнее обычной краткости:',
   'готовые документы и несколько материалов не сокращай до общего обзора.',
-  'Ссылайся на источники, называя путь в обратных кавычках.',
+  CITATION_RULE,
   'Отвечай по-русски, markdown-ом.',
 ].join('\n');
 
@@ -124,7 +120,8 @@ const SHORT_SYSTEM = [
   'Не пиши вместо блока «не показано», «тела нет»: назови путь в блоке — его прочтут.',
   'Обычно достаточно одного-двух предложений. Не составляй разделы и списки, если без них можно ответить.',
   'Если явно запрошены готовые документы или несколько материалов, сохрани их формат и полноту.',
-  'Ссылайся на источники, называя путь в обратных кавычках. Отвечай по-русски, markdown-ом.',
+  CITATION_RULE,
+  'Отвечай по-русски, markdown-ом.',
 ].join('\n');
 
 const DETAILED_UNITS = 4;
@@ -181,7 +178,7 @@ function renderUnit(
   page: CorpusPage,
   budget: number,
   question: string,
-): { text: string; truncated: boolean; sourceComplete: boolean } {
+): { text: string; truncated: boolean; sourceComplete: boolean; source?: string } {
   const raw = page.raw ?? '';
   const description = page.text;
   const boilerplate = page.summary
@@ -216,6 +213,7 @@ function renderUnit(
 
   return {
     text: truncate(text, budget),
+    source,
     truncated: descriptionCut || raw.length > sourceShare,
     sourceComplete:
       raw.length <= sourceShare &&
@@ -229,6 +227,8 @@ function renderDetails(
   pages: CorpusPage[],
   budget: number,
   config: RagConfig,
+  citations: Citations,
+  proofs: CitationBlock[],
   allSelected = false,
   question = '',
 ): { text: string; truncated: string[]; complete: string[] } {
@@ -274,7 +274,11 @@ function renderDetails(
   }));
 
   const details = rendered
-    .map((item) => `### \`${item.path}\`\n\n${item.text}`)
+    .map((item, index) => {
+      const block = `### \`${item.path}\` ${citations.label(item.path)}\n\n${item.text}`;
+      if (item.text.trim()) proofs.push(pageBlock(detailed[index]!, block, item.source));
+      return block;
+    })
     .join('\n\n---\n\n');
 
   return {
@@ -324,13 +328,7 @@ async function streamAnswer(params: {
     params.emit({ type: 'delta', text: tail.slice(shown) });
   }
 
-  if (answer.stop === 'length') {
-    const warning = `${answer.text.trimEnd() ? '\n\n' : ''}${INCOMPLETE_RESPONSE_WARNING}`;
-    params.emit({ type: 'delta', text: warning });
-    return { text: answer.text, incomplete: true };
-  }
-
-  return { text: answer.text, incomplete: false };
+  return { text: answer.text, incomplete: answer.stop === 'length' };
 }
 
 /** Сколько раз дочитывать по заявке: дальше это уже перебор материала. */
@@ -347,22 +345,30 @@ async function repairOnce(params: {
   supplement: string;
   resolved: { text: string; paths: string[] };
   config: RagConfig;
-}): Promise<{ body: string; gaps: CodeGap[] }> {
+  citations: Citations;
+  proofs: CitationBlock[];
+}): Promise<{ draft: string; shortened: boolean }> {
   params.emit({
     type: 'stage',
     stage: 'write',
     note: `Дочитываю: ${params.resolved.paths.join(', ')}`,
   });
 
+  let shown = '';
   const messages = withSupplement(params.messages, params.supplement, params.body, {
+    shown: (text) => {
+      shown = text;
+    },
     config: params.config,
     question: promptQuestion(params.state),
   });
   account(params.state, messages);
 
   const draft = await params.llm.complete({ model: params.model, messages });
+  params.citations.local(params.proofs, shown);
+  if (!shown.startsWith(params.resolved.text)) unshown(params.citations, params.proofs, shown);
 
-  return splitGaps(draft);
+  return { draft, shortened: !shown.startsWith(params.resolved.text) };
 }
 
 /**
@@ -380,28 +386,37 @@ async function repairAnswer(params: {
   llm: Llm;
   config: RagConfig;
   emit: Emit;
-  body: string;
-  gaps: CodeGap[];
+  text: string;
+  citations: Citations;
   incomplete?: boolean;
 }): Promise<{ text: string; paths: string[]; incomplete: boolean }> {
-  let body = params.body;
-  let gaps = params.gaps;
+  let draft = params.text;
+  let body = '';
+  const reasons = new Set<string>();
   let supplement = '';
   let incomplete = params.incomplete ?? false;
   const paths = new Set<string>();
+  const proofs: CitationBlock[] = [];
 
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const present = [...params.present, ...paths];
-    const wanted = missingGaps({ body, explicit: gaps, source: params.source, present });
-    const resolved = resolveGaps({ gaps: wanted, source: params.source });
-    if (resolved.paths.length === 0) break;
+  for (let attempt = 0; attempt <= MAX_ATTEMPTS; attempt++) {
+    const repair = nextRepair({
+      text: draft,
+      source: params.source,
+      present: [...params.present, ...paths],
+      proofs,
+      reasons,
+      canRead: attempt < MAX_ATTEMPTS,
+      citations: params.citations,
+    });
+    body = repair.body;
+    const { resolved } = repair;
+    if (!resolved) break;
 
     for (const path of resolved.paths) paths.add(path);
     supplement = [resolved.text, supplement].filter(Boolean).join('\n\n');
 
-    let next: { body: string; gaps: CodeGap[] };
     try {
-      next = await repairOnce({
+      const next = await repairOnce({
         messages: params.messages,
         state: params.state,
         llm: params.llm,
@@ -409,30 +424,28 @@ async function repairAnswer(params: {
         emit: params.emit,
         body,
         supplement,
+        citations: params.citations,
+        proofs,
         resolved,
         config: params.config,
       });
+      draft = next.draft;
+      if (next.shortened) reasons.add(SUPPLEMENT_SHORTENED);
     } catch (error) {
       if (!(error instanceof IncompleteResponseError)) throw error;
-      if (!incomplete) {
-        params.emit({
-          type: 'delta',
-          text: `${body.trimEnd() ? '\n\n' : ''}${INCOMPLETE_RESPONSE_WARNING}`,
-        });
-      }
+      unshown(params.citations, proofs, '');
       incomplete = true;
       break;
     }
 
-    body = next.body;
-    gaps = next.gaps;
     incomplete = false;
   }
 
+  const result = repairResult(params.citations, reasons, incomplete);
   return {
-    text: incomplete ? withIncompleteResponseWarning(body) : body,
+    text: body,
     paths: [...paths],
-    incomplete,
+    incomplete: result.incomplete,
   };
 }
 
@@ -446,6 +459,7 @@ export async function writeSingle(params: {
   config: RagConfig;
   mode?: 'chat' | 'reasoning' | 'full' | 'short';
   allSelected?: boolean;
+  citations?: Citations;
   emit: Emit;
 }): Promise<{ truncated: string[]; text: string; incomplete: boolean }> {
   params.emit({ type: 'stage', stage: 'write', note: 'Пишу ответ' });
@@ -454,6 +468,8 @@ export async function writeSingle(params: {
 
   let truncated: string[] = [];
   let present: string[] = [];
+  const citations = params.citations ?? new Citations();
+  const proofs: CitationBlock[] = [];
   const question = promptQuestion(params.state);
   const messages = contextMessages({
     system: params.mode === 'short' ? SHORT_SYSTEM : SYSTEM,
@@ -471,7 +487,9 @@ export async function writeSingle(params: {
       {
         heading: 'МАТЕРИАЛ:',
         text: params.pages.map((page) => page.raw || page.text).join('\n'),
+        shown: (text) => citations.local(proofs, text),
         render: (limit) => {
+          proofs.length = 0;
           const [evidenceLimit] = allocateByNeed(
             [researchEvidenceSize(params.source.research), Number.MAX_SAFE_INTEGER],
             limit,
@@ -480,11 +498,14 @@ export async function writeSingle(params: {
             params.source.research,
             evidenceLimit ?? 0,
             question,
+            proofs,
           );
           const material = renderDetails(
             params.pages,
             Math.max(0, limit - evidence.length - (evidence ? 2 : 0)),
             params.config,
+            citations,
+            proofs,
             params.allSelected,
             question,
           );
@@ -515,7 +536,6 @@ export async function writeSingle(params: {
     emit: params.emit,
   });
 
-  const { body, gaps } = splitGaps(answer.text);
   const repaired = await repairAnswer({
     messages,
     state: params.state,
@@ -524,14 +544,26 @@ export async function writeSingle(params: {
     llm: params.llm,
     config: params.config,
     emit: params.emit,
-    body,
-    gaps,
+    text: answer.text,
     incomplete: answer.incomplete,
+    citations,
   });
 
+  const checked = citations.check(repaired.text);
+  params.emit({ type: 'answer-done', text: checked.text });
+  const final = await reviewDiagnosis({
+    text: checked.text,
+    source: params.source,
+    question,
+    citations,
+    config: params.config,
+    llm: params.llm,
+    emit: params.emit,
+    account: (messages) => account(params.state, messages),
+  });
   return {
     truncated: [...new Set([...truncated, ...repaired.paths])],
-    incomplete: repaired.incomplete,
-    text: repaired.text,
+    incomplete: repaired.incomplete || checked.rejected || final.rejected,
+    text: checked.text,
   };
 }

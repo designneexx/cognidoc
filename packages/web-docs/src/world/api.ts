@@ -112,6 +112,7 @@ export async function loadWorld(
 ): Promise<World | null> {
   const info = await readJson<World & { world?: boolean; chatScope?: string }>('/api/health', {
     signal,
+    cache: 'no-store',
   });
   if (info.chatScope) onScope?.(info.chatScope);
   if (!info.world) return null;
@@ -123,6 +124,50 @@ export async function loadWorld(
     throw new Error('Сервис не передал состав вселенной.');
   }
   return info;
+}
+
+/** До успешного /health неизвестны и режим, и область истории. */
+export function connectToRag(
+  signal: AbortSignal,
+  ready: (world: World | null, chatScope?: string) => void,
+  unavailable: (reason: string) => void,
+) {
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let delay = 2000;
+
+  async function probe() {
+    if (signal.aborted) return;
+    const request = new AbortController();
+    const cancel = () => request.abort();
+    signal.addEventListener('abort', cancel, { once: true });
+    const timeout = setTimeout(cancel, 10_000);
+    let scope: string | undefined;
+    let world: World | null;
+    try {
+      world = await loadWorld(request.signal, (value) => {
+        scope = value;
+      });
+    } catch (error) {
+      if (signal.aborted) return;
+      unavailable(
+        request.signal.aborted
+          ? 'Сервис не ответил за 10 секунд.'
+          : error instanceof Error
+            ? error.message
+            : 'Сервис недоступен.',
+      );
+      retry = setTimeout(() => void probe(), delay);
+      delay = Math.min(30_000, delay * 2);
+      return;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', cancel);
+    }
+    if (!signal.aborted) ready(world, scope);
+  }
+
+  signal.addEventListener('abort', () => clearTimeout(retry), { once: true });
+  void probe();
 }
 
 export async function worldSearch(

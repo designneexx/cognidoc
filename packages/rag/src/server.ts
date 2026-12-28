@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import {
@@ -11,6 +12,7 @@ import {
 import { projectSettingsSchema } from '@cognidoc/config';
 import type { CoreSettings, RagSettings, WorldSettings } from '@cognidoc/contracts';
 import express from 'express';
+import { registerAnomalies } from './anomalies/routes';
 import { createResearchControl } from './chat/control';
 import { registerChatRoutes } from './chat/routes';
 import { parseDocumentation } from './corpus/load';
@@ -100,10 +102,9 @@ export async function startServer(
 ): Promise<void> {
   const app = await createApp(projectDir, settings, coreSettings, worldSettings);
   const local = worldSettings.world || worldSettings.universe;
-  const ready = () =>
-    log.info('Cognidoc слушает http://' + (local ? '127.0.0.1' : 'localhost') + ':' + port);
-  if (local) app.listen(port, '127.0.0.1', ready);
-  else app.listen(port, ready);
+  const server = local ? app.listen(port, '127.0.0.1') : app.listen(port);
+  await once(server, 'listening');
+  log.info('Cognidoc слушает http://' + (local ? '127.0.0.1' : 'localhost') + ':' + port);
 }
 
 export async function createApp(
@@ -136,8 +137,8 @@ export async function createApp(
   });
 
   if (world && universe && galaxies) {
-    registerWorldHistory(app, settings, universe, galaxies, rootId);
-    worldRoutes(app, universe, galaxies, settings, coreSettings?.concurrency);
+    const anomalyHistory = registerWorldHistory(app, settings, universe, galaxies, rootId);
+    worldRoutes(app, universe, galaxies, settings, coreSettings?.concurrency, anomalyHistory);
     return app;
   }
   const wiki =
@@ -512,6 +513,7 @@ export async function createApp(
    */
   registerChatRoutes(app, wiki);
   bindWorldNodeRequests(app, target, wiki.index());
+  registerAnomalies(app, wiki.index(), projectDir, scope, settings, galaxyName);
   registerNodeRoutes(app, createNodeDocuments(wiki.index(), projectDir, coreSettings));
 
   return app;

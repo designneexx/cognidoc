@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { FILE_MARKS, fileLabel, toneOf } from '../ask/fileStatus';
 import type { ProcLine, Process, ReadMark } from '../ask/turn';
 import { findPage } from '../docs/doc';
@@ -160,10 +161,12 @@ export function ProcessPanel({
   value,
   open,
   onToggle,
+  children,
 }: {
   value: Process;
   open: boolean;
   onToggle: () => void;
+  children?: ReactNode;
 }) {
   if (!value.lines.length && !value.usage) return null;
 
@@ -194,6 +197,7 @@ export function ProcessPanel({
 
       {open ? (
         <div className="proc__body">
+          {children}
           {value.usage && <UsageDetails usage={value.usage} />}
           {value.lines.map((line, index) => (
             <Line key={index} line={line} />

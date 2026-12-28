@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -8,11 +9,13 @@ import { startServer } from '../server';
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   listen: vi.fn(),
+  info: vi.fn(),
   documentation: vi.fn(),
 }));
 vi.mock('express', () => ({
   default: Object.assign(
     () => ({
+      all: vi.fn(),
       get: mocks.get,
       post: vi.fn(),
       put: vi.fn(),
@@ -25,6 +28,7 @@ vi.mock('express', () => ({
   ),
 }));
 vi.mock('../chat/routes', () => ({ registerChatRoutes: vi.fn() }));
+vi.mock('../logger', () => ({ log: { info: mocks.info } }));
 vi.mock('../wiki', () => ({
   createWiki: async () => ({
     documentation: mocks.documentation,
@@ -35,6 +39,11 @@ vi.mock('../wiki', () => ({
 const roots: string[] = [];
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.listen.mockImplementation(() => {
+    const server = new EventEmitter();
+    queueMicrotask(() => server.emit('listening'));
+    return server;
+  });
 });
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -83,7 +92,19 @@ async function fixture(explicitHasSource = false) {
 describe('Source API root matches research', () => {
   it('binds a galaxy to loopback when it joins a universe', async () => {
     await startServer('.', 5729, {}, {}, { universe: 'rail', galaxyName: 'tickets' });
-    expect(mocks.listen).toHaveBeenCalledWith(5729, '127.0.0.1', expect.any(Function));
+    expect(mocks.listen).toHaveBeenCalledWith(5729, '127.0.0.1');
+    expect(mocks.info).toHaveBeenCalledWith('Cognidoc слушает http://127.0.0.1:5729');
+  });
+
+  it('rejects an occupied port without announcing readiness', async () => {
+    const error = Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE' });
+    mocks.listen.mockImplementationOnce(() => {
+      const server = new EventEmitter();
+      queueMicrotask(() => server.emit('error', error));
+      return server;
+    });
+    await expect(startServer('.', 4455)).rejects.toBe(error);
+    expect(mocks.info).not.toHaveBeenCalled();
   });
 
   it('uses documentation fallback for both the source header and entity contents', async () => {

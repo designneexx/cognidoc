@@ -1,6 +1,7 @@
 import type { ResearchEvidence } from '../../corpus/types';
 import { renderSourceExcerpt } from '../../research/excerpts';
 import { allocateByNeed, truncate } from '../../retrieve/budget';
+import type { CitationBlock } from '../citations';
 
 const HEADING = [
   'СОХРАНЁННЫЕ МАТЕРИАЛЫ ИССЛЕДОВАНИЯ:',
@@ -24,6 +25,7 @@ function entries(evidence: ResearchEvidence) {
       heading: `Выбранный исходник ${item.path}:${item.fromLine}-${item.toLine}:`,
       text: item.text,
       fromLine: item.fromLine,
+      path: item.path,
     })),
   ];
 }
@@ -53,6 +55,7 @@ export function renderResearchEvidence(
   evidence: ResearchEvidence | undefined,
   budget: number,
   question: string,
+  proofs?: CitationBlock[],
 ): string {
   if (!evidence || !researchEvidenceSize(evidence) || budget <= HEADING.length) return '';
   const items = entries(evidence);
@@ -70,7 +73,11 @@ export function renderResearchEvidence(
       item.fromLine === undefined
         ? truncate(item.text, limit)
         : renderSourceExcerpt(item.text, limit, question, item.fromLine);
-    return text ? [`${item.heading}\n${text}`] : [];
+    if (!text) return [];
+    const rendered = `${item.heading}\n${text}`;
+    if (item.fromLine !== undefined)
+      proofs?.push({ path: item.path, rendered, raw: text, numbered: true });
+    return [rendered];
   });
   return rendered.length ? truncate([HEADING, ...rendered].join('\n\n'), budget) : '';
 }

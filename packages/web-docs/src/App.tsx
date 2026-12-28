@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom';
 import { chatActions, connectChats, useChats } from './ask/sessions';
+import { Anomalies } from './components/Anomalies';
 import { AskWiki } from './components/AskWiki';
 import { DisplaySettings } from './components/DisplaySettings';
 import { Sidebar } from './components/Sidebar';
 import { Visualization } from './components/Visualization';
 import { loadDocumentation, useDocumentation } from './docs/doc';
-import { loadWorld, type World } from './world/api';
+import { connectToRag, type World } from './world/api';
 import { WorldView } from './world/WorldView';
 
 const THEMES = [
@@ -27,27 +28,25 @@ export function WikiRoutes({ world }: { world?: World }) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const visualize = !world && pathname === '/visualization';
-  const browse = world && pathname !== '/ask' && !pathname.startsWith('/ask/');
+  const anomalies = pathname === '/anomalies';
+  const browse = world && !anomalies && pathname !== '/ask' && !pathname.startsWith('/ask/');
+  const inChat = !visualize && !anomalies && !browse;
   const requested = pathname.startsWith('/ask/') ? pathname.slice('/ask/'.length) : undefined;
   const selected = chats.find((chat) => chat.id === requested)?.id ?? activeId;
   useEffect(() => {
-    if (visualize || browse) return;
+    if (!inChat) return;
     chatActions.select(selected);
     if (pathname !== `/ask/${selected}`) navigate(`/ask/${selected}`, { replace: true });
-  }, [selected, pathname, navigate, visualize, browse]);
+  }, [selected, pathname, navigate, inChat]);
   // Контроллер потока остаётся смонтированным при переключении разговора.
-  // Только активный чат рисует интерфейс и граф; удаление размонтирует его.
+  // Только активный чат рисует интерфейс. Удаление размонтирует контроллер.
   return (
     <>
       {chats.map((chat) => (
-        <AskWiki
-          key={chat.id}
-          chat={chat}
-          world={world}
-          active={!visualize && !browse && chat.id === selected}
-        />
+        <AskWiki key={chat.id} chat={chat} world={world} active={inChat && chat.id === selected} />
       ))}
       {visualize && <Visualization />}
+      {anomalies && <Anomalies world={world} />}
       {browse && <WorldView world={world} />}
     </>
   );
@@ -56,6 +55,8 @@ export function WikiRoutes({ world }: { world?: World }) {
 function Layout() {
   const doc = useDocumentation();
   const [world, setWorld] = useState<World | null>();
+  const [connectionError, setConnectionError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
   const [theme, setTheme] = useState<Theme>(() => {
     if (typeof window === 'undefined') return 'github-dark';
     const saved = window.localStorage.getItem('web-docs-theme');
@@ -71,24 +72,34 @@ function Layout() {
     const controller = new AbortController();
     // Сначала определяем режим. Мировая документация никогда не должна попадать
     // в глобальный кэш одиночной галактики, в том числе после ответа в чате.
-    let chatScope: string | undefined;
-    void loadWorld(controller.signal, (value) => {
-      chatScope = value;
-    })
-      .catch(() => undefined)
-      .then(async (info) => {
-        if (controller.signal.aborted) return;
+    setConnectionError(undefined);
+    connectToRag(
+      controller.signal,
+      async (info, chatScope) => {
+        setConnectionError(undefined);
         if (!info) void loadDocumentation();
         await connectChats(controller.signal, info, chatScope);
-        if (!controller.signal.aborted) setWorld(info ?? null);
-      });
+        if (!controller.signal.aborted) setWorld(info);
+      },
+      setConnectionError,
+    );
     return () => controller.abort();
-  }, []);
+  }, [attempt]);
 
   if (world === undefined)
     return (
       <main className="content" role="status">
-        Подключаюсь к Cognidoc…
+        {connectionError ? (
+          <>
+            <p>Нет связи с Cognidoc. Повторяю подключение автоматически.</p>
+            <p>{connectionError}</p>
+            <button type="button" onClick={() => setAttempt((value) => value + 1)}>
+              Подключиться сейчас
+            </button>
+          </>
+        ) : (
+          'Подключаюсь к Cognidoc…'
+        )}
       </main>
     );
   return (

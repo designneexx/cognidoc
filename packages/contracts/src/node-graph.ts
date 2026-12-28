@@ -141,6 +141,7 @@ export type NodeTestLink = {
 };
 
 export type NodeGraph = {
+  anomalies?: import('./anomalies.js').AnomalySignal[];
   version: 1;
   projectId: string;
   nodes: AtomicNode[];

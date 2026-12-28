@@ -10,7 +10,7 @@ import { REPRESENTATION_DIR } from './corpus/artifact';
  * потому что «ноль страниц» выглядит как «документация не сгенерирована».
  */
 
-const MARKERS = [REPRESENTATION_DIR, '.env', 'package-lock.json'];
+const MARKERS = [REPRESENTATION_DIR, '.env.cognidoc', '.env', 'package-lock.json'];
 
 function isRoot(dir: string): boolean {
   return MARKERS.some((marker) => existsSync(join(dir, marker)));

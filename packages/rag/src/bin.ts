@@ -1,10 +1,9 @@
 #!/usr/bin/env node
-import { loadProjectConfig } from '@cognidoc/config';
+import { loadProjectConfig, loadProjectEnv } from '@cognidoc/config';
 import type { ProjectSettings } from '@cognidoc/contracts';
 import { withProjectGenerationLock, withPublicationProgress } from '@cognidoc/core';
 import { Command } from 'commander';
-import dotenv from 'dotenv';
-import { join } from 'pathe';
+import { verificationText } from './chat/sufficiency';
 import { createAnswerTranscript } from './chat/transcript';
 import { syncPreparedDocumentation } from './core-ports/output';
 import { readArtifact } from './corpus/artifact';
@@ -44,7 +43,7 @@ function describeSync(result: SyncResult | undefined | null): string {
 
 /** Загружаем окружение до исполнения конфигурации выбранной галактики. */
 async function settingsFor(dir: string, explicit?: string): Promise<ProjectSettings> {
-  dotenv.config({ path: join(findProjectRoot(dir), '.env'), quiet: true });
+  loadProjectEnv(dir);
   const { settings } = await loadProjectConfig({
     ...(explicit ? { explicit } : {}),
     start: dir,
@@ -61,18 +60,15 @@ program
   .command('serve')
   .description('Поднять HTTP-сервис для фронта')
   .option('-d, --dir <path>', 'корень проекта', defaultDir())
-  .option('-p, --port <number>', 'порт', String(DEFAULT_PORT))
+  .option('-p, --port <number>', 'порт RAG (по умолчанию COGNIDOC_RAG_PORT или 4455)')
   .option('-c, --config <файл>', 'файл конфигурации cognidoc.config.*')
-  .action(async (options: { dir: string; port: string; config?: string }) => {
+  .action(async (options: { dir: string; port?: string; config?: string }) => {
     const settings = await settingsFor(options.dir, options.config);
+    const port = Number(options.port ?? (process.env.COGNIDOC_RAG_PORT?.trim() || DEFAULT_PORT));
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      throw new Error('Проверьте --port или COGNIDOC_RAG_PORT. Допустимы порты от 1 до 65535.');
 
-    await startServer(
-      options.dir,
-      Number.parseInt(options.port, 10) || DEFAULT_PORT,
-      settings.rag,
-      settings.core ?? {},
-      settings,
-    );
+    await startServer(options.dir, port, settings.rag, settings.core ?? {}, settings);
   });
 
 program
@@ -105,11 +101,13 @@ program
         process.stdout.write(`\n\nУточнённый ответ:\n${event.text}`);
       }
       if (!streaming && event.type === 'done') process.stdout.write(`${transcript.text()}\n`);
+      if (event.type === 'done' && event.verification)
+        process.stdout.write('\n' + verificationText(event.verification) + '\n');
       if (options.quiet) {
         return;
       }
 
-      if (event.type === 'stage') process.stderr.write(`· ${event.note}\n`);
+      if (event.type === 'stage' && !event.verification) process.stderr.write(`· ${event.note}\n`);
       if (event.type === 'missing') {
         const what = event.items.map((item) => item.what).join('; ');
         process.stderr.write(`⚠ не хватает: ${what}\n`);

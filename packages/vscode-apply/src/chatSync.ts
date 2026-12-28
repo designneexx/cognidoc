@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PlanTarget } from '@cognidoc/apply';
+import { readVerification, type AnswerVerification } from './chatVerification';
 import { isRecord } from './serverClient';
 
 export type Scope = 'all' | { galaxyName: string };
@@ -21,6 +22,13 @@ export type SharedTurn = {
   planCoverage?: unknown;
   sections?: { title: string; summary: string; body: string; index: number; writing: boolean }[];
   summary?: string;
+  questions?: {
+    items: { id: string; text: string; status: 'open' | 'resolved' }[];
+    selectedIds: string[];
+    revision: number;
+    accepting: boolean;
+  };
+  verification?: AnswerVerification;
   sources?: string[];
   truncatedSources?: string[];
   worldResult?: unknown;
@@ -79,8 +87,18 @@ function rowOf(value: unknown): Row {
           (isRecord(c.world) &&
             (c.world.scope === 'all' ||
               (isRecord(c.world.scope) && typeof c.world.scope.galaxyName === 'string')))))
-    )
-      return value as Row;
+    ) {
+      const row = value as Row;
+      for (const turn of row.chat?.messages ?? []) {
+        if (turn.verification !== undefined) {
+          turn.verification =
+            row.chat?.mode !== 'plan' && turn.role === 'assistant' && !turn.streaming
+              ? readVerification(turn.verification)
+              : undefined;
+        }
+      }
+      return row;
+    }
   }
   throw new Error('В RAG повреждена запись чата.');
 }
@@ -156,7 +174,13 @@ export class RemoteHistory {
     return next;
   }
 
-  async start(selected: Row | undefined, mode: Mode, text: string, scope: Scope) {
+  async start(
+    selected: Row | undefined,
+    mode: Mode,
+    text: string,
+    scope: Scope,
+    keepDraft = false,
+  ) {
     if (selected && !selected.chat) throw new Error('Чат уже удалён. Создайте новый.');
     if (live(selected?.chat)) throw new Error('Дождитесь окончания ответа в другом окне.');
     const now = Date.now();
@@ -188,7 +212,7 @@ export class RemoteHistory {
       process: { lines: [], working: true, error: false },
     };
     chat.messages.push({ role: 'user', content: text }, turn);
-    chat.draft = '';
+    if (!keepDraft) chat.draft = '';
     chat.updatedAt = now;
     let revision = (await this.save({ id: chat.id, revision: selected?.revision ?? 0, chat }))
       .revision;

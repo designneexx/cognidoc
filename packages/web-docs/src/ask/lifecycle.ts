@@ -62,22 +62,31 @@ export function applyResearchEvent(
   };
 }
 
+/** Текст для читателя остаётся целым. Спорный ответ в следующем запросе
+ * представляют только подтверждённые тезисы, без сводки и замечаний Критика. */
+function historyText(turn: ChatTurn): string {
+  const report = turn.verification;
+  if (
+    turn.role === 'assistant' &&
+    report &&
+    (report.refuted.length || report.details?.citations.length || report.details?.claims.length)
+  )
+    return report.confirmed.map((item) => item.claim).join('\n\n');
+  if (turn.sections?.length) {
+    return [
+      turn.summary,
+      ...turn.sections.map((section) => `${section.title}\n${section.body || section.summary}`),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+  return [turn.summary, turn.content].filter(Boolean).join('\n\n');
+}
+
 /** Разделы сохраняются в истории; сетевое окно ограничено контрактом API. */
 export function historyOf(turns: readonly ChatTurn[]): AskRequestMessage[] {
   const messages = turns
-    .map((turn) => ({
-      role: turn.role,
-      content: turn.sections?.length
-        ? [
-            turn.summary,
-            ...turn.sections.map(
-              (section) => `${section.title}\n${section.body || section.summary}`,
-            ),
-          ]
-            .filter(Boolean)
-            .join('\n\n')
-        : [turn.summary, turn.content].filter(Boolean).join('\n\n'),
-    }))
+    .map((turn) => ({ role: turn.role, content: historyText(turn) }))
     .filter((turn) => turn.content.trim().length > 0)
     .slice(-20);
   // Исходная лента остаётся целой. Вместе с новым вопросом JSON должен

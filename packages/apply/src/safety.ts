@@ -12,7 +12,7 @@ import { isAbsolute, join, normalize, relative } from 'pathe';
 
 /** Каталоги и файлы, куда не пишем никогда, даже если попросили прямо. */
 const FORBIDDEN_SEGMENTS = ['.git', 'node_modules', '.yalc'];
-const FORBIDDEN_NAMES = ['.env', '.env.local', '.npmrc', 'yalc.lock'];
+const FORBIDDEN_NAMES = ['.env', '.env.local', '.env.cognidoc', '.npmrc', 'yalc.lock'];
 
 export class UnsafePathError extends Error {}
 

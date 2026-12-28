@@ -43,7 +43,7 @@ export function createAnswerTranscript(): { accept(event: ChatEvent): void; text
           .map(([, current]) =>
             [
               current.title ? `## ${current.title}` : '',
-              current.summary === current.body ? '' : current.summary,
+              current.body.startsWith(current.summary.replace(/…$/, '')) ? '' : current.summary,
               current.body,
             ]
               .filter(Boolean)

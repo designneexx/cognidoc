@@ -28,3 +28,5 @@ export type FileSettings = ProjectSettings & {
   };
 };
 export declare function defineConfig<T extends FileSettings>(settings: T): T;
+/** Настройки локального шлюза, поиска и бюджета из окружения выбранного корня. */
+export declare function createLocalConfig(options?: FileSettings): FileSettings;

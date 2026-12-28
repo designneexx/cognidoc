@@ -1,12 +1,10 @@
-import { join } from 'node:path';
-import { loadProjectConfig } from '@cognidoc/config';
+import { loadProjectConfig, loadProjectEnv } from '@cognidoc/config';
 import {
   createDocIndex,
   loadIndexStoreConfig,
   type DocIndex,
   type RetrievedFragment,
 } from '@cognidoc/rag/index-store';
-import dotenv from 'dotenv';
 import type { SemanticFinder } from './find';
 import type { DocumentationSource } from './load';
 
@@ -62,13 +60,12 @@ function lazyPrepare(index: DocIndex): () => Promise<void> {
 
 /** Фабрика конфига тоже может читать .env. stdout зарезервирован для JSON-RPC. */
 export async function createIndexProvider(projectDir: string): Promise<IndexProvider> {
-  const { error } = dotenv.config({ path: join(projectDir, '.env'), quiet: true });
-  if (error && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  loadProjectEnv(projectDir);
   const { settings } = await loadProjectConfig({ start: projectDir });
   const config = loadIndexStoreConfig(projectDir, process.env, settings.rag);
   if (!config) {
     throw new Error(
-      'Укажите COGNIDOC_DATABASE_URL в окружении или .env проекта либо rag.database.url в cognidoc.config.*.',
+      'Укажите COGNIDOC_DATABASE_URL в окружении, .env.cognidoc или .env проекта либо rag.database.url в cognidoc.config.*.',
     );
   }
 

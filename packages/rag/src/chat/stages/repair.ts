@@ -1,6 +1,7 @@
 import type { RagConfig } from '../../config';
 import type { CorpusSource } from '../../corpus/load';
 import type { ChatMessage } from '../../llm';
+import type { CitationBlock, Citations } from '../citations';
 import { contextMessages } from './budget';
 
 /**
@@ -21,6 +22,9 @@ export const GAP_CLOSE = '<</НЕ ХВАТАЕТ>>';
 
 /** Потолок доп. чтения: заявка — добавка к разделу, а не второй материал. */
 const MAX_GAP_CHARS = 24_000;
+const MAX_EXPLICIT_GAPS = 6;
+const READ_LIMIT = 'Часть кода не поместилась в лимит дополнительного чтения.';
+export const SUPPLEMENT_SHORTENED = 'Часть дочитанного кода не поместилась в окно модели.';
 
 const RANGE = /^(.*?):(\d+)(?:-(\d+))?$/;
 
@@ -48,7 +52,12 @@ function parseLine(line: string): CodeGap | undefined {
  * иначе читатель увидел бы служебные адреса. Если маркера нет вовсе, текст
  * возвращается как есть.
  */
-export function splitGaps(text: string): { body: string; gaps: CodeGap[] } {
+export function splitGaps(text: string): {
+  body: string;
+  gaps: CodeGap[];
+  malformed?: true;
+  overflow?: true;
+} {
   const open = text.indexOf(GAP_OPEN);
   if (open < 0) return { body: text.trim(), gaps: [] };
 
@@ -57,16 +66,19 @@ export function splitGaps(text: string): { body: string; gaps: CodeGap[] } {
     close < 0 ? text.slice(open + GAP_OPEN.length) : text.slice(open + GAP_OPEN.length, close);
   const body = text.slice(0, open).trim();
 
-  const gaps = block
-    .split('\n')
-    .flatMap((line) => {
-      const gap = parseLine(line);
+  const rows = block.split('\n').filter((line) => line.trim());
+  const parsed = rows.flatMap((line) => {
+    const gap = parseLine(line);
 
-      return gap ? [gap] : [];
-    })
-    .slice(0, 6);
+    return gap ? [gap] : [];
+  });
 
-  return { body, gaps };
+  return {
+    body,
+    gaps: parsed.slice(0, MAX_EXPLICIT_GAPS),
+    ...(!parsed.length || parsed.length !== rows.length ? { malformed: true } : {}),
+    ...(parsed.length > MAX_EXPLICIT_GAPS ? { overflow: true } : {}),
+  };
 }
 
 /**
@@ -96,7 +108,7 @@ export function withSupplement(
   messages: ChatMessage[],
   supplement: string,
   draft: string,
-  options?: { config: RagConfig; question: string; model?: string },
+  options?: { config: RagConfig; question: string; model?: string; shown?: (text: string) => void },
 ): ChatMessage[] {
   if (!supplement && !draft) return messages;
 
@@ -118,7 +130,7 @@ export function withSupplement(
           heading: 'ПРЕЖНИЙ МАТЕРИАЛ (сокращение не означает отсутствие кода):',
           text: last.content,
         },
-        { heading: 'ДОПОЛНИТЕЛЬНО ПРОЧИТАНО:', text: supplement },
+        { heading: 'ДОПОЛНИТЕЛЬНО ПРОЧИТАНО:', text: supplement, shown: options.shown },
         { heading: 'ЧЕРНОВИК ОТВЕТА (перепиши целиком, дополнив недостающее):', text: draft },
       ],
     });
@@ -206,35 +218,176 @@ export function missingGaps(params: {
 }
 
 /** Дополнительный материал по заявке: только существующие пути и строки в пределах файла. */
-export function resolveGaps(params: { gaps: CodeGap[]; source: CorpusSource; limit?: number }): {
+export function resolveGaps(params: {
+  gaps: CodeGap[];
+  source: CorpusSource;
+  limit?: number;
+  proofs?: CitationBlock[];
+}): {
   text: string;
   paths: string[];
+  unresolved: boolean;
+  reasons: string[];
 } {
-  const known = new Set(params.source.pages.map((page) => page.path));
+  const known = new Map(params.source.pages.map((page) => [page.path, page]));
   const parts: string[] = [];
   const paths = new Set<string>();
   let left = params.limit ?? MAX_GAP_CHARS;
+  const reasons = new Set<string>();
 
   for (const gap of params.gaps) {
-    if (left <= 0) break;
-    if (!known.has(gap.path)) continue;
+    if (left <= 0) {
+      reasons.add(READ_LIMIT);
+      break;
+    }
+    const page = known.get(gap.path);
+    if (!page) {
+      reasons.add('Запрошенного файла нет в текущей выборке. Его наличие в проекте не проверено.');
+      continue;
+    }
 
+    const from = gap.fromLine;
+    if (
+      !Number.isSafeInteger(from) ||
+      !Number.isSafeInteger(gap.toLine) ||
+      from < 1 ||
+      gap.toLine < from
+    ) {
+      reasons.add('В запросе на дочитывание указан некорректный диапазон строк.');
+      continue;
+    }
+    const status = page.rawState;
+    if (status === 'missing' || status === 'unreadable') {
+      reasons.add(
+        status === 'missing'
+          ? 'Файл из документации не найден по корню проекта.'
+          : 'Файл из документации не удалось прочитать.',
+      );
+      continue;
+    }
     const lines = params.source.lines(gap.path);
-    const from = Math.max(1, Math.min(gap.fromLine, lines.length));
-    const to = Math.max(from, Math.min(gap.toLine, lines.length));
+    if (!lines.length || (lines.length === 1 && !lines[0])) {
+      reasons.add(
+        status === 'empty'
+          ? 'Файл не содержит текста.'
+          : 'Для запрошенного файла нет доступного текста.',
+      );
+      continue;
+    }
+    // У исходника с пометкой capped последняя строка — служебный маркер,
+    // предпоследняя может быть оборвана в середине. Их нельзя цитировать как код.
+    const available = status === 'capped' ? Math.max(0, lines.length - 2) : lines.length;
+    const to = Math.min(gap.toLine, available);
+    if (gap.toLine > available) {
+      if (status === 'capped')
+        reasons.add('Запрошенные строки выходят за пределы сохранённого фрагмента файла.');
+      else if (from > available || gap.toLine !== Number.MAX_SAFE_INTEGER)
+        reasons.add('Запрошенный диапазон выходит за пределы доступного текста файла.');
+    }
+    if (from > available) continue;
     const slice = lines.slice(from - 1, to).join('\n');
-    if (slice.trim().length === 0) continue;
+    if (slice.trim().length === 0) {
+      reasons.add('В запрошенных строках нет текста.');
+      continue;
+    }
 
     const capped = slice.length > left ? `${slice.slice(0, left)}\n…[участок обрезан]` : slice;
+    if (capped !== slice) reasons.add(READ_LIMIT);
     left -= capped.length;
     paths.add(gap.path);
-    parts.push(`### \`${gap.path}:${from}-${to}\`\n\n\`\`\`\n${capped}\n\`\`\``);
+    const rendered = `### \`${gap.path}:${from}-${to}\`\n\n\`\`\`\n${capped}\n\`\`\``;
+    parts.push(rendered);
+    params.proofs?.push({
+      path: gap.path,
+      rendered,
+      raw: capped === slice ? slice : capped.split('\n').slice(0, -2).join('\n'),
+      first: from,
+    });
   }
 
-  if (parts.length === 0) return { text: '', paths: [] };
-
   return {
-    text: `ДОПОЛНИТЕЛЬНО ПРОЧИТАНО ПО ЗАПРОСУ РАЗДЕЛА:\n\n${parts.join('\n\n')}`,
+    text: parts.length
+      ? `ДОПОЛНИТЕЛЬНО ПРОЧИТАНО ПО ЗАПРОСУ РАЗДЕЛА:\n\n${parts.join('\n\n')}`
+      : '',
     paths: [...paths],
+    unresolved: reasons.size > 0,
+    reasons: [...reasons],
   };
+}
+
+/** Проверяем и последний черновик. Без следующей попытки новые строки уже не попадут в ответ. */
+export function nextRepair(params: {
+  text: string;
+  source: CorpusSource;
+  present: Iterable<string>;
+  proofs: CitationBlock[];
+  canRead: boolean;
+  reasons: Set<string>;
+  citations: Citations;
+}) {
+  const { body, gaps, malformed, overflow } = splitGaps(params.text);
+  const { source, present, proofs, reasons } = params;
+  if (malformed) reasons.add('Не удалось разобрать адрес файла и строки в запросе на дочитывание.');
+  if (overflow)
+    reasons.add(`За один раз можно запросить до ${MAX_EXPLICIT_GAPS} диапазонов строк.`);
+  const requests = missingGaps({ body, explicit: gaps, source, present });
+  const seen = new Set<string>();
+  const wanted = requests.filter((gap) => {
+    const key = JSON.stringify([gap.path, gap.fromLine, gap.toLine]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return !proofs.some(
+      ({ path, first, raw }) =>
+        path === gap.path &&
+        first !== undefined &&
+        raw &&
+        first <= gap.fromLine &&
+        gap.toLine >= gap.fromLine &&
+        first + raw.split('\n').length - 1 >= gap.toLine,
+    );
+  });
+  if (!wanted.length && requests.length)
+    reasons.add('Модель повторно запросила уже прочитанные строки. Повтор остановлен.');
+  else if (!params.canRead && wanted.length)
+    reasons.add('Лимит дочитываний исчерпан. В последнем черновике остался запрос на код.');
+  const resolved =
+    params.canRead && wanted.length ? resolveGaps({ gaps: wanted, source, proofs }) : undefined;
+  for (const reason of resolved?.reasons ?? []) reasons.add(reason);
+  if (wanted.length && (!params.canRead || resolved?.unresolved)) {
+    const known = new Set([
+      ...source.pages.map((p) => p.path),
+      ...(source.review?.candidates ?? []),
+    ]);
+    for (const gap of wanted) {
+      if (!known.has(gap.path)) continue;
+      const proof = proofs.find((p) => p.path === gap.path && p.first === gap.fromLine);
+      if (!proof?.raw) params.citations.verification.suggestRead(gap);
+      else if (resolved?.reasons.includes(READ_LIMIT)) {
+        const fromLine = gap.fromLine + proof.raw.split('\n').length;
+        if (fromLine <= gap.toLine) params.citations.verification.suggestRead({ ...gap, fromLine });
+      }
+    }
+  }
+  return {
+    body,
+    resolved: resolved?.paths.length ? resolved : undefined,
+  };
+}
+
+export function unshown(citations: Citations, proofs: CitationBlock[], shown: string) {
+  for (const { path, first, raw, rendered } of proofs) {
+    if (first && !shown.includes(rendered))
+      citations.verification.suggestRead({
+        path,
+        fromLine: first,
+        toLine: raw ? first + raw.split('\n').length - 1 : undefined,
+      });
+  }
+}
+
+/** Учитываем обрыв только если последующие попытки не восстановили ответ. */
+export function repairResult(citations: Citations, reasons: Set<string>, interrupted: boolean) {
+  if (interrupted) citations.gap('Модель остановилась на лимите токенов вывода.');
+  for (const reason of reasons) citations.gap(reason);
+  return { incomplete: interrupted || reasons.size > 0 };
 }

@@ -3,6 +3,7 @@ import { SPECS } from '../../syntax/extract';
 import { declOf, walk, type SyntaxNode } from '../../syntax/node';
 import type { ParsedFile, SyntaxDecl, SyntaxImport } from '../../syntax/types';
 import { recordDocstring } from './moduleContext';
+import { numericFacts, type NumericFact } from './numericFacts';
 import { recordTestCall, type TestCall } from './testCorpus';
 import { resultUses } from './usage';
 
@@ -32,6 +33,7 @@ export type TreeFacts = {
   extra: SyntaxDecl[];
   statements: { from: number; to: number }[];
   testCalls?: TestCall[];
+  arithmetic?: NumericFact[];
   /** Все комментарии, включая соседние с кодом и документацию Python. */
   commentSpans: { from: number; to: number }[];
   comments?: { fromLine: number; toLine: number }[];
@@ -353,6 +355,10 @@ export function treeFacts(root: SyntaxNode, parsed: ParsedFile, content: string)
   const language = parsed.language!;
   const python = language === 'python';
   const js = ['typescript', 'javascript', 'tsx'].includes(language);
+  if (js && parsed.status === 'ok') {
+    const arithmetic = numericFacts(root, content);
+    if (arithmetic.length) facts.arithmetic = arithmetic;
+  }
   const commonJs = js && !parsed.decls.some((decl) => !decl.nested && decl.name === 'require');
   let startOfGroup = 0;
   let moduleOnly = false;

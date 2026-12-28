@@ -1,5 +1,6 @@
 import type { AtomicNode, ExplicitRelation } from '@cognidoc/contracts';
 import { describe, expect, it } from 'vitest';
+import { httpAnomalies } from '../system/nodeGraph/anomalies';
 import {
   investigateRelations,
   proposedRelation,
@@ -132,16 +133,25 @@ describe('переходы между атомарными узлами', () => 
   });
 
   it('отличает отсутствие связи от неизвестной и неоднозначной цели, учитывает несовместимые HTTP-методы', () => {
-    const { add, discover } = fixture();
+    const { add, discover, nodes } = fixture();
     add('comment', "// fetch('/wrong')");
     expect(discover()).toEqual([]);
     add('send', "axios.post('/jobs')");
     expect(discover()[0]).toMatchObject({ status: 'unresolved', confidence: 0 });
+    expect(httpAnomalies(discover(), nodes)).toEqual([]);
     add('other', "app.get('/jobs', list)");
     const [conflict] = discover();
     expect(conflict.to).toBeUndefined();
     expect(conflict.evidence[1]).toMatchObject({ direction: 'contradict', nodeId: 'other' });
+    expect(httpAnomalies([conflict], nodes)).toMatchObject([
+      {
+        kind: 'http-method',
+        basis: 'usage',
+        evidence: [{ nodeId: 'send' }, { nodeId: 'other', role: 'counterexample' }],
+      },
+    ]);
     add('first', "app.post('/jobs', run)");
+    expect(httpAnomalies(discover(), nodes)).toEqual([]);
     expect(discover()[0].to).toBe('first');
     add('second', "server.post('/jobs', launch)");
     const [ambiguous] = discover();
@@ -170,12 +180,13 @@ describe('переходы между атомарными узлами', () => 
   });
 
   it('критик не может повысить уверенность поверх противоречия или повторной ссылки на один источник', () => {
-    const { add, discover } = fixture();
+    const { add, discover, nodes } = fixture();
     add('call', "axios.post('/jobs')");
     add('server', "app.post('/jobs', enqueue)");
     add('schema', 'GET /jobs', { external: true, relPath: 'openapi.http', projectId: 'contracts' });
     const [edge] = discover();
     expect(edge.evidence[2]).toMatchObject({ direction: 'contradict', nodeId: 'schema' });
+    expect(httpAnomalies([edge], nodes)).toMatchObject([{ basis: 'contract' }]);
     const checked = reviewRelation(edge, positive);
     expect(checked.status).toBe('insufficient_evidence');
     expect(checked.confidence).toBeLessThanOrEqual(0.4);

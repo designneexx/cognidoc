@@ -645,24 +645,6 @@ pre {
   cursor: default;
 }
 
-.ask__refinement,
-.ask__refinement label {
-  display: grid;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.ask__refinement textarea {
-  width: 100%;
-  padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  resize: vertical;
-}
-
 .ask__research {
   padding: 10px 14px;
   margin: 12px 0;

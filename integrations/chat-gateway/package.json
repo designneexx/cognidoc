@@ -6,6 +6,7 @@
   "engines": { "node": ">=18.20.0" },
   "scripts": {
     "serve": "node server.mjs",
+    "stop": "node server.mjs --stop",
     "test": "node --test"
   }
 }

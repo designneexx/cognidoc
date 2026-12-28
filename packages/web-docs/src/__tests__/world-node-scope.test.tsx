@@ -64,4 +64,5 @@ it('ссылка из статьи указывает на файл и стро�
     </MemoryRouter>,
   );
   expect(html).toContain('/galaxy/app?file=src%2Fread.ts&amp;line=2');
+  expect(html).toContain('generatedAt=now&amp;galaxyName=app');
 });

@@ -4,6 +4,7 @@ import type { ResearchRun } from '../index-store/research-store';
 import { log } from '../logger';
 import { createQuestionGuidance, FocusError, type QuestionGuidance } from '../research/questions';
 import {
+  type AskRequest,
   askRequestSchema,
   controlRequestSchema,
   feedbackRequestSchema,
@@ -108,7 +109,7 @@ export function registerChatRoutes(app: Express, wiki: Wiki): void {
       response.status(400).json({ error: 'Некорректный запрос', details: parsed.error.issues });
       return;
     }
-    const { question, mode, history, parentRunId, parentToken } = parsed.data;
+    const { question, mode, history, parentRunId, parentToken, continuationRead } = parsed.data;
     try {
       await prepare();
       const parent = parentRunId ? await wiki.research.getRun(parentRunId) : undefined;
@@ -117,7 +118,17 @@ export function registerChatRoutes(app: Express, wiki: Wiki): void {
         return;
       }
       const approved = await wiki.research.findApproved(question);
-      await streamRun({ wiki, response, active, question, mode, history, parent, approved });
+      await streamRun({
+        wiki,
+        response,
+        active,
+        question,
+        mode,
+        history,
+        parent,
+        approved,
+        continuationRead,
+      });
     } catch (error) {
       if (!response.headersSent) response.status(503).json({ error: messageOf(error) });
       else if (!response.writableEnded) response.end();
@@ -133,6 +144,7 @@ type StreamParams = {
   mode: 'chat' | 'reasoning' | 'short' | 'full';
   history?: { role: 'user' | 'assistant'; content: string }[];
   parent?: ResearchRun;
+  continuationRead?: AskRequest['continuationRead'];
   approved: ResearchRun[];
 };
 
@@ -216,6 +228,7 @@ async function streamRun(params: StreamParams): Promise<void> {
       history,
       mode,
       parent,
+      continuationRead: params.continuationRead,
       approved,
       control,
       guidance,

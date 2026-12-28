@@ -28,14 +28,14 @@ const copy = (from, to) => cpSync(from, join(temporary, to), { recursive: true }
 const write = (path, data) => writeFileSync(join(temporary, path), data);
 const manifest = {
   name: 'cognidoc',
-  version: json('package.json').version + '-local.6',
+  version: json('package.json').version + '-local.10',
   description: 'Cognidoc. Генератор, Вики, Планировщик, MCP и интерфейс Мировой вселенной',
   engines: { node: '>=19.9.0' },
   private: true,
   bin: {
     'cognidoc-gen': 'bin/gen.cjs',
     'cognidoc-rag': 'bin/rag.cjs',
-    'cognidoc-web': 'bin/cognidoc-web.mjs',
+    'cognidoc-web': 'bin/web.cjs',
     'cognidoc-serve': 'bin/serve.cjs',
     'cognidoc-doc-mcp': 'bin/mcp.cjs',
   },
@@ -58,6 +58,7 @@ async function assemble() {
   const result = await build({
     entryPoints: {
       gen: 'packages/cli/src/index.ts',
+      web: 'integrations/standalone/web.mjs',
       rag: 'integrations/standalone/rag.mjs',
       mcp: 'packages/doc-mcp-plugin/src/bin.ts',
       config: 'integrations/standalone/index.ts',
@@ -119,7 +120,7 @@ async function assemble() {
   copy('integrations/standalone/index.d.ts', 'index.d.ts');
   write(
     'index.mjs',
-    "import api from './bin/config.cjs';\nexport const { createLocalLlm, defineConfig } = api;\n",
+    "import api from './bin/config.cjs';\nexport const { createLocalLlm, createLocalConfig, defineConfig } = api;\n",
   );
   for (const file of readdirSync('packages/contracts/src').filter((file) => file.endsWith('.ts'))) {
     const declaration = file.replace(/\.ts$/, '.d.ts');
@@ -208,6 +209,19 @@ async function assemble() {
     }
   }
   copy('integrations/standalone/README.md', 'README.md');
+  // Только исходники шлюза. Локальные настройки, журналы и ключи остаются на машине.
+  for (const file of [
+    '.env.example',
+    'package.json',
+    'README.md',
+    'config.mjs',
+    'gateway.mjs',
+    'server.mjs',
+    'sse.mjs',
+    'upstream.mjs',
+    'test/gateway.mjs',
+  ])
+    copy('integrations/chat-gateway/' + file, 'templates/gateway/' + file);
   for (const role of ['galaxy', 'world']) {
     for (const file of ['cognidoc.config.mts', '.env.example'])
       copy('integrations/standalone/' + role + '/' + file, 'templates/' + role + '/' + file);

@@ -50,9 +50,7 @@ export function ResearchQuestions({
 
   return (
     <details className="ask__questions" open={board.accepting || !!note || pending || !!error}>
-      <summary>
-        Оставшиеся вопросы · {board.items.filter((item) => item.status === 'open').length}
-      </summary>
+      <summary>Уточнить ход исследования</summary>
       {board.items.length === 0 ? (
         <p>
           {board.accepting

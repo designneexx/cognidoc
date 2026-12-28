@@ -7,6 +7,7 @@ export type RagPortsResult = {
   ports: CorePorts;
   index: DocIndex;
   readonly publicationFailed: boolean;
+  readonly publicationConfirmed: boolean;
 };
 
 /**
@@ -37,7 +38,18 @@ export async function createRagPorts(
     index = createDocIndex(storeConfig);
     await index.prepare();
 
-    const output = createRagOutputSink(projectDir, index);
+    // sync() завершился и при новом поколении, и при совпадении с активным.
+    // Одного отсутствия ошибки мало: ядро могло вообще не дойти до индекса.
+    const prepared = index;
+    let synced = false;
+    const output = createRagOutputSink(projectDir, {
+      ...prepared,
+      async sync(input) {
+        const result = await prepared.sync(input);
+        synced = true;
+        return result;
+      },
+    });
     // Запись файла может завершиться успешно и при сбое публикации в БД.
     let publicationFailed = false;
     const report =
@@ -65,6 +77,9 @@ export async function createRagPorts(
       index,
       get publicationFailed() {
         return publicationFailed;
+      },
+      get publicationConfirmed() {
+        return synced && !publicationFailed;
       },
     };
   } catch (error) {

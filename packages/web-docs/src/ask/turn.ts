@@ -6,6 +6,7 @@ import type {
   RunCredentials,
   RunState,
 } from './chat';
+import type { AnswerVerification } from './verification';
 
 /**
  * Типы того, что видит читатель в диалоге.
@@ -25,7 +26,7 @@ export type ReadMark = {
 };
 
 export type ProcLine =
-  | { kind: 'stage'; note: string; done: boolean }
+  | { kind: 'stage'; note: string; done: boolean; verification?: boolean }
   | { kind: 'search'; query: string; scanned: number; hits: import('./chat').Hit[] }
   | { kind: 'missing'; round: number; items: import('./chat').MissingItem[] }
   | {
@@ -111,6 +112,8 @@ export type PlanDraft = {
 };
 
 export type ChatTurn = {
+  /** Отчёт отделён от текста. Адреса дочитывания передаём только при продолжении. */
+  verification?: AnswerVerification;
   worldResult?: import('../world/api').WorldResult;
   truncatedSources?: string[];
   role: 'user' | 'assistant';

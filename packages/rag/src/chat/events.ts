@@ -142,7 +142,7 @@ export type ChatEvent =
       fingerprints: Record<string, string>;
     }
   /** Что происходит прямо сейчас. Одна строка для индикатора. */
-  | { type: 'stage'; stage: ChatStage; note: string }
+  | { type: 'stage'; stage: ChatStage; note: string; verification?: true }
   /** По каким словам ищем: видно, что система вообще поняла вопрос. */
   | { type: 'queries'; queries: string[] }
   /** Что нашлось по одному запросу, с числом просмотренных единиц. */
@@ -182,13 +182,7 @@ export type ChatEvent =
    * остаётся свёрнутым, пока читатель не раскроет.
    */
   | { type: 'section-summary'; index: number; summary: string }
-  /**
-   * Готовый раздел целиком: суть и тело отдельно.
-   *
-   * Нужен, потому что поток отдаёт сырой текст, а карточке нужны две части.
-   * Разделение делает сервер — по тому же правилу, что и при потоке, — чтобы
-   * фронт не разбирал markdown и не расходился с сервером в трактовке.
-   */
+  /** body сохраняет весь текст автора. summary — краткая выдержка из него. */
   | { type: 'section-done'; index: number; title: string; summary: string; body: string }
   /**
    * Сводка всего разбора.
@@ -231,6 +225,7 @@ export type ChatEvent =
   | { type: 'answer-done'; text: string }
   | {
       type: 'done';
+      verification?: import('./sufficiency').AnswerVerification;
       sources: string[];
       truncated: string[];
       usage: ChatUsage;

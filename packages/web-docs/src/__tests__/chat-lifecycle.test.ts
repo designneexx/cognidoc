@@ -146,8 +146,32 @@ describe('уточнение и обратная связь', () => {
   it('сохраняет оценку на сервере с токеном конкретного ответа', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response('{"ok":true}'));
     vi.stubGlobal('fetch', fetch);
-    await rateRun(run, 'bad');
+    await rateRun(run, 'good');
     expect(fetch.mock.calls[0]?.[0]).toBe('/api/chat/run%2Fone/feedback');
-    expect(JSON.parse(fetch.mock.calls[0]?.[1].body)).toEqual({ rating: 'bad', token: 'secret' });
+    expect(JSON.parse(fetch.mock.calls[0]?.[1].body)).toEqual({ rating: 'good', token: 'secret' });
+  });
+
+  it('передаёт адреса только при продолжении, с исходным режимом и областью чата', async () => {
+    const fetch = vi.fn().mockImplementation(async () => new Response(''));
+    vi.stubGlobal('fetch', fetch);
+    const read = [{ path: 'entry.ts', fromLine: 3, toLine: 9 }];
+    await runChat('Дочитай', [], vi.fn(), undefined, 'short', run, undefined, read);
+    await runChat('Дочитай', [], vi.fn(), undefined, 'chat', undefined, { galaxyName: 'front' }, [
+      { path: 'front:entry.ts' },
+    ]);
+    await runChat('Обычный вопрос', [], vi.fn());
+    const bodies = fetch.mock.calls.map(([, options]) => JSON.parse(options.body));
+    expect(bodies[0]).toMatchObject({
+      mode: 'short',
+      parentRunId: run.runId,
+      parentToken: run.controlToken,
+      continuationRead: read,
+    });
+    expect(bodies[1]).toMatchObject({
+      scope: { galaxyName: 'front' },
+      continuationRead: [{ path: 'front:entry.ts' }],
+    });
+    expect(bodies[1]).not.toHaveProperty('parentToken');
+    expect(bodies[2]).not.toHaveProperty('continuationRead');
   });
 });

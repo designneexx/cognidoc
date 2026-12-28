@@ -17,6 +17,9 @@
   color: var(--accent);
   background: var(--accent-soft);
 }
+.chat-sidebar__visualization + .chat-sidebar__visualization {
+  margin-top: -14px;
+}
 .chat-sidebar__header {
   display: flex;
   align-items: center;

@@ -36,7 +36,7 @@ describe('оставшиеся вопросы и режим ответа', () =>
     expect(JSON.parse(fetch.mock.calls[0]![1].body).mode).toBe('chat');
   });
 
-  it('блок вопросов виден до списка и ответа, даже пока планирование не создало пункты', () => {
+  it('не добавляет блок вопросов перед ответом в процессе исследования', () => {
     const html = renderToStaticMarkup(
       <Bubble
         message={{
@@ -52,18 +52,40 @@ describe('оставшиеся вопросы и режим ответа', () =>
         onRefine={() => {}}
       />,
     );
-    expect(html).toContain('Определяю, что нужно проверить');
-    expect(html).toContain('<details class="ask__questions" open="">');
-    expect(html.indexOf('Оставшиеся вопросы')).toBeLessThan(html.indexOf('Кратко'));
+    expect(html).not.toMatch(/Определяю, что нужно проверить|ask__questions|Оставшиеся вопросы/);
+    expect(html).not.toContain('Продолжить исследование');
     expect(html.indexOf('Общий вывод')).toBeLessThan(html.indexOf('Полный ответ'));
-    expect(html.indexOf('Оставшиеся вопросы')).toBeLessThan(html.indexOf('Найденный факт'));
     expect(
       historyOf([{ role: 'assistant', content: 'Полный ответ', summary: 'Общий вывод' }])[0]
         ?.content,
     ).toBe('Общий вывод\n\nПолный ответ');
   });
 
-  it('сворачивает завершённые вопросы и материалы с возможностью уточнения', () => {
+  it('сохраняет ручной фокус в раскрытом журнале текущего исследования', () => {
+    const html = renderToStaticMarkup(
+      <Bubble
+        message={{
+          role: 'assistant',
+          content: '',
+          questions: board,
+          run,
+          process: {
+            working: true,
+            error: false,
+            lines: [{ kind: 'stage', note: 'Поиск', done: false }],
+          },
+        }}
+        processOpen
+        onToggleProcess={() => {}}
+        onRefine={() => {}}
+      />,
+    );
+    expect(html).toContain('Уточнить ход исследования');
+    expect(html).toContain('Исследовать выбранное');
+    expect(html).not.toContain('Оставшиеся вопросы');
+  });
+
+  it('завершённый ответ можно продолжить без формы и повторного списка вопросов', () => {
     const html = renderToStaticMarkup(
       <Bubble
         message={{
@@ -78,9 +100,8 @@ describe('оставшиеся вопросы и режим ответа', () =>
         onRefine={() => {}}
       />,
     );
-    expect(html).toContain('<details class="ask__questions"><summary>Оставшиеся вопросы · 1');
+    expect(html).not.toMatch(/Оставшиеся вопросы|Исследовать выбранное|<textarea/);
     expect(html).toContain('<details class="ask__materials"><summary>Материалы исследования');
-    expect(html).toContain('Исследовать выбранное');
     expect(html).toContain('Продолжить исследование');
   });
 

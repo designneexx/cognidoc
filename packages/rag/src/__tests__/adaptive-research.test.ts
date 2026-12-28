@@ -160,6 +160,11 @@ describe('adaptive file research', () => {
     };
     const result = await f.run(model);
     expect(result.source.pages[0]?.raw).toBe('новое');
+    expect(result.sufficiency).toEqual({
+      status: 'unknown',
+      reason: 'research_sources_changed',
+      gaps: [],
+    });
     expect(result.source.research).toEqual({ findings: [], fileDescriptions: [], excerpts: [] });
     expect(result.sourceChecks?.[0]).toMatchObject({
       path: 'a.ts',
@@ -177,6 +182,7 @@ describe('adaptive file research', () => {
     await utimes(path, time, time);
     const model = llm([{ read: ['a.ts', 'b.ts', 'c.ts'] }, { enough: true }]);
     const initial = await f.run(model);
+    expect(initial.sufficiency).toBeUndefined();
     expect(await initial.recheck!()).toBe(false);
     await writeFile(path, 'CCC');
     await utimes(path, time, time);
@@ -185,6 +191,11 @@ describe('adaptive file research', () => {
     expect(await initial.recheck!()).toBe(true);
     expect(initial.sourceChecks?.every((check) => check.changedDuring)).toBe(true);
     const current = await initial.refresh!();
+    expect(current.sufficiency).toEqual({
+      status: 'unknown',
+      reason: 'research_sources_changed',
+      gaps: ['Не удалось получить материал по пути b.ts.'],
+    });
     expect(initial.source.lines('a.ts')).toEqual(['AAA']);
     expect(current.source.lines('a.ts')).toEqual(['CCC']);
     expect(current.source.lines('b.ts')).toEqual([]);
@@ -342,6 +353,60 @@ describe('adaptive file research', () => {
     expect(result.paths).toEqual(['a.ts']);
     expect(model.complete).toHaveBeenCalledTimes(3);
     expect(result.limitation).toBeUndefined();
+    expect(result.sufficiency).toMatchObject({
+      status: 'sufficient',
+      questions: ['Что делает a?'],
+    });
+  });
+  it('сохраняет только открытые вопросы и недоступные пути при повторе без нового материала', async () => {
+    const f = await fixture({ 'a.ts': 'A' });
+    const result = await f.run(
+      llm([
+        {
+          read: ['a.ts', 'missing.ts', '../private.ts', '.env'],
+          questions: ['Что делает a?', 'Кто вызывает a?'],
+        },
+        {
+          read: ['a.ts'],
+          resolvedQuestions: [
+            { id: 'q1', sources: ['a.ts'] },
+            { id: 'q2', sources: ['missing.ts'] },
+          ],
+          findings: [{ text: 'Непроверенное утверждение', sources: ['a.ts'] }],
+        },
+      ]),
+    );
+    expect(result.sufficiency).toEqual({
+      status: 'insufficient',
+      reason: 'no_new_material',
+      gaps: ['При чтении missing.ts не найден запрошенный путь.', 'Кто вызывает a?'],
+      questions: ['Кто вызывает a?'],
+    });
+    expect(result.limitation).not.toMatch(/ENOENT|private|\.env/);
+    expect(result.limitation).not.toContain(f.rootDir);
+  });
+  it('объясняет отказ в доступе, не передавая ошибку провайдера или историю в отчёт', async () => {
+    const f = await fixture({ 'a.ts': 'A', 'b.ts': 'B' });
+    core.inspect.mockRejectedValueOnce(Object.assign(new Error('private-id'), { code: 'EACCES' }));
+    const result = await f.run(llm([{ read: ['a.ts', 'b.ts'] }, { read: ['b.ts'] }]), 'история');
+    expect(result.sufficiency?.gaps).toEqual(['При чтении a.ts отказано в доступе.']);
+    expect(result.limitation).not.toMatch(/private-id|EACCES|история/);
+  });
+  it.each([
+    { files: 12, batch: 1, reason: 'research_round_limit' },
+    { files: 60, batch: 12, reason: 'research_file_limit' },
+  ])('отличает предел шагов от предела файлов ($reason)', async ({ files, batch, reason }) => {
+    const paths = Array.from({ length: files }, (_, i) => `part-${i}.ts`);
+    const f = await fixture(Object.fromEntries(paths.map((path) => [path, '// file'])));
+    const result = await f.run(
+      llm(
+        Array.from({ length: files / batch }, (_, i) => ({
+          read: paths.slice(i * batch, (i + 1) * batch),
+        })),
+      ),
+    );
+    expect(result.paths).toHaveLength(files);
+    expect(result.sufficiency).toEqual({ status: 'insufficient', reason, gaps: [] });
   });
   it('честно обозначает неисследованный фокус, полученный на последнем шаге', async () => {
     const files = Object.fromEntries(
@@ -372,6 +437,12 @@ describe('adaptive file research', () => {
       emit: (event) => f.events.push(event),
     });
     expect(result.limitation).toContain('Новый фокус получен');
+    expect(result.sufficiency).toEqual({
+      status: 'unknown',
+      reason: 'research_focus_changed',
+      gaps: ['Новый'],
+      questions: ['Новый'],
+    });
     expect(guidance.snapshot().accepting).toBe(false);
     expect(calls).toBe(12);
   });
@@ -582,6 +653,54 @@ describe('adaptive file research', () => {
     expect(model.complete).toHaveBeenCalledTimes(1);
     expect(await f.store.getFile('a.ts')).toBeUndefined();
   });
+
+  it.each([true, false])(
+    'передаёт адресные строки до оценки достаточности и только из каталога, parent=%s',
+    async (withParent) => {
+      const path = 'src/code.ts';
+      const f = await fixture({
+        [path]: Array.from({ length: 1400 }, (_, i) => '// маркер ' + (i + 1)).join('\n'),
+        'src/absent.ts': 'Вне опубликованного каталога',
+        'previous.ts': 'Старый маршрут',
+      });
+      const model = llm([{ enough: true }, { enough: true }]);
+      const parent = {
+        id: 'id',
+        token: 'token',
+        question: 'Откуда это следует?',
+        state: 'completed' as const,
+        answer: 'Не всё исследовано',
+        createdAt: '',
+        updatedAt: '',
+        trace: [{ paths: ['previous.ts'] }],
+      };
+      const result = await createExplorer({
+        ...f.options,
+        initial: { project: 'demo', pages: { [path]: page(path) } },
+      })({
+        question: 'Продолжай',
+        llm: controlledLlm(model, f.control),
+        config,
+        control: f.control,
+        emit: (event) => f.events.push(event),
+        parent: withParent ? parent : undefined,
+        continuationRead: [
+          { path, fromLine: 777, toLine: 778 },
+          { path, fromLine: 777, toLine: 778 },
+          { path: 'src/absent.ts' },
+          { path: '../elsewhere.ts' },
+          { path: '.env' },
+        ],
+      });
+      expect(result.paths).toEqual(withParent ? [path, 'previous.ts'] : [path]);
+      expect(result.continuationLimit).toContain('1 из 4');
+      expect(model.prompts[0]).toContain('// маркер 777');
+      expect(result.source.research?.excerpts).toEqual([
+        { path, fromLine: 777, toLine: 778, text: '// маркер 777\n// маркер 778' },
+      ]);
+      expect(f.events.filter((e) => e.type === 'reading' && e.path === path)).toHaveLength(1);
+    },
+  );
 
   it('a refinement continues with previous files, and can select additional implementations', async () => {
     const f = await fixture({ 'a.ts': 'export const a = 1;', 'b.ts': 'export const b = 2;' });

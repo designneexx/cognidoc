@@ -15,6 +15,7 @@ import { applyResearchEvent, isTerminal, withRunState } from './lifecycle';
 import { pushLine, withStage } from './process';
 import { checkedResearch, recordResearchGraph } from './researchGraph';
 import type { AnswerCallFlow, AnswerPipeline, AnswerSection, ChatTurn, Process } from './turn';
+import { readVerification, type ContinuationRead } from './verification';
 
 const FLUSH_MS = 100;
 
@@ -23,6 +24,7 @@ export function streamChatAnswer({
   question,
   history,
   parent,
+  continuationRead,
   signal,
   mode,
   update,
@@ -32,6 +34,7 @@ export function streamChatAnswer({
   question: string;
   history: readonly AskRequestMessage[];
   parent?: RunCredentials;
+  continuationRead?: ContinuationRead[];
   signal: AbortSignal;
   mode: ChatMode;
   update: (change: (message: ChatTurn) => ChatTurn) => void;
@@ -187,7 +190,7 @@ export function streamChatAnswer({
       sections.length = 0;
       pipeline = undefined;
       callFlow = undefined;
-      commit({ summary: undefined, pipeline, callFlow });
+      commit({ summary: undefined, verification: undefined, pipeline, callFlow });
       return;
     }
     if (event.type === 'answer-done') {
@@ -275,7 +278,7 @@ export function streamChatAnswer({
     }
 
     if (event.type === 'stage') {
-      process = withStage(process, event.note);
+      process = withStage(process, event.note, event.verification);
       flush();
       return;
     }
@@ -364,8 +367,14 @@ export function streamChatAnswer({
       const usage: ChatUsage = event.usage;
       process = { ...process, usage };
       settle(false);
+      const verification = readVerification(event.verification);
+      if (verification) {
+        // Пока идёт проверка, виден её текущий шаг. Журнал готового ответа хранится в отчёте.
+        process.lines = process.lines.filter((line) => line.kind !== 'stage' || !line.verification);
+      }
       commit({
         sources: event.sources,
+        verification,
         streaming: false,
         ...(scope ? { truncatedSources: event.truncated } : {}),
       });
@@ -375,7 +384,7 @@ export function streamChatAnswer({
     }
   };
 
-  return runChat(question, history, handle, signal, mode, parent, scope)
+  return runChat(question, history, handle, signal, mode, parent, scope, continuationRead)
     .catch((error: unknown) => {
       if (receivedDone) return;
       if (signal.aborted) {

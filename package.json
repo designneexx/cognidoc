@@ -40,7 +40,9 @@
     "tsc": "lerna run tsc --stream --parallel",
     "db:up": "node scripts/db-up.mjs",
     "db:import": "node scripts/db-import.mjs",
-    "cognidoc:serve": "cognidoc-serve"
+    "cognidoc:serve": "cognidoc-serve",
+    "cognidoc:init": "cognidoc-gen init",
+    "cognidoc:generate-jsdoc": "cognidoc-gen generate --dir . --mode fast"
   },
   "workspaces": [
     "packages/config",
@@ -56,6 +58,7 @@
   "devDependencies": {
     "@eslint/js": "^9.20.0",
     "@types/node": "^22.13.0",
+    "cognidoc": "file:cognidoc-0.1.0-local.10.tgz",
     "concurrently": "^9.1.2",
     "dotenv": "^17.4.2",
     "esbuild": "^0.25.0",

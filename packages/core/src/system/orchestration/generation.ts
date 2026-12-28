@@ -7,7 +7,7 @@ import type { SyncFileReader } from '../being/fileStore';
 import { beingOf, createFsFileSource, preloadReader } from '../being/fsFileSource';
 
 /** Менять при изменении семантики полного конвейера или его промптов. */
-export const GENERATION_RULES_VERSION = 'generation.v2-context-budget';
+export const GENERATION_RULES_VERSION = 'generation.v3-claim-verification';
 
 export type GenerationIdentity = {
   sourceFingerprint: string;
@@ -94,7 +94,7 @@ function analysisIdentity(config: Config) {
   );
   return {
     configFingerprint: digest(analysisConfig),
-    rulesVersion: config.nodeGraph ? 'node-graph.v3' : GENERATION_RULES_VERSION,
+    rulesVersion: config.nodeGraph ? 'node-graph.v4-anomalies' : GENERATION_RULES_VERSION,
   };
 }
 

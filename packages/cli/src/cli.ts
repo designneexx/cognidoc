@@ -1,10 +1,9 @@
 import { relative, resolve, sep } from 'node:path';
-import { loadProjectConfig } from '@cognidoc/config';
+import { loadProjectConfig, loadProjectEnv } from '@cognidoc/config';
 import type { ProjectSettings } from '@cognidoc/contracts';
 import { type ConfigOverrides } from '@cognidoc/core';
 import { watch as watchFiles } from 'chokidar';
 import { Command, Option } from 'commander';
-import { config as loadEnv } from 'dotenv';
 import { type EditOptions } from './edit';
 
 export const REPRESENTATION_DIR = 'philosophy-represenation';
@@ -89,7 +88,7 @@ async function generateArgs(
   const start = options.dir || targetDir || process.cwd();
   loadingConfig?.(resolve(start), options.config && resolve(options.config));
   // Конфиг читает process.env уже при импорте. Не подмешиваем .env чужого cwd.
-  loadEnv({ path: resolve(start, '.env'), quiet: true });
+  loadProjectEnv(resolve(start));
   const { settings } = await loadProjectConfig({
     ...(options.config ? { explicit: options.config } : {}),
     start,
@@ -241,10 +240,47 @@ export function createProgram(handlers: Handlers): Command {
       `
 Результат: ${REPRESENTATION_DIR}/documentation.json в корне разбираемого проекта.
 Задайте core.llm или core.customLlm и core.models в cognidoc.config.*.
-Перед чтением конфига CLI загружает .env из выбранного каталога.
+Перед чтением конфига CLI загружает .env.cognidoc и .env из выбранного каталога.
 `,
     );
   addGenerateOptions(program);
+
+  program
+    .command('init')
+    .description('настроить репозитории, модель, PostgreSQL и Мировую вселенную')
+    .option('--dir <каталог>', 'где искать репозитории')
+    .option('--archive <файл>', 'локальный npm-архив Cognidoc (.tgz)')
+    .option('--dry-run', 'составить план без установки, запуска сервисов и вызовов модели')
+    .action(async (options) => {
+      const { init } = await import('./setup/init');
+      await init({ ...options, dir: resolve(options.dir ?? program.opts().dir ?? '.') });
+    });
+
+  program
+    .command('doctor')
+    .description('проверить окружение и публикацию, без исправлений')
+    .option('--dir <каталог>', 'папка сервиса или центра')
+    .option(
+      '--live',
+      'отправить короткие тестовые запросы настроенной модели, возможен расход токенов',
+    )
+    .action(async (options) => {
+      const { doctor } = await import('./setup/doctor');
+      if (!(await doctor(resolve(options.dir ?? program.opts().dir ?? '.'), !!options.live)))
+        process.exitCode = 1;
+    });
+
+  program
+    .command('workspace')
+    .description('выполнить команду для всех галактик из папки центра')
+    .argument('<операция>', 'generate, serve или stop')
+    .option('--dir <каталог>', 'папка центра')
+    .action(async (action, options) => {
+      if (!['generate', 'serve', 'stop'].includes(action))
+        throw Error('Выберите generate, serve или stop.');
+      const { runWorkspace } = await import('./setup/workspace');
+      await runWorkspace(resolve(options.dir ?? program.opts().dir ?? '.'), action);
+    });
 
   program.action(async (targetDir: string | undefined, options: GenerateOptions) => {
     if (!targetDir && !options.dir && !options.nodeGraph) {

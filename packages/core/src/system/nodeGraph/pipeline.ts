@@ -11,6 +11,8 @@ import { publish, planCurriculum, writeMainDocument } from '../orchestration/run
 import { mapStructure } from '../orchestration/run/structure';
 import { reviewArchitecture, sketchArchitecture } from '../orchestration/run/synthesis';
 import { runPool, type PoolResult } from '../orchestration/scheduler';
+import { httpAnomalies } from './anomalies';
+import { detectArithmeticAnomalies } from './arithmetic';
 import { address, indexGraph, indexInteractions, type Context } from './context';
 import { moduleContext } from './moduleContext';
 import { compactGraph, describeStructure, projectPages } from './projection';
@@ -164,6 +166,15 @@ export async function conductNodeGraph(run: RunContext): Promise<ConductorResult
   );
   graph.interfaces = interactions.interfaces;
   graph.hypotheses = interactions.hypotheses;
+  graph.anomalies = [
+    ...detectArithmeticAnomalies(run, graph, ctx),
+    ...httpAnomalies(graph.hypotheses, ctx.byId),
+  ];
+  info(
+    'Сигналов для проверки — ' +
+      graph.anomalies.length +
+      '. Подтверждение дефектов требует отдельного разбора.',
+  );
   ctx.hypotheses = graph.hypotheses;
   ctx.module = moduleContext(run, graph, sketch);
   if (graph.nodes.some((n) => n.incomplete && !n.external))

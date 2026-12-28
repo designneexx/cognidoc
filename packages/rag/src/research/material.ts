@@ -85,6 +85,7 @@ export async function readOne(
     await request.control.checkpoint();
     const same = previous?.fingerprint === file.fingerprint;
     state.unavailable?.delete(path);
+    state.readFailures?.delete(path);
     if ((previous && !same) || file.changedDuring) (state.changedDuring ??= new Set()).add(path);
     if (analyse) {
       state.attempts.add(JSON.stringify([path, true, file.fingerprint]));
@@ -151,12 +152,14 @@ export async function readOne(
     request.control.signal.throwIfAborted();
     // Ошибка автора не равна исчезновению файла. Только пропавший или изменившийся
     // источник можно добрать при финальной сверке без повторного вызова автора.
-    if (
-      reading &&
-      !state.files.has(path) &&
-      (error instanceof SnapshotChangedError || (error as NodeJS.ErrnoException)?.code === 'ENOENT')
-    )
-      (state.unavailable ??= new Set()).add(path);
+    if (reading && !state.files.has(path)) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (error instanceof SnapshotChangedError || code === 'ENOENT')
+        (state.unavailable ??= new Set()).add(path);
+      const kind =
+        code === 'ENOENT' ? 'missing' : code === 'EACCES' || code === 'EPERM' ? 'denied' : 'failed';
+      (state.readFailures ??= new Map()).set(path, kind);
+    }
     if (error instanceof SnapshotChangedError) (state.changedDuring ??= new Set()).add(path);
     state.errors.push(`${path}: ${String(error)}`);
     request.emit({
@@ -216,9 +219,8 @@ function evidenceOf(files: Map<string, ResearchFile>, notes: ResearchNotes): Res
   };
 }
 
-/** Снимок прочитанного: ответ не открывает произвольные новые пути в обход исследования. */
-export function sourceOf(files: Map<string, ResearchFile>, notes?: ResearchNotes): CorpusSource {
-  const pages: CorpusPage[] = [...files.values()].map((file) => ({
+export function researchPage(file: ResearchFile): CorpusPage {
+  return {
     path: file.path,
     title: file.page.title ?? file.path,
     summary: file.page.purpose ?? '',
@@ -232,7 +234,12 @@ export function sourceOf(files: Map<string, ResearchFile>, notes?: ResearchNotes
     usedBy: (file.page.usedBy ?? []).map((item) => item.relPath),
     capabilities: file.page.groups ?? [],
     kind: 'page',
-  }));
+  };
+}
+
+/** Снимок прочитанного: ответ не открывает произвольные новые пути в обход исследования. */
+export function sourceOf(files: Map<string, ResearchFile>, notes?: ResearchNotes): CorpusSource {
+  const pages = [...files.values()].map(researchPage);
   const lines = (path: string): string[] => files.get(path)?.text.split(/\r?\n/) ?? [];
   return {
     pages,

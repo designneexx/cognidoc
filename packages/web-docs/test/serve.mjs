@@ -1,9 +1,12 @@
+/* global fetch, AbortController */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import process from 'node:process';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
+import { TextDecoder } from 'node:util';
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -48,6 +51,7 @@ test(
     await once(child.stdout, 'data');
 
     const page = await (await fetch(base + '/visualization')).text();
+    assert.equal(await (await fetch(base + '/anomalies?galaxy=cars')).text(), page);
     assert.equal(
       await (await fetch(base + '/world/visualization?galaxy=frontend-host')).text(),
       page,
@@ -71,6 +75,7 @@ test(
       '/api/documentation?galaxyName=one',
       '/api/world/overview',
       '/api/world/graph',
+      '/api/anomalies?galaxyName=cars',
     ]) {
       const response = await fetch(base + path);
       assert.equal(response.status, 404);

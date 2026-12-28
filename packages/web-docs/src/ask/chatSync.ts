@@ -11,6 +11,7 @@ export type ChatTransport = {
     revision: number,
     chat: ChatSession | null,
     closing?: boolean,
+    signal?: AbortSignal,
   ) => Promise<{ item: ChatItem; conflict: boolean }>;
 };
 
@@ -44,7 +45,7 @@ export function createChatTransport(scope: string | undefined): ChatTransport {
     const controller = new AbortController();
     const stop = () => controller.abort();
     const signal = options.signal;
-    if (signal?.aborted) stop();
+    signal?.throwIfAborted();
     signal?.addEventListener('abort', stop, { once: true });
     const timer = setTimeout(stop, 12000);
     try {
@@ -86,10 +87,11 @@ export function createChatTransport(scope: string | undefined): ChatTransport {
       }
       return { cursor: data.cursor, items, invalid };
     },
-    async save(id, revision, chat, closing) {
+    async save(id, revision, chat, closing, signal) {
       const path = '/' + encodeURIComponent(id);
       const body = chat ? JSON.stringify({ revision, chat: sharedChat(chat) }) : undefined;
       const { data, conflict } = await request(chat ? path : path + '?revision=' + revision, {
+        signal,
         method: chat ? 'PUT' : 'DELETE',
         body,
         ...(body ? { headers: { 'Content-Type': 'application/json' } } : {}),

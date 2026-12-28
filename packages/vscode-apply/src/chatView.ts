@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { basename, relative } from 'node:path';
-import { assertSameTarget, workspaceRootId } from '@cognidoc/apply';
+import { assertNoLinks, assertSameTarget, resolveInside, workspaceRootId } from '@cognidoc/apply';
 import * as vscode from 'vscode';
-import { localProposal, targetsOf, textOf } from './chatPayload';
+import { localProposal, reviewContext, targetsOf, textOf } from './chatPayload';
 import {
   chatMode,
   live,
@@ -12,7 +12,9 @@ import {
   type Row,
   type Mode,
   type Scope,
+  type SharedTurn,
 } from './chatSync';
+import { historyText, nextQuestion, type AnswerVerification } from './chatVerification';
 import {
   checksFor,
   checkSummary,
@@ -24,14 +26,37 @@ import {
 import { describeGit } from './gitReview';
 import { startProgress, type PlanProgress } from './planProgress';
 import { PlanProvider, type Review } from './planProvider';
-import { RagClient, type Proposal, type Turn } from './ragClient';
+import { RagClient, type Continuation, type Proposal, type Turn, type WikiRun } from './ragClient';
 
 type Entry = {
   role: Turn['role'] | 'info' | 'error';
   content: string;
   trace?: string[];
+  verification?: AnswerVerification;
+  review?: ReturnType<typeof reviewContext>;
+  actions?: { id: string; canRate: boolean; helped?: boolean; open: string[] };
   progress?: PlanProgress;
 };
+
+function answerActions(questions?: SharedTurn['questions'], canRate = false) {
+  const open = Array.isArray(questions?.items)
+    ? questions.items.flatMap((item) =>
+        item?.status === 'open' && typeof item.text === 'string' ? [item.text] : [],
+      )
+    : [];
+  return { id: randomBytes(16).toString('hex'), canRate, open };
+}
+
+function historyOf(entries: Entry[]): Turn[] {
+  return entries
+    .flatMap(({ role, content, verification }): Turn[] => {
+      if (role === 'user') return [{ role, content }];
+      if (role !== 'assistant') return [];
+      const text = historyText(content, verification);
+      return text ? [{ role, content: text }] : [];
+    })
+    .slice(-10);
+}
 type Session = {
   wiki: Entry[];
   plan: Entry[];
@@ -87,6 +112,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
   private status = '';
   private cancellable = true;
   private readonly snapshots = new Map<string, string>();
+  // Токен управления не передаётся ни в webview, ни в общую историю.
+  private readonly runs = new WeakMap<Entry, WikiRun>();
   private readonly output = vscode.window.createOutputChannel('Cognidoc · Проверки');
   private readonly diffs = vscode.workspace.registerTextDocumentContentProvider(
     'cognidoc-preview',
@@ -160,6 +187,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       chat?.messages.map((turn) => ({
         role: turn.role,
         content: textOf(turn),
+        verification: turn.verification,
+        review: reviewContext(turn),
+        actions:
+          mode === 'wiki' && turn.role === 'assistant' && !turn.streaming && !turn.error
+            ? answerActions(turn.questions)
+            : undefined,
         trace: Array.isArray(turn.process?.lines)
           ? turn.process.lines.flatMap((line) =>
               typeof line?.note === 'string' ? [line.note] : [],
@@ -171,10 +204,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       entries.push({ role: 'info', content: 'Ответ прервался. Можно продолжить разговор.' });
     this.active[mode] = chat ? row : undefined;
     this.session[mode] = entries;
-    if (mode === 'wiki')
-      this.session.history = entries
-        .filter((e): e is Turn => e.role === 'user' || e.role === 'assistant')
-        .slice(-10);
+    if (mode === 'wiki') this.session.history = historyOf(entries);
     else {
       this.session.goal = chat?.messages.find((m) => m.role === 'user')?.content;
       this.session.previous = last?.role === 'assistant' ? textOf(last) : undefined;
@@ -337,6 +367,53 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
     this.publish();
   }
 
+  /** Координаты берём из активного отчёта. Внешняя галактика может содержать одноимённый файл. */
+  private async openEvidence(msg: Record<string, unknown>) {
+    const root = this.root;
+    if (
+      !root ||
+      this.mode !== 'wiki' ||
+      msg.revision !== this.revision ||
+      msg.active !== this.active.wiki?.chat?.id ||
+      typeof msg.index !== 'number' ||
+      !Number.isSafeInteger(msg.index)
+    )
+      return;
+    const entry = this.session.wiki[msg.index];
+    const report = entry?.verification;
+    if (entry?.role !== 'assistant' || !report) return;
+    const fragments = [
+      ...(report.basis ?? []),
+      ...[...report.confirmed, ...report.refuted].flatMap((item) => [
+        item,
+        ...(item.additional ?? []),
+      ]),
+    ];
+    const item = fragments.find((f) => f.path === msg.path && f.fromLine === msg.line);
+    if (!item) return;
+    let path = item.path;
+    const binding = this.synced?.binding;
+    if (binding?.world) {
+      const prefix = binding.target?.galaxyName + ':';
+      if (!binding.target || !path.startsWith(prefix)) return;
+      path = path.slice(prefix.length);
+    }
+    try {
+      configuration(root);
+      const file = resolveInside(root, path);
+      await assertNoLinks(root, file);
+      if (this.root !== root || this.session.wiki[msg.index] !== entry) return;
+      configuration(root);
+      const line = item.fromLine - 1;
+      await vscode.window.showTextDocument(vscode.Uri.file(file), {
+        preview: true,
+        selection: new vscode.Range(line, 0, line, 0),
+      });
+    } catch {
+      void vscode.window.showWarningMessage('Не удалось открыть источник в текущей папке.');
+    }
+  }
+
   private async receive(msg: Record<string, unknown>) {
     if (!msg || typeof msg.type !== 'string') return;
     if (msg.type === 'ready') {
@@ -347,6 +424,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
     }
     if (msg.type === 'stop' && this.cancellable) return this.current?.abort();
     if (this.current) return;
+    if (msg.type === 'openEvidence') return this.openEvidence(msg);
     if (this.plans.busy)
       return this.note('Сейчас открыт план для применения. Завершите его проверку в VS Code.');
     if (msg.type === 'mode' && (msg.mode === 'wiki' || msg.mode === 'plan')) {
@@ -376,7 +454,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
     }
     if (
       live(this.active[this.mode]?.chat) &&
-      ['pin', 'delete', 'send', 'apply', 'reject'].includes(msg.type)
+      ['pin', 'delete', 'send', 'apply', 'reject', 'helped', 'continue'].includes(msg.type)
     )
       return this.note('Дождитесь окончания ответа в другом окне.');
     if (
@@ -394,7 +472,20 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       this.note('План отклонён. Файлы не изменены.');
       return;
     }
-    if (!['pin', 'delete', 'folder', 'send', 'check', 'docs', 'apply', 'diff'].includes(msg.type))
+    if (
+      ![
+        'pin',
+        'delete',
+        'folder',
+        'send',
+        'check',
+        'docs',
+        'apply',
+        'diff',
+        'helped',
+        'continue',
+      ].includes(msg.type)
+    )
       return;
     this.lastSync?.abort();
     const controller = new AbortController();
@@ -442,7 +533,27 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
         }
         return;
       }
-      if (msg.type === 'send' && typeof msg.text === 'string' && msg.text.trim()) {
+      if (msg.type === 'helped' || msg.type === 'continue') {
+        if (this.mode !== 'wiki' || typeof msg.id !== 'string') return;
+        const index = this.session.wiki.findIndex((entry) => entry.actions?.id === msg.id);
+        const reply = this.session.wiki[index];
+        if (!reply?.actions || reply.role !== 'assistant') return;
+        const parent = this.runs.get(reply);
+        if (msg.type === 'helped') {
+          if (!parent || reply.actions.helped) return;
+          this.status = 'Сохраняю оценку…';
+          await clientFor(root).helped(parent, signal);
+          reply.actions.helped = true;
+          return;
+        }
+        const topic = this.session.wiki[index - 1];
+        if (topic?.role !== 'user') return;
+        const question = nextQuestion(topic.content, reply.verification, reply.actions.open);
+        await this.send(root, question, '', signal, false, {
+          parent,
+          read: reply.verification?.details?.read,
+        });
+      } else if (msg.type === 'send' && typeof msg.text === 'string' && msg.text.trim()) {
         await this.send(
           root,
           msg.text.trim(),
@@ -495,6 +606,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
     feedback: string,
     signal: AbortSignal,
     disk: boolean,
+    continuation?: Continuation,
   ) {
     const { mode, session } = this;
     if (text.length > 120000) throw new Error('Сократите запрос до 120 000 знаков.');
@@ -540,12 +652,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
     const history = await this.connect(client, signal);
     const selected = this.active[mode];
     const targets = targetsOf(selected?.chat?.messages);
-    const stream = await history?.start(selected, mode, text, this.scope);
+    const stream = await history?.start(selected, mode, text, this.scope, !!continuation);
     if (stream && history && this.synced === history)
       this.active[mode] = history.rows.get(stream.chat.id);
     const user = { role: 'user' as const, content: text };
     const progress = mode === 'plan' ? startProgress() : undefined;
-    const reply = { role: 'assistant' as const, content: '', progress };
+    const reply: Entry & Turn = { role: 'assistant', content: '', progress };
     session[mode].push(user, reply);
     this.status = mode === 'wiki' ? 'Изучаю галактику…' : 'Готовлю план…';
     this.publish();
@@ -563,6 +675,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
           progress,
           binding: history?.binding,
           shared: stream?.turn,
+          continuation,
           world: stream?.chat.world,
           targets: targets.length ? targets : undefined,
           chatMode:
@@ -572,12 +685,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
                 ? 'reasoning'
                 : 'chat',
         },
-        (answer, status) => {
+        (answer, status, immediate) => {
           stream?.changed();
           const cleared = !answer && !!reply.content;
           reply.content = answer;
           if (status) this.status = status;
-          if (cleared || mode === 'plan' || Date.now() - last > 65) {
+          if (immediate || cleared || mode === 'plan' || Date.now() - last > 65) {
             last = Date.now();
             this.publish();
           }
@@ -601,15 +714,21 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
         this.active[mode] = history.rows.get(stream.chat.id);
     }
     reply.content = result.answer;
-    if (mode === 'wiki') session.history = [...session.history, user, reply].slice(-10);
-    else {
+    if (mode === 'wiki') {
+      reply.verification = result.verification;
+      reply.review = result.review;
+      reply.actions = answerActions(result.questions, !!result.run);
+      reply.trace = result.trace;
+      if (result.run) this.runs.set(reply, result.run);
+      session.history = [...session.history, ...historyOf([user, reply])].slice(-10);
+    } else {
       session.goal ??= text;
       session.proposal = result.proposal;
       session.previous = 'Предложенный план, ещё не применён\n' + result.answer;
       session.feedback = undefined;
       void this.plans.refresh(true);
     }
-    void this.view?.webview.postMessage({ type: 'sent', mode });
+    if (!continuation) void this.view?.webview.postMessage({ type: 'sent', mode });
   }
 
   private async diff(plan: Proposal, index: number) {

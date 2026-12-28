@@ -5,6 +5,7 @@ import { IncompleteResponseError, type Llm } from '../../llm';
 import { gateSchema, type Gate } from '../../schemas/chat';
 import type { Emit, MissingItem } from '../events';
 import { account, materialPages, type ChatState } from '../state';
+import type { Sufficiency } from '../sufficiency';
 import { contextMessages, promptQuestion } from './budget';
 import { isNameCandidate } from './read';
 
@@ -64,17 +65,35 @@ function existingPaths(items: MissingItem[], source: CorpusSource): MissingItem[
 
   return items.map((item) => ({
     ...item,
-    candidates: item.candidates.filter((path) => known.has(path.trim()) || isNameCandidate(path)),
+    candidates: item.candidates
+      .map((p) => p.trim())
+      .filter((path) => known.has(path) || isNameCandidate(path)),
   }));
 }
 
 /** Свежий добор: то, что уже в материале, повторно не запрашивается. */
 export function freshMissing(items: MissingItem[], state: ChatState): MissingItem[] {
-  return items.filter((item) =>
-    item.candidates.length > 0
-      ? item.candidates.some((path) => !state.candidates.has(path.trim()))
-      : item.queries.length > 0,
-  );
+  const tried = new Set([...state.triedQueries].map((query) => query.trim().toLowerCase()));
+  return items.flatMap((item) => {
+    const candidates = item.candidates.filter((path) => !state.candidates.has(path.trim()));
+    const queries = item.queries
+      .map((query) => query.trim())
+      .filter((query) => query && !tried.has(query.toLowerCase()));
+    return candidates.length || queries.length ? [{ ...item, candidates, queries }] : [];
+  });
+}
+
+type Assessment = Gate & Sufficiency;
+
+function unknown(
+  reason: 'gate_error' | 'invalid_gate_result' | 'contradictory_gate_result',
+  gaps: string[] = [],
+): Assessment {
+  return { status: 'unknown', reason, gaps, enough: false, missing: [] };
+}
+
+export function isCancellation(error: unknown): boolean {
+  return error instanceof Error && ['AbortError', 'APIUserAbortError'].includes(error.name);
 }
 
 export async function checkSufficiency(params: {
@@ -85,7 +104,7 @@ export async function checkSufficiency(params: {
   config: RagConfig;
   round: number;
   emit: Emit;
-}): Promise<Gate> {
+}): Promise<Assessment> {
   params.emit({ type: 'stage', stage: 'gate', note: 'Проверяю, хватает ли материала' });
 
   const messages = contextMessages({
@@ -101,30 +120,49 @@ export async function checkSufficiency(params: {
 
   account(params.state, messages);
 
-  let gate: Gate;
-
+  let raw: string;
   try {
-    const raw = await params.llm.complete({
+    raw = await params.llm.complete({
       model: params.config.routerModel,
       json: true,
       messages,
     });
-
-    const parsed = gateSchema.safeParse(extractJson(raw));
-    // Не разобралось — считаем, что хватило: добор без плана хуже, чем ответ
-    // по тому, что есть. Отказ проверки не должен превращаться в отказ ответа.
-    gate = parsed.success ? parsed.data : { enough: true, missing: [] };
   } catch (error) {
-    if (error instanceof IncompleteResponseError) throw error;
-    gate = { enough: true, missing: [] };
+    if (isCancellation(error) || error instanceof IncompleteResponseError) throw error;
+    return unknown('gate_error');
   }
+
+  let gate: Gate;
+  try {
+    gate = gateSchema.parse(extractJson(raw));
+  } catch {
+    return unknown('invalid_gate_result');
+  }
+
+  // Пробелы сохраняем отдельно от плана добора. Отброшенный путь или
+  // повторный запрос не отменяют вопроса, на который не хватило ответа.
+  const gaps = [...new Set(gate.missing.map((item) => item.what.trim().replace(/\s+/g, ' ')))];
+  if (gaps.includes('')) return unknown('invalid_gate_result');
+  if (gate.enough)
+    return gaps.length
+      ? unknown('contradictory_gate_result', gaps)
+      : { ...gate, status: 'sufficient', reason: 'gate_sufficient', gaps };
 
   const missing = freshMissing(existingPaths(gate.missing, params.source), params.state);
 
-  if (!gate.enough && missing.length > 0) {
-    params.emit({ type: 'missing', round: params.round, items: missing });
-    return { enough: false, missing };
+  // Отсутствие допустимого следующего шага не доказывает полноту сведений.
+  if (!missing.length) {
+    const proposed = gate.missing.some(
+      (item) => item.candidates.some((path) => path.trim()) || item.queries.some((q) => q.trim()),
+    );
+    return {
+      status: 'insufficient',
+      reason: proposed ? 'no_new_candidates' : 'no_next_step',
+      gaps,
+      enough: false,
+      missing: [],
+    };
   }
-
-  return { enough: true, missing: [] };
+  params.emit({ type: 'missing', round: params.round, items: missing });
+  return { status: 'insufficient', reason: 'missing_material', gaps, enough: false, missing };
 }

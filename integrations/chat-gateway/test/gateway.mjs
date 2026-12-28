@@ -204,7 +204,11 @@ test('Совместимый маршрут поддерживает обе фо
 
 test('Неверный ввод, чужая модель и браузерный Origin не вызывают модель', async (t) => {
   const { url, sent, post } = await setup(t, (res) => res.end());
-  assert.deepEqual(await (await fetch(url + '/health')).json(), { ok: true });
+  assert.deepEqual(await (await fetch(url + '/health')).json(), {
+    ok: true,
+    service: 'cognidoc-gateway',
+    model: 'local',
+  });
   for (const input of [
     {},
     { messages: [] },
@@ -314,7 +318,14 @@ test('Оба маршрута эмбеддингов сохраняют поря
     },
     vectors,
   );
-  assert.deepEqual(await (await fetch(url + '/health')).json(), { ok: true });
+  assert.deepEqual(await (await fetch(url + '/health')).json(), {
+    ok: true,
+    service: 'cognidoc-gateway',
+    model: 'local',
+    embeddingModel: batch.model,
+    dimensions: 2,
+  });
+  assert.equal(sent.length, 0);
   for (const path of ['/embeddings', '/v1/embeddings']) {
     const response = await post(path, {
       ...batch,

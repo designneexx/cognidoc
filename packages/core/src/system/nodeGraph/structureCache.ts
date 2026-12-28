@@ -13,7 +13,7 @@ import { createNodeSyntaxIndex } from './structure';
 type SyntaxSnapshot = { parsed: ParsedFile; facts: TreeFacts };
 
 /** Менять при изменениях извлечения объявлений, ссылок или языковых правил. */
-export const NODE_SYNTAX_RULES = 'node-syntax.v5';
+export const NODE_SYNTAX_RULES = 'node-syntax.v6';
 
 /**
  * Прогреваем индекс до синхронной сборки графа. В снимке только факты одного

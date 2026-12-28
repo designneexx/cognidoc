@@ -16,7 +16,7 @@ function duration(ms: number): string {
   return seconds < 60 ? `${seconds} с` : `${Math.floor(seconds / 60)} мин ${seconds % 60} с`;
 }
 
-export function usageSummary(usage: ChatUsage): string {
+export function usageSummary(usage: Omit<ChatUsage, 'chars' | 'rounds'>): string {
   const parts = [];
   if (usage.elapsedMs !== undefined) parts.push(duration(usage.elapsedMs));
   if (usage.tokenCeiling !== undefined) {
